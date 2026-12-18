@@ -209,6 +209,18 @@ namespace nfsc::gpu
 
         void executeBuffer(uint32_t address, uint32_t dwords, int depth);
 
+        // A packet's size in dwords, from its header alone.
+        uint32_t packetSize(uint32_t header)
+        {
+            switch (header >> 30)
+            {
+            case 0: return 1 + ((header >> 16) & 0x3FFF) + 1;
+            case 1: return 3;
+            case 2: return 1;
+            default: return 1 + ((header >> 16) & 0x3FFF) + 1;
+            }
+        }
+
         // Executes one packet at `p` (a guest address) and returns its size in dwords.
         uint32_t executePacket(uint32_t p, int depth)
         {
@@ -406,8 +418,22 @@ namespace nfsc::gpu
                         log("gpu debug: ring %u @%u: header 0x%08X (type %u, opcode 0x%02X, %u dwords)", generation, readPointer, header,
                             header >> 30, (header >> 8) & 0x7F, (header >> 30) == 3 ? ((header >> 16) & 0x3FFF) + 2 : 0);
                     }
-                    // A packet never wraps in the ring; Direct3D pads with no-ops instead.
-                    uint32_t size = executePacket(ringBase + readPointer * 4, 0);
+                    // A packet can run past the end of the ring and continue at its start. Such a packet is
+                    // copied to a linear staging buffer and executed from there.
+                    uint32_t packetAddress = ringBase + readPointer * 4;
+                    uint32_t length = packetSize(header);
+                    if (readPointer + length > ringDwords && length <= available)
+                    {
+                        static uint32_t staging = kernel::AllocateObject(0x4002 * 4);
+                        for (uint32_t i = 0; i < length; i++)
+                            std::memcpy(guest::base() + staging + i * 4,
+                                        guest::base() + ringBase + ((readPointer + i) % ringDwords) * 4, 4);
+                        packetAddress = staging;
+                        static std::atomic<int> logged{0};
+                        if (logged++ < 3)
+                            log("gpu: packet at %u (header 0x%08X, %u dwords) wraps around the ring", readPointer, header, length);
+                    }
+                    uint32_t size = executePacket(packetAddress, 0);
                     if (size > available)
                     {
                         // The packet claims to run past what the CPU has written: we're out of step with the

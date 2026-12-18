@@ -170,7 +170,7 @@ try {
     Run "ninja" @("-C", $build, "nfsc")
 
     # ---- 6. Run ----
-    Step "6/6 Running nfsc.exe for 90 seconds"
+    Step "6/6 Running nfsc.exe (90 s, or NFSC_RUN_SECONDS from run-env.txt)"
     $env:NFSC_GAME_DIR = $GameDir
     $env:NFSC_DATA_DIR = Join-Path $Root "nfsc-data"
     $env:NFSC_GPU_DEBUG = "1"
@@ -187,9 +187,11 @@ try {
     $p = Start-Process -FilePath (Join-Path $build "nfsc.exe") -ArgumentList "`"$Xex`"" -RedirectStandardOutput $runLog `
                        -RedirectStandardError $runErr -PassThru -NoNewWindow
     $null = $p.Handle  # keep the handle open, so the exit code can still be read after the process ends
-    if (-not $p.WaitForExit(90000)) {
+    $seconds = 90
+    if ($env:NFSC_RUN_SECONDS) { $seconds = [int]$env:NFSC_RUN_SECONDS }
+    if (-not $p.WaitForExit($seconds * 1000)) {
         Stop-Process -Id $p.Id -Force
-        Add-Content $Log "nfsc.exe was still running after 90 seconds and was stopped"
+        Add-Content $Log "nfsc.exe was still running after $seconds seconds and was stopped"
     } else {
         $p.WaitForExit()
         Add-Content $Log ("nfsc.exe exited with code 0x{0:X8} after {1:N0} seconds" -f $p.ExitCode, ($p.ExitTime - $p.StartTime).TotalSeconds)

@@ -1,3 +1,4 @@
 NFSC_MEM_DEBUG=0
 NFSC_GPU_DEBUG=0
-NFSC_AUTO_INPUT=start@25,start@35,a@40,start@45,a@50,a@55,start@60,a@65,a@70,a@75,a@80,a@85
+NFSC_RUN_SECONDS=150
+NFSC_AUTO_INPUT=start@25,start@35,a@40,start@45,a@50,a@55,start@60,a@65,a@70,a@75,a@80,a@85,a@95,a@105,start@110,a@115,a@125,a@135
