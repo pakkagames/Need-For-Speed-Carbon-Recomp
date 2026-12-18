@@ -1,0 +1,387 @@
+// A minimal Xenos GPU: command processor and interrupts, without rendering.
+//
+// The game's Direct3D writes PM4 command packets into a ring buffer and advances the ring's write
+// pointer through a GPU register. A real GPU reads the packets, draws, and reports progress by
+// moving the read pointer, writing fences to memory and raising interrupts. The game waits on all
+// three. This command processor does that bookkeeping and skips the drawing, so the game's frame
+// loop can run. Rendering (shaders, textures, render targets) is the next layer on top.
+//
+// Packet formats follow the Xenos PM4 layout as documented by Xenia and the AMD R500/R600 docs.
+#include "gpu.h"
+#include "guest.h"
+#include "threads.h"
+#include "../log.h"
+
+#include <atomic>
+#include <chrono>
+#include <cstdlib>
+#include <condition_variable>
+#include <cstring>
+#include <deque>
+#include <mutex>
+#include <thread>
+
+using namespace nfsc;
+
+namespace nfsc::gpu
+{
+    namespace
+    {
+        // Registers with side effects (indices into the register file).
+        constexpr uint32_t CP_RB_WPTR = 0x01C5;
+        constexpr uint32_t SCRATCH_UMSK = 0x01DC;
+        constexpr uint32_t SCRATCH_ADDR = 0x01DD;
+        constexpr uint32_t SCRATCH_REG0 = 0x0578;
+
+        // PM4 type-3 opcodes the processor acts on. Everything else is skipped over.
+        enum Opcode : uint32_t
+        {
+            PM4_NOP = 0x10,
+            PM4_REG_RMW = 0x21,
+            PM4_WAIT_REG_MEM = 0x3C,
+            PM4_MEM_WRITE = 0x3D,
+            PM4_INDIRECT_BUFFER_PFD = 0x37,
+            PM4_INDIRECT_BUFFER = 0x3F,
+            PM4_COND_WRITE = 0x45,
+            PM4_EVENT_WRITE = 0x46,
+            PM4_ME_INIT = 0x48,
+            PM4_INTERRUPT = 0x54,
+            PM4_EVENT_WRITE_SHD = 0x58,
+            PM4_EVENT_WRITE_EXT = 0x59,
+            PM4_EVENT_WRITE_ZPD = 0x5B,
+        };
+
+        std::atomic<uint32_t> gCallback{0}, gCallbackData{0};
+        std::atomic<uint32_t> gRingBase{0}, gRingDwords{0};
+        std::atomic<uint32_t> gRingGeneration{0};  // bumped when the game sets up a new ring buffer
+        std::atomic<uint32_t> gReadPointerWriteBack{0};
+        std::atomic<bool> gRunning{false};
+        std::atomic<uint64_t> gFrames{0};
+        uint32_t gRegisters[kRegisterCount];
+
+        // Interrupts are delivered on one guest thread, in order, like on the console.
+        std::mutex gInterruptLock;
+        std::condition_variable gInterruptReady;
+        std::deque<uint32_t> gInterrupts;  // interrupt sources: 0 = vblank, 1 = command processor
+
+        uint32_t loadBE(uint32_t a) { return guest::load32(a); }
+
+        uint8_t* registerMemory(uint32_t index) { return guest::base() + kRegisterBase + index * 4; }
+
+        // The CPU sees registers through memory. This game's Direct3D writes them with plain
+        // big-endian stores (found with NFSC_GPU_DEBUG: CP_RB_WPTR read 0x1F000000 for 31).
+        uint32_t readRegister(uint32_t index)
+        {
+            if (index >= kRegisterCount) return 0;
+            uint32_t v;
+            std::memcpy(&v, registerMemory(index), 4);
+            return __builtin_bswap32(v);
+        }
+
+        // GPU addresses carry an endian-swap mode in their low two bits.
+        uint32_t swapForMode(uint32_t value, uint32_t mode)
+        {
+            switch (mode)
+            {
+            case 1: return ((value & 0x00FF00FF) << 8) | ((value >> 8) & 0x00FF00FF);  // 8-in-16
+            case 2: return __builtin_bswap32(value);                                     // 8-in-32
+            case 3: return (value << 16) | (value >> 16);                                // 16-in-32
+            default: return value;
+            }
+        }
+
+        void writeMemory(uint32_t gpuAddress, uint32_t value)
+        {
+            static std::atomic<int> logged{0};
+            if (std::getenv("NFSC_GPU_DEBUG") && logged++ < 20)
+                log("gpu debug: memory write 0x%08X <- 0x%08X", gpuAddress, value);
+            uint32_t address = TranslatePhysical(gpuAddress & ~3u);
+            uint32_t v = swapForMode(value, gpuAddress & 3);
+            std::memcpy(guest::base() + address, &v, 4);
+        }
+
+        uint32_t readMemory(uint32_t gpuAddress)
+        {
+            uint32_t address = TranslatePhysical(gpuAddress & ~3u);
+            uint32_t v;
+            std::memcpy(&v, guest::base() + address, 4);
+            return swapForMode(v, gpuAddress & 3);
+        }
+
+        void writeRegister(uint32_t index, uint32_t value)
+        {
+            if (index >= kRegisterCount) return;
+            gRegisters[index] = value;
+            uint32_t be = __builtin_bswap32(value);
+            std::memcpy(registerMemory(index), &be, 4);
+            // Scratch registers can mirror themselves to memory; Direct3D uses this for fences.
+            if (index >= SCRATCH_REG0 && index < SCRATCH_REG0 + 8)
+            {
+                uint32_t slot = index - SCRATCH_REG0;
+                if (gRegisters[SCRATCH_UMSK] & (1u << slot))
+                    guest::store32(TranslatePhysical(gRegisters[SCRATCH_ADDR] + slot * 4), value);
+            }
+        }
+
+        void raiseInterrupt(uint32_t source)
+        {
+            if (!gCallback) return;
+            {
+                std::lock_guard lock(gInterruptLock);
+                gInterrupts.push_back(source);
+            }
+            gInterruptReady.notify_one();
+        }
+
+        bool compare(uint32_t function, uint32_t value, uint32_t reference)
+        {
+            switch (function & 7)
+            {
+            case 0: return false;
+            case 1: return value < reference;
+            case 2: return value <= reference;
+            case 3: return value == reference;
+            case 4: return value != reference;
+            case 5: return value >= reference;
+            case 6: return value > reference;
+            default: return true;
+            }
+        }
+
+        // Polls a register or memory location until the condition holds. Waits that a real GPU
+        // would satisfy by itself (e.g. on display registers) give up after a while, so the game
+        // doesn't hang on hardware this runtime doesn't model.
+        bool waitFor(uint32_t info, uint32_t address, uint32_t reference, uint32_t mask)
+        {
+            bool memory = info & 0x10;
+            auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+            for (;;)
+            {
+                uint32_t value = (memory ? readMemory(address) : readRegister(address)) & mask;
+                if (compare(info, value, reference)) return true;
+                if (std::chrono::steady_clock::now() > deadline)
+                {
+                    static std::atomic<int> warned{0};
+                    if (warned++ < 5)
+                        log("gpu: gave up waiting on %s 0x%08X (want 0x%X, have 0x%X)", memory ? "memory" : "register",
+                            address, reference, value);
+                    return false;
+                }
+                std::this_thread::yield();
+            }
+        }
+
+        void executeBuffer(uint32_t address, uint32_t dwords, int depth);
+
+        // Executes one packet at `p` (a guest address) and returns its size in dwords.
+        uint32_t executePacket(uint32_t p, int depth)
+        {
+            uint32_t header = loadBE(p);
+            switch (header >> 30)
+            {
+            case 0:  // Type 0: write `count` registers starting at `index` (or one register, repeatedly)
+            {
+                uint32_t count = ((header >> 16) & 0x3FFF) + 1;
+                uint32_t index = header & 0x7FFF;
+                bool one = header & 0x8000;
+                for (uint32_t i = 0; i < count; i++)
+                    writeRegister(one ? index : index + i, loadBE(p + 4 + i * 4));
+                return 1 + count;
+            }
+            case 1:  // Type 1: two registers
+                writeRegister(header & 0x7FF, loadBE(p + 4));
+                writeRegister((header >> 11) & 0x7FF, loadBE(p + 8));
+                return 3;
+            case 2:  // Type 2: no-op
+                return 1;
+            default:  // Type 3: an opcode with `count` dwords of data
+            {
+                uint32_t opcode = (header >> 8) & 0x7F;
+                uint32_t count = ((header >> 16) & 0x3FFF) + 1;
+                auto arg = [&](uint32_t i) { return loadBE(p + 4 + i * 4); };
+                switch (opcode)
+                {
+                case PM4_INDIRECT_BUFFER:
+                case PM4_INDIRECT_BUFFER_PFD:
+                    if (depth < 4)
+                        executeBuffer(TranslatePhysical(arg(0) & ~3u), arg(1) & 0xFFFFF, depth + 1);
+                    break;
+                case PM4_MEM_WRITE:
+                    for (uint32_t i = 1; i < count; i++)
+                        writeMemory(arg(0) + (i - 1) * 4, arg(i));
+                    break;
+                case PM4_EVENT_WRITE_SHD:  // initiator, address, value: a fence
+                    writeMemory(arg(1), arg(2));
+                    break;
+                case PM4_REG_RMW:
+                {
+                    uint32_t index = arg(0) & 0x1FFF;
+                    writeRegister(index, (readRegister(index) & arg(1)) | arg(2));
+                    break;
+                }
+                case PM4_WAIT_REG_MEM:
+                    waitFor(arg(0), arg(1), arg(2), arg(3));
+                    break;
+                case PM4_COND_WRITE:  // checks once (no waiting), writes if the condition holds
+                {
+                    uint32_t info = arg(0);
+                    uint32_t value = ((info & 0x10) ? readMemory(arg(1)) : readRegister(arg(1))) & arg(3);
+                    if (compare(info, value, arg(2)))
+                    {
+                        if (info & 0x100) writeMemory(arg(4), arg(5));
+                        else writeRegister(arg(4), arg(5));
+                    }
+                    break;
+                }
+                case PM4_INTERRUPT:
+                    raiseInterrupt(1);
+                    break;
+                default:
+                    break;  // drawing, constants, state: nothing to do without a renderer
+                }
+                return 1 + count;
+            }
+            }
+        }
+
+        void executeBuffer(uint32_t address, uint32_t dwords, int depth)
+        {
+            uint32_t i = 0;
+            while (i < dwords)
+                i += executePacket(address + i * 4, depth);
+        }
+
+        // With NFSC_GPU_DEBUG set, every 5 seconds: which GPU registers the CPU has written, and how
+        // much of the ring buffer has data in it. Useful when the game isn't submitting anything.
+        void debugReport()
+        {
+            static auto last = std::chrono::steady_clock::now();
+            static bool enabled = std::getenv("NFSC_GPU_DEBUG") != nullptr;
+            if (!enabled || std::chrono::steady_clock::now() - last < std::chrono::seconds(5)) return;
+            last = std::chrono::steady_clock::now();
+            int shown = 0;
+            for (uint32_t i = 0; i < kRegisterCount && shown < 24; i++)
+                if (uint32_t v = readRegister(i); v != gRegisters[i] && v != 0)
+                {
+                    log("gpu debug: register 0x%04X = 0x%08X (written by the CPU)", i, v);
+                    shown++;
+                }
+            uint32_t used = 0, first = 0xFFFFFFFF;
+            for (uint32_t i = 0; i < gRingDwords; i++)
+                if (loadBE(gRingBase + i * 4)) { used++; if (first == 0xFFFFFFFF) first = i; }
+            log("gpu debug: ring buffer has %u non-zero dwords (first at %d), write pointer %u", used, int(first),
+                readRegister(CP_RB_WPTR));
+        }
+
+        void commandProcessorThread()
+        {
+            uint32_t readPointer = 0, generation = gRingGeneration;
+            uint64_t packets = 0;
+            while (gRunning)
+            {
+                debugReport();
+                if (generation != gRingGeneration)
+                {
+                    // A new ring buffer: start reading it from the beginning.
+                    generation = gRingGeneration;
+                    readPointer = 0;
+                }
+                uint32_t writePointer = readRegister(CP_RB_WPTR) % gRingDwords;
+                if (writePointer == readPointer)
+                {
+                    std::this_thread::sleep_for(std::chrono::microseconds(100));
+                    continue;
+                }
+                while (readPointer != writePointer)
+                {
+                    // A packet never wraps in the ring; Direct3D pads with no-ops instead.
+                    uint32_t size = executePacket(gRingBase + readPointer * 4, 0);
+                    readPointer = (readPointer + size) % gRingDwords;
+                    packets++;
+                }
+                if (uint32_t wb = gReadPointerWriteBack)
+                    guest::store32(TranslatePhysical(wb), readPointer);
+                writeRegister(0x01C4, readPointer);  // CP_RB_RPTR
+                if (packets == 1 || (packets & 0xFFFFF) == 0)
+                    log("gpu: %llu command packets processed", (unsigned long long)packets);
+            }
+        }
+
+        void interruptThread()
+        {
+            // Interrupt callbacks are guest code, so they need a guest thread of their own.
+            static PPCContext ctx;
+            kernel::GuestThread thread = kernel::SetupThread(ctx, 0x10000);
+            kernel::BindCurrentThread(thread);
+            uint8_t* base = guest::base();
+            for (;;)
+            {
+                uint32_t source;
+                {
+                    std::unique_lock lock(gInterruptLock);
+                    gInterruptReady.wait(lock, [] { return !gInterrupts.empty(); });
+                    source = gInterrupts.front();
+                    gInterrupts.pop_front();
+                }
+                PPCFunc* callback = PPC_LOOKUP_FUNC(base, gCallback.load());
+                if (!callback) continue;
+                ctx.r3.u64 = source;
+                ctx.r4.u64 = gCallbackData;
+                callback(ctx, base);
+            }
+        }
+
+        void vblankThread()
+        {
+            using clock = std::chrono::steady_clock;
+            auto next = clock::now();
+            for (;;)
+            {
+                next += std::chrono::microseconds(16667);  // 60 Hz
+                std::this_thread::sleep_until(next);
+                raiseInterrupt(0);
+            }
+        }
+    }
+
+    // GPU addresses are physical; any of the three physical views would do, so use the first.
+    uint32_t TranslatePhysical(uint32_t address)
+    {
+        return (address & 0x1FFFFFFF) + 0xA0000000;
+    }
+
+    void SetInterruptCallback(uint32_t callback, uint32_t userData)
+    {
+        gCallbackData = userData;
+        gCallback = callback;
+        static std::once_flag started;
+        std::call_once(started, [] {
+            std::thread(interruptThread).detach();
+            std::thread(vblankThread).detach();
+            log("gpu: interrupt callback set, vblank running at 60 Hz");
+        });
+    }
+
+    void InitialiseRingBuffer(uint32_t address, uint32_t sizeLog2)
+    {
+        gRingBase = TranslatePhysical(address);
+        gRingDwords = (1u << (sizeLog2 + 3)) / 4;
+        gRingGeneration++;
+        log("gpu: ring buffer at 0x%08X, %u dwords", gRingBase.load(), gRingDwords.load());
+        if (!gRunning.exchange(true))
+            std::thread(commandProcessorThread).detach();
+    }
+
+    void EnableReadPointerWriteBack(uint32_t address, uint32_t blockLog2)
+    {
+        gReadPointerWriteBack = address;
+        log("gpu: read pointer written back to 0x%08X", TranslatePhysical(address));
+    }
+
+    void OnSwap()
+    {
+        uint64_t n = ++gFrames;
+        if (n == 1 || n % 300 == 0)
+            log("gpu: frame %llu presented", (unsigned long long)n);
+    }
+}

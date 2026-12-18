@@ -1,0 +1,176 @@
+// Video and console-settings imports: Vd* (video driver), XGetVideoMode and friends, ExGetXConfigSetting.
+//
+// The console is presented as a 720p, widescreen, NTSC, English, North American system.
+#include "gpu.h"
+#include "guest.h"
+#include "objects.h"
+#include "../log.h"
+
+#include <cstring>
+
+using namespace nfsc;
+
+namespace
+{
+    uint32_t floatBits(float f) { uint32_t b; std::memcpy(&b, &f, 4); return b; }
+    void store16(uint32_t a, uint16_t v) { *guest::ptr<uint16_t>(a) = __builtin_bswap16(v); }
+
+    // X_VIDEO_MODE: width, height, interlaced, widescreen, hi-def, refresh rate (float), video
+    // standard (1 = NTSC), two flags, reserved. 0x30 bytes.
+    void writeVideoMode(uint32_t out)
+    {
+        std::memset(guest::base() + out, 0, 0x30);
+        guest::store32(out + 0x00, 1280);
+        guest::store32(out + 0x04, 720);
+        guest::store32(out + 0x08, 0);
+        guest::store32(out + 0x0C, 1);
+        guest::store32(out + 0x10, 1);
+        guest::store32(out + 0x14, floatBits(60.0f));
+        guest::store32(out + 0x18, 1);
+        guest::store32(out + 0x1C, 0x4A);
+        guest::store32(out + 0x20, 0x01);
+    }
+}
+
+PPC_FUNC(__imp__VdQueryVideoMode)
+{
+    guest::setBase(base);
+    writeVideoMode(ctx.r3.u32);
+}
+
+PPC_FUNC(__imp__XGetVideoMode)
+{
+    guest::setBase(base);
+    writeVideoMode(ctx.r3.u32);
+}
+
+// Bit 0 widescreen, bit 1 720p or better.
+PPC_FUNC(__imp__VdQueryVideoFlags) { ctx.r3.u64 = 3; }
+
+PPC_FUNC(__imp__VdInitializeEngines) { ctx.r3.u64 = 1; }
+PPC_FUNC(__imp__VdShutdownEngines) { ctx.r3.u64 = 0; }
+PPC_FUNC(__imp__VdSetDisplayMode) { ctx.r3.u64 = 0; }
+PPC_FUNC(__imp__VdEnableDisableClockGating) { ctx.r3.u64 = 0; }
+PPC_FUNC(__imp__VdCallGraphicsNotificationRoutines) { ctx.r3.u64 = 0; }
+PPC_FUNC(__imp__VdSetSystemCommandBufferGpuIdentifierAddress) { ctx.r3.u64 = 0; }
+PPC_FUNC(__imp__VdSetSystemCommandBuffer) { ctx.r3.u64 = 0; }
+PPC_FUNC(__imp__VdQuerySystemCommandBuffer) { ctx.r3.u64 = 0; }
+PPC_FUNC(__imp__VdRetrainEDRAM) { ctx.r3.u64 = 0; }
+PPC_FUNC(__imp__VdRetrainEDRAMWorker) { ctx.r3.u64 = 0; }
+PPC_FUNC(__imp__VdIsHSIOTrainingSucceeded) { ctx.r3.u64 = 1; }
+PPC_FUNC(__imp__VdInitializeScalerCommandBuffer) { ctx.r3.u64 = 0; }
+
+// void VdGetSystemCommandBuffer(void** Buffer, DWORD* Value)
+PPC_FUNC(__imp__VdGetSystemCommandBuffer)
+{
+    guest::setBase(base);
+    static uint32_t buffer = 0;
+    if (!buffer) buffer = kernel::AllocateObject(0x100);
+    if (ctx.r3.u32) guest::store32(ctx.r3.u32, buffer);
+    if (ctx.r4.u32) guest::store32(ctx.r4.u32, 0xBEEF0001);
+}
+
+// DWORD VdPersistDisplay(DWORD Unknown, DWORD* Result)
+PPC_FUNC(__imp__VdPersistDisplay)
+{
+    guest::setBase(base);
+    if (ctx.r4.u32) guest::store32(ctx.r4.u32, 0);
+    ctx.r3.u64 = 1;
+}
+
+// void VdGetCurrentDisplayGamma(DWORD* Type, float* Power)
+PPC_FUNC(__imp__VdGetCurrentDisplayGamma)
+{
+    guest::setBase(base);
+    if (ctx.r3.u32) guest::store32(ctx.r3.u32, 2);
+    if (ctx.r4.u32) guest::store32(ctx.r4.u32, floatBits(2.22222233f));
+}
+
+// void VdGetCurrentDisplayInformation(X_DISPLAY_INFO* Info): front buffer and display size.
+PPC_FUNC(__imp__VdGetCurrentDisplayInformation)
+{
+    guest::setBase(base);
+    uint32_t out = ctx.r3.u32;
+    std::memset(base + out, 0, 0x58);
+    store16(out + 0x00, 1280);  // front buffer width
+    store16(out + 0x02, 720);   // front buffer height
+    store16(out + 0x10, 1280);  // display width
+    store16(out + 0x12, 720);   // display height
+    guest::store32(out + 0x48, 1280);
+    guest::store32(out + 0x4C, 720);
+}
+
+// void VdSetGraphicsInterruptCallback(void (*Callback)(DWORD Source, void* Context), void* Context)
+PPC_FUNC(__imp__VdSetGraphicsInterruptCallback)
+{
+    gpu::SetInterruptCallback(ctx.r3.u32, ctx.r4.u32);
+}
+
+// void VdInitializeRingBuffer(void* Buffer, DWORD SizeLog2)
+PPC_FUNC(__imp__VdInitializeRingBuffer)
+{
+    guest::setBase(base);
+    gpu::InitialiseRingBuffer(ctx.r3.u32, ctx.r4.u32);
+}
+
+// void VdEnableRingBufferRPtrWriteBack(void* Address, DWORD BlockLog2)
+PPC_FUNC(__imp__VdEnableRingBufferRPtrWriteBack)
+{
+    gpu::EnableReadPointerWriteBack(ctx.r3.u32, ctx.r4.u32);
+}
+
+// void VdSwap(DWORD* Buffer, ...): the game reserves 64 dwords in its command buffer for the
+// presentation packet. Without a renderer there's nothing to present, so they become one no-op
+// packet, and the frame is counted.
+PPC_FUNC(__imp__VdSwap)
+{
+    guest::setBase(base);
+    uint32_t buffer = ctx.r3.u32;
+    if (buffer)
+    {
+        constexpr uint32_t kNop = 0x10;
+        guest::store32(buffer, 0xC0000000u | (62u << 16) | (kNop << 8));  // type 3, 63 data dwords
+        for (uint32_t i = 1; i < 64; i++)
+            guest::store32(buffer + i * 4, 0);
+    }
+    gpu::OnSwap();
+    ctx.r3.u64 = 0;
+}
+
+// ---- Console settings ----
+
+// DWORD XGetAVPack(): 6 = HDMI.
+PPC_FUNC(__imp__XGetAVPack) { ctx.r3.u64 = 6; }
+// DWORD XGetGameRegion(): North America.
+PPC_FUNC(__imp__XGetGameRegion) { ctx.r3.u64 = 0x00FF; }
+// DWORD XGetLanguage(): 1 = English.
+PPC_FUNC(__imp__XGetLanguage) { ctx.r3.u64 = 1; }
+
+// NTSTATUS ExGetXConfigSetting(WORD Category, WORD Setting, void* Buffer, WORD Size, WORD* RequiredSize)
+// Known settings get real values; anything else reads as zeros, which means "default" for most.
+PPC_FUNC(__imp__ExGetXConfigSetting)
+{
+    guest::setBase(base);
+    uint16_t category = ctx.r3.u16, setting = ctx.r4.u16;
+    uint32_t buffer = ctx.r5.u32, size = ctx.r6.u16, required = ctx.r7.u32;
+    uint32_t value = 0, valueSize = 4;
+    bool known = true;
+    if (category == 3 && setting == 9) value = 1;                 // user: language (English)
+    else if (category == 3 && setting == 10) value = 0x00040000;  // user: video flags (widescreen)
+    else if (category == 3 && setting == 0x0E) value = 0x00000000;  // user: retail flags
+    else if (category == 2 && setting == 4) value = 0x00000001;   // console: AV region (NTSC-M)
+    else known = false;
+
+    if (buffer && size)
+    {
+        std::memset(base + buffer, 0, size);
+        if (known && size >= 4) guest::store32(buffer, value);
+    }
+    if (required) store16(required, uint16_t(known ? valueSize : size));
+    if (!known)
+    {
+        static int logged = 0;
+        if (logged++ < 10) log("ExGetXConfigSetting(%u, %u): not known, returning zeros", category, setting);
+    }
+    ctx.r3.u64 = 0;
+}

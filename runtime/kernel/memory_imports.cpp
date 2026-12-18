@@ -2,7 +2,8 @@
 //
 // The guest's 4 GB address space is laid out like the console's:
 //   0x40000000-0x7EFFFFFF  virtual allocations (NtAllocateVirtualMemory), 64 KB granularity
-//   0xA0000000-0xBFFFFFFF  physical allocations (MmAllocatePhysicalMemory*), 64 KB pages
+//   0xA0000000-0xBFFFFFFF  physical allocations (MmAllocatePhysicalMemory*), 64 KB pages; the same
+//                          memory also appears at 0xC0000000 and 0xE0000000 (see memory.cpp)
 // Allocations are a simple bump allocator for now. Frees succeed but don't reuse memory yet.
 #include "guest.h"
 #include "../log.h"
@@ -114,10 +115,11 @@ PPC_FUNC(__imp__MmFreePhysicalMemory)
     ctx.r3.u64 = 0;
 }
 
-// The physical and virtual views are the same memory here, so the address doesn't change.
+// Physical memory is mapped at 0xA0000000, 0xC0000000 and 0xE0000000 (memory.cpp), so a physical
+// address is the low 29 bits, as on the console.
 PPC_FUNC(__imp__MmGetPhysicalAddress)
 {
-    ctx.r3.u64 = ctx.r3.u32;
+    ctx.r3.u64 = ctx.r3.u32 & 0x1FFFFFFF;
 }
 
 // void* ExAllocatePoolWithTag(SIZE_T Size, ULONG Tag) / ExAllocatePool(SIZE_T Size)

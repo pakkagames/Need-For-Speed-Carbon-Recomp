@@ -31,8 +31,26 @@ jobs:
       - name: Write stand-in game code
         run: python -I ci/make_standin_ppc.py docs/imports.md ppc
 
+      # Visual Studio's C++ library checks the clang version, so prefer the clang-cl that ships with
+      # Visual Studio (it always matches). Fall back to the stand-alone LLVM with the mismatch override.
+      - name: Pick clang-cl
+        shell: pwsh
+        run: |
+          $vs = Join-Path $env:VCINSTALLDIR "Tools\Llvm\x64\bin\clang-cl.exe"
+          if (Test-Path $vs) {
+            "CLANG_CL=$vs" | Out-File -FilePath $env:GITHUB_ENV -Append
+            "CLANG_EXTRA=" | Out-File -FilePath $env:GITHUB_ENV -Append
+            Write-Host "Using Visual Studio's clang-cl: $vs"
+          } else {
+            "CLANG_CL=clang-cl" | Out-File -FilePath $env:GITHUB_ENV -Append
+            "CLANG_EXTRA=-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH" | Out-File -FilePath $env:GITHUB_ENV -Append
+            Write-Host "Visual Studio's clang-cl not found; using LLVM's with the version-mismatch override"
+          }
+          & (Get-Content env:CLANG_CL -ErrorAction SilentlyContinue) --version 2>$null
+
       - name: Configure
-        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl
+        shell: pwsh
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release "-DCMAKE_C_COMPILER=$env:CLANG_CL" "-DCMAKE_CXX_COMPILER=$env:CLANG_CL" "-DCMAKE_C_FLAGS=$env:CLANG_EXTRA" "-DCMAKE_CXX_FLAGS=$env:CLANG_EXTRA"
 
       - name: Build the recompiler tools
         run: ninja -C build XenonRecomp XenonAnalyse

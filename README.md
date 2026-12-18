@@ -45,6 +45,9 @@ game. `.gitignore` keeps `private/`, `game/`, `ppc/` and any `.iso`, `.xex` or `
 6. **Build the game.** From a Visual Studio developer prompt, with clang-cl:
    `cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl`
    then `ninja -C build nfsc`. It's a lot of generated code, so expect the first build to take a while.
+   If you see `STL1000: Unexpected compiler version`, your clang-cl is older than Visual Studio's C++ library
+   expects. Use the clang-cl that comes with Visual Studio (Visual Studio Installer, "C++ Clang tools for
+   Windows"), which is at `%VCINSTALLDIR%Tools\Llvm\x64\bin\clang-cl.exe`.
 7. **Run it:** `build\nfsc.exe "<extracted game folder>\default.xex"`. Point it at the `default.xex` inside the
    extracted game folder, because that's where it reads `NFS\` and `Movies\` from (or set `NFSC_GAME_DIR`).
    Anything the game writes goes to `nfsc-data\` next to the game folder (or `NFSC_DATA_DIR`). It logs every
