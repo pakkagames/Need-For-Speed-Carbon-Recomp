@@ -48,6 +48,8 @@ def main():
 __attribute__((alias("__imp__sub_82110000"))) PPC_WEAK_FUNC(sub_82110000);
 PPC_FUNC_IMPL(__imp__sub_82110000) {
 	PPC_FUNC_PROLOGUE();
+	// Uses the C library functions the real game code needs (runtime/compat.cpp fills gaps on Windows).
+	ctx.f1.f64 = double(roundevenf(float(ctx.f1.f64)));
 	ctx.r3.u64 = 0;
 }
 """)

@@ -51,6 +51,7 @@ add_executable(nfsc
     runtime/main.cpp
     runtime/memory.cpp
     runtime/imports.cpp
+    runtime/compat.cpp
     ${KERNEL_SOURCES}
     ${STUBS})
 target_include_directories(nfsc PRIVATE runtime)
