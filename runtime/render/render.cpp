@@ -833,6 +833,26 @@ namespace nfsc::render
             return cache.emplace(index, v).first->second;
         };
 
+        // Debug: one sample vertex per vertex/pixel shader pair, with its interpolators.
+        {
+            static std::mutex logLock;
+            static std::unordered_map<uint64_t, bool> seen;
+            uint64_t key = vs->hash * 31 + ps->hash;
+            bool first;
+            { std::lock_guard lock(logLock); first = seen.size() < 200 && seen.emplace(key, true).second; }
+            if (first && count >= 3)
+            {
+                const Vertex& v0 = vertex(0);
+                char text[600]; int n = std::snprintf(text, sizeof text, "render: draw vs %016llX ps %016llX prim %u, %u indices: pos %.3g %.3g %.3g %.3g -> screen %.1f %.1f %.3g;",
+                    (unsigned long long)vs->hash, (unsigned long long)ps->hash, uint32_t(initiator.prim_type), count,
+                    v0.position[0], v0.position[1], v0.position[2], v0.position[3], v0.sx, v0.sy, v0.sz);
+                for (int k = 0; k < 4 && n < 560; k++)
+                    n += std::snprintf(text + n, sizeof text - n, " o%d %.3g %.3g %.3g %.3g", k, v0.interpolators[k][0],
+                                       v0.interpolators[k][1], v0.interpolators[k][2], v0.interpolators[k][3]);
+                log("%s", text);
+            }
+        }
+
         switch (initiator.prim_type)
         {
         case xn::PrimitiveType::kTriangleList:
