@@ -16,6 +16,7 @@ game. `.gitignore` keeps `private/`, `game/`, `ppc/` and any `.iso`, `.xex` or `
 | `scripts/extract.ps1` | Extracts the ISO and copies `default.xex` into `private/` |
 | `scripts/find_addresses.cpp` | Finds the register helper addresses for `nfsc.toml` (already filled in for the USA release) |
 | `config/nfsc_switch_tables.toml` | Jump tables found by XenonAnalyse (753) |
+| `scripts/fix_switch_functions.py` | Fixes function sizes so every jump table stays inside its function |
 | `private/` | Your `default.xex` (not committed) |
 | `ppc/` | The generated C++ (not committed) |
 
@@ -38,8 +39,11 @@ game. `.gitignore` keeps `private/`, `game/`, `ppc/` and any `.iso`, `.xex` or `
 - **6,982 instructions are not translated.** These are mostly VMX/AltiVec vector ops that XenonRecomp doesn't
   support yet (`vslh`, `vsrah`, `vsubshs`, `vspltish`, `vmaxsh`, `vsel128` and others). Each one needs an
   implementation in XenonRecomp before the functions that use it will work.
-- **143 jump tables point outside their function.** The analyser got those functions' sizes wrong, so they need
-  `functions = [...]` entries in `nfsc.toml`.
+- **Jump tables: fixed.** 143 tables pointed outside their function because the analyser got the function sizes
+  wrong. `nfsc.toml` now has 140 corrected sizes, made by `scripts/fix_switch_functions.py`, and the recompile
+  reports no jump-table errors. One function, `0x82B301F8` (hand-written vector code in an `.embsec` section),
+  is left at its original size, because growing it makes XenonRecomp hang. Its tables are within range anyway.
+  If you change the config, re-run the recompile and then the script until it adds nothing new.
 
 ## What's still missing
 
