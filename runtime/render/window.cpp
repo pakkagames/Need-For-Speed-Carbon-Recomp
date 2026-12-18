@@ -53,7 +53,7 @@ namespace nfsc::render::window
             wc.lpfnWndProc = proc;
             wc.hInstance = GetModuleHandleW(nullptr);
             wc.lpszClassName = L"NfscRecomp";
-            wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+            wc.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));  // IDC_ARROW
             RegisterClassW(&wc);
             RECT r{ 0, 0, 1280, 720 };
             AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
