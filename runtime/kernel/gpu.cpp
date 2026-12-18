@@ -249,7 +249,7 @@ namespace nfsc::gpu
                     auto start = std::chrono::steady_clock::now();
                     bool ok = waitFor(arg(0), arg(1), arg(2), arg(3));
                     static std::atomic<int> logged{0};
-                    if (logged++ < 40)
+                    if (arg(1) != 0xA31 && logged++ < 40)
                         log("gpu: WAIT_REG_MEM info 0x%X addr 0x%08X ref 0x%X mask 0x%X wait %u: %s after %lld us", arg(0),
                             arg(1), arg(2), arg(3), arg(4), ok ? "met" : "gave up",
                             (long long)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count());
