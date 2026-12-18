@@ -11,6 +11,8 @@
 #include "../log.h"
 
 #include <algorithm>
+#include <chrono>
+#include <string>
 #include <cstdio>
 #include <mutex>
 #include <unordered_map>
@@ -33,7 +35,8 @@
     X(82705E70) /* D3D: worker handles an end-of-block marker (pending--) */ \
     X(827063D0) /* D3D: inserts a callback block (pending++) */ \
     X(826DBA88) /* D3D: kick off the command buffer */ \
-    X(826DB3D0) /* D3D: write an indirect-buffer call into the ring */
+    X(826DB3D0) /* D3D: write an indirect-buffer call into the ring */ \
+    X(826B5468) /* audio mixer: a voice ran short of decoded data */
 
 #define NFSC_DECLARE(a) extern "C" PPC_FUNC(__imp__sub_##a);
 NFSC_PROBES(NFSC_DECLARE)
@@ -84,10 +87,47 @@ namespace nfsc::probes
     }
 }
 
+namespace
+{
+    // Every 5 s, describe the mixer object handed to sub_826B5468 and its XMA voices.
+    void describeMixer(uint32_t m)
+    {
+        using namespace nfsc;
+        static std::mutex lock;
+        static std::unordered_map<uint32_t, uint64_t> last;
+        uint64_t now = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::steady_clock::now().time_since_epoch()).count();
+        {
+            std::lock_guard g(lock);
+            if (now - last[m] < 5) return;
+            last[m] = now;
+        }
+        std::string head;
+        char buf[64];
+        for (uint32_t o = 0; o < 96; o += 4)
+        {
+            snprintf(buf, sizeof(buf), " %08X", guest::load32(m + o));
+            head += buf;
+        }
+        log("mixer: 0x%08X:%s", m, head.c_str());
+        uint32_t voices = guest::load32(m + 52), count = guest::load32(m + 68);
+        for (uint32_t i = 0; i < count && i < 6 && voices; i++)
+        {
+            uint32_t v = voices + i * 24;
+            uint32_t ctxPtr = guest::load32(v);
+            log("mixer:   voice %u: ctx 0x%08X pos %u channels %u remaining %u, raw %08X %08X %08X %08X %08X %08X", i,
+                ctxPtr ? guest::load32(ctxPtr) : 0, guest::load32(v + 8), unsigned(guest::base()[v + 12]), guest::load32(v + 16),
+                guest::load32(v), guest::load32(v + 4), guest::load32(v + 8), guest::load32(v + 12),
+                guest::load32(v + 16), guest::load32(v + 20));
+        }
+    }
+}
+
 #define NFSC_WRAP(a)                       \
     PPC_FUNC(sub_##a)                      \
     {                                      \
         hit(0x##a, ctx.lr, ctx.r1.u32, base);              \
+        if (0x##a == 0x826B5468) describeMixer(ctx.r3.u32); \
         __imp__sub_##a(ctx, base);         \
     }
 NFSC_PROBES(NFSC_WRAP)
