@@ -374,6 +374,16 @@ namespace nfsc::gpu
                 ctx.r3.u64 = source;
                 ctx.r4.u64 = gCallbackData;
                 gInterruptsStarted++;
+                // Debug: the fields of the game's Direct3D device that its vblank handler (sub_826E3278)
+                // uses: vblank callback, vblank count, flips done, and the flip queue's head and tail.
+                static bool debug = std::getenv("NFSC_GPU_DEBUG") != nullptr;
+                if (debug && source == 0 && (gInterruptsStarted % 600) == 1)
+                {
+                    uint32_t d = gCallbackData;
+                    log("gpu debug: D3D device 0x%08X: vblank callback 0x%08X, vblanks %u, flips done %u, flip queue %u..%u",
+                        d, guest::load32(d + 16168), guest::load32(d + 16172), guest::load32(d + 16192),
+                        guest::load32(d + 16324), guest::load32(d + 16328));
+                }
                 callback(ctx, base);
                 gInterruptsDone++;
             }
