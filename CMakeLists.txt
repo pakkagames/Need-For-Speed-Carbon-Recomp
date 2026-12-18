@@ -51,4 +51,6 @@ add_executable(nfsc
     ${KERNEL_SOURCES}
     ${STUBS})
 target_include_directories(nfsc PRIVATE runtime)
+# ExTerminateThread ends a guest thread with a C++ exception; clang-cl needs /EHsc for that.
+target_compile_options(nfsc PRIVATE $<$<STREQUAL:${CMAKE_CXX_COMPILER_FRONTEND_VARIANT},MSVC>:/EHsc>)
 target_link_libraries(nfsc PRIVATE nfsc_ppc XenonUtils)
