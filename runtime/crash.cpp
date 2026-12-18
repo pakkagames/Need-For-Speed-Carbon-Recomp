@@ -114,11 +114,12 @@ namespace nfsc
         uintptr_t gTrapAddress = 0, gTrapPage = 0;
         std::atomic<int> gTrapReports{0};
         thread_local bool tTrapRearm = false;
+        thread_local bool tTrapLogged = false;
 
-        void protectTrapPage(bool readOnly)
+        bool protectTrapPage(bool readOnly)
         {
             DWORD old;
-            VirtualProtect(reinterpret_cast<void*>(gTrapPage), 0x1000, readOnly ? PAGE_READONLY : PAGE_READWRITE, &old);
+            return VirtualProtect(reinterpret_cast<void*>(gTrapPage), 0x1000, readOnly ? PAGE_READONLY : PAGE_READWRITE, &old);
         }
 
         LONG WINAPI onTrap(EXCEPTION_POINTERS* info)
@@ -127,7 +128,12 @@ namespace nfsc
             if (record->ExceptionCode == EXCEPTION_SINGLE_STEP && tTrapRearm)
             {
                 tTrapRearm = false;
-                if (gTrapReports.load() < 25) protectTrapPage(true);
+                if (tTrapLogged)
+                {
+                    tTrapLogged = false;
+                    log("write-trap:   new value 0x%08X", _byteswap_ulong(*reinterpret_cast<uint32_t*>(gTrapAddress)));
+                }
+                if (gTrapReports.load() < 60) protectTrapPage(true);
                 return EXCEPTION_CONTINUE_EXECUTION;
             }
             if (record->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || record->NumberParameters < 2 ||
@@ -136,8 +142,9 @@ namespace nfsc
             uintptr_t target = record->ExceptionInformation[1];
             if ((target & ~uintptr_t(0xFFF)) != gTrapPage)
                 return EXCEPTION_CONTINUE_SEARCH;
-            if (target + 8 > gTrapAddress && target < gTrapAddress + 4 && gTrapReports++ < 25)
+            if (target + 4 > gTrapAddress && target < gTrapAddress + 4 && gTrapReports++ < 60)
             {
+                tTrapLogged = true;
                 HANDLE process = GetCurrentProcess();
                 static bool symbols = (SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS), SymInitialize(process, nullptr, TRUE));
                 (void)symbols;
@@ -183,9 +190,10 @@ namespace nfsc
             AddVectoredExceptionHandler(1, onTrap);
             // Arm it once the game has had time to allocate the memory.
             std::thread([] {
-                std::this_thread::sleep_for(std::chrono::seconds(15));
+                // Arm as soon as the game has committed the memory (protecting reserved memory fails).
+                while (!protectTrapPage(true))
+                    std::this_thread::sleep_for(std::chrono::milliseconds(2));
                 log("write-trap: armed on guest 0x%08llX", (unsigned long long)(gTrapAddress - uintptr_t(gGuestBase)));
-                protectTrapPage(true);
             }).detach();
         }
 #else
