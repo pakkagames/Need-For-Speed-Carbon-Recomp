@@ -159,6 +159,7 @@ namespace nfsc::kernel
             std::vector<uint32_t> objects;
             bool all;
             std::chrono::steady_clock::time_point since;
+            uint32_t lr = 0, sp = 0;
         };
         std::unordered_map<uint64_t, Waiter> gWaiters;
         uint64_t gNextWaiter = 1;
@@ -195,7 +196,8 @@ namespace nfsc::kernel
                               typeName(typeOf(o)), o, loadState(o));
                 what += buf;
             }
-            log("waits: thread %u has waited %.0f s for %s", w.thread, seconds, what.c_str());
+            log("waits: thread %u has waited %.0f s for %s; from %08X%s", w.thread, seconds, what.c_str(), w.lr,
+                guest::Backtrace(w.sp).c_str());
         }
     }
 
@@ -212,6 +214,7 @@ namespace nfsc::kernel
         std::unique_lock lock(gDispatchLock);
         uint64_t waiterId = gNextWaiter++;
         gWaiters[waiterId] = Waiter{ CurrentThreadId(), std::vector<uint32_t>(addresses, addresses + count), waitAll, clock::now() };
+        if (PPCContext* c = CurrentContext()) { gWaiters[waiterId].lr = uint32_t(c->lr); gWaiters[waiterId].sp = c->r1.u32; }
         struct Unregister { uint64_t id; ~Unregister() { gWaiters.erase(id); } } unregister{ waiterId };
         for (;;)
         {

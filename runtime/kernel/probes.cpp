@@ -7,6 +7,7 @@
 // The ones wrapped are the game's yield and sleep functions; counting their callers shows which
 // polling loop a busy thread is in.
 #include "guest.h"
+#include "threads.h"
 #include "../log.h"
 
 #include <algorithm>
@@ -34,22 +35,10 @@ namespace
     std::mutex gLock;
     std::unordered_map<uint64_t, uint64_t> gCallers;  // (helper << 32 | return address) -> calls
 
-    // Logs the guest call chain by walking the stack back-chain: [sp] is the caller's sp, and each
-    // function saves its return address at (caller's sp - 8) before allocating its frame.
-    void backtrace(uint32_t helper, uint32_t returnAddress, uint32_t sp, uint8_t* base)
+    void backtrace(uint32_t helper, uint32_t returnAddress, uint32_t sp, uint8_t*)
     {
-        char text[512];
-        int n = snprintf(text, sizeof(text), "probe: first call of sub_%08X from 0x%08X, chain:", helper, returnAddress);
-        for (int depth = 0; depth < 24 && n < int(sizeof(text)) - 12; depth++)
-        {
-            if (sp < 0x70000000 || sp >= 0x7E000000) break;
-            uint32_t next = PPC_LOAD_U32(sp);
-            if (next <= sp || next >= 0x7E000000) break;
-            uint32_t ret = PPC_LOAD_U32(next - 8);
-            n += snprintf(text + n, sizeof(text) - n, " %08X", ret);
-            sp = next;
-        }
-        nfsc::log("%s", text);
+        nfsc::log("probe: first call of sub_%08X from 0x%08X on thread %u, chain:%s", helper, returnAddress,
+                  nfsc::kernel::CurrentThreadId(), nfsc::guest::Backtrace(sp).c_str());
     }
 
     void hit(uint32_t helper, uint32_t returnAddress, uint32_t sp, uint8_t* base)
