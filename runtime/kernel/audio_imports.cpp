@@ -40,7 +40,10 @@ namespace
         return (v & ~mask) | ((x << shift) & mask);
     }
 
-    struct XmaState { bool enabled = false; uint32_t packetsConsumed = 0; };
+    // A 2 KB XMA packet decodes to roughly 12-24 KB of PCM; each packet here yields this many
+    // 256-byte blocks of silence before it counts as consumed.
+    constexpr uint32_t kBlocksPerPacket = 64;
+    struct XmaState { bool enabled = false; uint32_t packetsConsumed = 0, blocksFromPacket = 0; };
     std::mutex gXmaLock;
     std::map<uint32_t, XmaState> gXma;  // by context address
 
@@ -65,10 +68,13 @@ namespace
                 current ^= 1;
                 d4 = withField(d4, 31, 1, current);
                 st.packetsConsumed = 0;
+                st.blocksFromPacket = 0;
             }
-            // One packet decodes to about one 256-byte output block here.
+            // One 256-byte block of silence.
             if (out) std::memset(guest::base() + gpu::TranslatePhysical(out + write * 256), 0, 256);
             write = (write + 1) % blocks;
+            if (++st.blocksFromPacket < kBlocksPerPacket) continue;
+            st.blocksFromPacket = 0;
             uint32_t packets = current ? field(d1, 0, 12) : field(d0, 0, 12);
             if (++st.packetsConsumed >= std::max<uint32_t>(packets, 1))
             {
