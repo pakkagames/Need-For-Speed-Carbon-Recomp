@@ -379,6 +379,23 @@ namespace nfsc::gpu
             }
         }
 
+        // Display and memory-controller registers the game reads directly. Real hardware updates these
+        // itself; the values match what Xenia reports for a 1280x720 display.
+        constexpr uint32_t RB_EDRAM_TIMING = 0x0F00;
+        constexpr uint32_t RB_BC_CONTROL = 0x0F01;
+        constexpr uint32_t D1MODE_V_COUNTER = 0x194C;
+        constexpr uint32_t D1MODE_VBLANK_STATUS = 0x1951;  // bit 0: a vblank has happened
+        constexpr uint32_t D1MODE_VIEWPORT_SIZE = 0x1961;
+
+        void initialiseDisplayRegisters()
+        {
+            writeRegister(RB_EDRAM_TIMING, 0x08100748);
+            writeRegister(RB_BC_CONTROL, 0x0000200E);
+            writeRegister(D1MODE_V_COUNTER, 0x000002D0);
+            writeRegister(D1MODE_VIEWPORT_SIZE, 0x050002D0);  // 1280 x 720
+            writeRegister(D1MODE_VBLANK_STATUS, 1);
+        }
+
         void vblankThread()
         {
             using clock = std::chrono::steady_clock;
@@ -388,6 +405,9 @@ namespace nfsc::gpu
                 next += std::chrono::microseconds(16667);  // 60 Hz
                 std::this_thread::sleep_until(next);
                 gVblanks++;
+                // The game's interrupt handler only does its vblank work when this bit is set
+                // (it reads the register at 0x7FC86544 on every source-0 interrupt).
+                writeRegister(D1MODE_VBLANK_STATUS, readRegister(D1MODE_VBLANK_STATUS) | 1);
                 raiseInterrupt(0);
             }
         }
@@ -435,6 +455,7 @@ namespace nfsc::gpu
         gCallback = callback;
         static std::once_flag started;
         std::call_once(started, [] {
+            initialiseDisplayRegisters();
             std::thread(interruptThread).detach();
             std::thread(vblankThread).detach();
             log("gpu: interrupt callback set, vblank running at 60 Hz");
