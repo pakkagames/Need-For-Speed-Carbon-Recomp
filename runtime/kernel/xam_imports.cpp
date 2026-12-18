@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <algorithm>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -226,8 +227,93 @@ PPC_FUNC(__imp__XamInputGetKeystroke)
     ctx.r3.u64 = padConnected(ctx.r3.u32) ? keystroke(ctx.r5.u32) : kErrorDeviceNotConnected;
 }
 
-// XamUserGetSigninState(user): 0 = not signed in.
-PPC_FUNC(__imp__XamUserGetSigninState) { ctx.r3.u64 = 0; }
+// ---- The profile: one local (offline) profile signed in on port 0, as Xenia presents by default. ----
+namespace
+{
+    constexpr uint64_t kXuid = 0xE000000000000001ull;  // an offline XUID
+    constexpr uint32_t kErrorInsufficientBuffer = 0x7A;
+    constexpr uint32_t kErrorIoPending = 997;
+    constexpr uint32_t kErrorNoSuchUser = 0x525;
+
+    // XOVERLAPPED: InternalLow (result), InternalHigh (length), InternalContext, hEvent, completion
+    // routine and context, extended error. Async calls complete at once and signal the event.
+    uint32_t completeOverlapped(uint32_t overlapped, uint32_t result, uint32_t length = 0)
+    {
+        if (!overlapped) return result;
+        guest::store32(overlapped + 0, result);
+        guest::store32(overlapped + 4, length);
+        guest::store32(overlapped + 24, result);
+        if (uint32_t event = guest::load32(overlapped + 12))
+            if (auto object = kernel::ResolveHandle(event)) kernel::Signal(*object, 1);
+        return kErrorIoPending;
+    }
+}
+
+// XamUserGetSigninState(user): 1 = signed in locally.
+PPC_FUNC(__imp__XamUserGetSigninState) { ctx.r3.u64 = ctx.r3.u32 == 0 ? 1 : 0; }
+
+// XamUserGetXUID(user, type, XUID* out)
+PPC_FUNC(__imp__XamUserGetXUID)
+{
+    if (ctx.r3.u32 != 0) { ctx.r3.u64 = kErrorNoSuchUser; return; }
+    if (ctx.r5.u32) guest::store64(ctx.r5.u32, kXuid);
+    ctx.r3.u64 = kErrorSuccess;
+}
+
+// XamUserGetName(user, char* buffer, size)
+PPC_FUNC(__imp__XamUserGetName)
+{
+    if (ctx.r3.u32 != 0) { ctx.r3.u64 = kErrorNoSuchUser; return; }
+    const char name[] = "Player";
+    uint32_t size = ctx.r5.u32;
+    if (ctx.r4.u32 && size)
+    {
+        uint32_t n = std::min<uint32_t>(size - 1, sizeof(name) - 1);
+        std::memcpy(guest::ptr<char>(ctx.r4.u32), name, n);
+        *guest::ptr<char>(ctx.r4.u32 + n) = 0;
+    }
+    ctx.r3.u64 = kErrorSuccess;
+}
+
+// XamUserCheckPrivilege(user, privilege, BOOL* result): everything allowed offline.
+PPC_FUNC(__imp__XamUserCheckPrivilege)
+{
+    if (ctx.r5.u32) guest::store32(ctx.r5.u32, 1);
+    ctx.r3.u64 = ctx.r3.u32 == 0 ? kErrorSuccess : kErrorNoSuchUser;
+}
+
+// XamUserReadProfileSettings(title, user, count, const DWORD* ids, DWORD* resultsSize,
+//                            XUSER_READ_PROFILE_SETTING_RESULT* results, XOVERLAPPED*)
+// The result is {count, pointer to settings}, then XUSER_PROFILE_SETTING entries of 40 bytes: source,
+// user index (at +8), setting id (+16), XUSER_DATA (+24: type byte, value at +32). Every setting comes
+// back as "no value", so the game falls back to its defaults (a fresh profile).
+PPC_FUNC(__imp__XamUserReadProfileSettings)
+{
+    uint32_t user = ctx.r4.u32, count = ctx.r5.u32, ids = ctx.r6.u32, sizePtr = ctx.r7.u32,
+             results = ctx.r8.u32, overlapped = ctx.r9.u32;
+    uint32_t needed = 8 + count * 40;
+    static int logged = 0;
+    if (logged++ < 4) log("xam: XamUserReadProfileSettings user %u, %u settings, buffer %u bytes", user,
+                          count, sizePtr ? guest::load32(sizePtr) : 0);
+    if (!sizePtr) { ctx.r3.u64 = completeOverlapped(overlapped, 0x57); return; }  // ERROR_INVALID_PARAMETER
+    uint32_t have = guest::load32(sizePtr);
+    guest::store32(sizePtr, needed);
+    if (!results || have < needed) { ctx.r3.u64 = completeOverlapped(overlapped, kErrorInsufficientBuffer); return; }
+    zero(results, needed);
+    guest::store32(results, count);
+    guest::store32(results + 4, results + 8);
+    for (uint32_t i = 0; i < count; i++)
+    {
+        uint32_t setting = results + 8 + i * 40;
+        guest::store32(setting + 0, 0);  // XSOURCE_NO_VALUE
+        guest::store32(setting + 8, user);
+        guest::store32(setting + 16, ids ? guest::load32(ids + i * 4) : 0);
+    }
+    ctx.r3.u64 = completeOverlapped(overlapped, kErrorSuccess);
+}
+
+// XamUserWriteProfileSettings(title, user, count, settings, XOVERLAPPED*): accepted, not stored yet.
+PPC_FUNC(__imp__XamUserWriteProfileSettings) { ctx.r3.u64 = completeOverlapped(ctx.r7.u32, kErrorSuccess); }
 
 // XamNotifyCreateListener(areas): a manual-reset event the game can wait on; never signalled.
 PPC_FUNC(__imp__XamNotifyCreateListener)
