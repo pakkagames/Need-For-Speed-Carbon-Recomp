@@ -130,8 +130,13 @@ namespace nfsc::gpu
             if (index >= SCRATCH_REG0 && index < SCRATCH_REG0 + 8)
             {
                 uint32_t slot = index - SCRATCH_REG0;
-                if (gRegisters[SCRATCH_UMSK] & (1u << slot))
+                bool mirrored = gRegisters[SCRATCH_UMSK] & (1u << slot);
+                if (mirrored)
                     guest::store32(TranslatePhysical(gRegisters[SCRATCH_ADDR] + slot * 4), value);
+                static std::atomic<int> logged{0};
+                if (logged++ < 60)
+                    log("gpu: scratch %u = 0x%08X (%s 0x%08X)", slot, value, mirrored ? "mirrored to" : "not mirrored, mask",
+                        mirrored ? TranslatePhysical(gRegisters[SCRATCH_ADDR] + slot * 4) : gRegisters[SCRATCH_UMSK]);
             }
         }
 
