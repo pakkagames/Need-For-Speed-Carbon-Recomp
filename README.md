@@ -62,15 +62,15 @@ game. `.gitignore` keeps `private/`, `game/`, `ppc/` and any `.iso`, `.xex` or `
 - **Instruction tests: 32 pass.** `tests/` takes a real use of each new instruction from `default.xex`, runs it
   through the recompiler, and checks the output on random and edge-case inputs against reference code written
   from the PowerPC manual. `bdnzt` is reviewed by hand because it branches to a label; `dcbst` is a no-op.
-- **Runtime: builds and runs on a real Windows PC for the full test run without crashing.** With the full game
-  folder, `nfsc.exe` (clang-cl 23.1.7, Visual Studio 2026) loads `default.xex`, opens its `NFS\ZZDATA*.BIN`
-  archives, runs 14 threads (audio engine and render-driver callback included), drives both GPU ring buffers
-  and the vblank and command-processor interrupts, and presents 2 frames. Then the main thread waits in
-  Direct3D (`sub_826DC188`) for the device's pending-work counter (device + 10872) to reach 0. Meanwhile
-  D3D's worker thread replays a command buffer that re-queues itself (the list at `0xD6710100` submits two
-  indirect buffers, and the second fires the callback that starts the list again), and that counter keeps
-  dropping below zero. Finding why that loop never stops is the current work. Nothing is drawn: there's no
-  renderer yet.
+- **Runtime: boots to the front end on a real Windows PC.** With the full game folder, `nfsc.exe` (clang-cl
+  23.1.7, Visual Studio 2026) loads `default.xex`, opens its `NFS\ZZDATA*.BIN` archives, plays the intro movies
+  (EA bumpers, the PSA, then the attract loop), takes Start from the controller, reads the (default) profile,
+  picks the hard drive for saves and runs the front-end menus. A 150-second test runs without a crash at about
+  27 frames a second, with Direct3D's fences, predicated tiling and GPU callbacks all in step. Nothing is drawn
+  on screen yet: there's no renderer, so the frames are counted, not shown.
+- **Controls** (keyboard, read globally on Windows): arrows = d-pad, Enter = Start, Esc/Backspace = Back,
+  Space = A, Ctrl = B, X/Y = X/Y, Q/E = shoulders, W/S = accelerate/brake, A/D = steer.
+  `NFSC_AUTO_INPUT="start@25,a@40"` scripts timed presses for test runs.
 - **Builds on GitHub:** every push builds the tools and the runtime on Windows (clang-cl) and Linux, against
   stand-in game code, since the real game never goes to GitHub. Both currently pass.
 - **Runtime notes:**
@@ -104,7 +104,8 @@ Most of the runtime. `docs/imports.md` has the full list. Roughly in the order t
 - **Graphics:** turning the game's draw packets, shaders and textures into D3D12 or Vulkan. The command
   processor already walks the packets, so this is where rendering gets added. It's the biggest single piece.
 - **Audio:** XMA decoding and the XAudio render driver.
-- **Input, profiles and saves:** XInput, and stand-ins for the signed-in profile and save storage.
+- **Profiles and saves:** a local profile is signed in and its settings read as defaults; save files
+  (XamContentCreate and friends) still need real storage under `nfsc-data`.
 - **Per-game fixes** found along the way (functions the analyser misses, timing and so on).
 
 Xbox Live and networking (97 imports) can stay as stubs that report "offline".
