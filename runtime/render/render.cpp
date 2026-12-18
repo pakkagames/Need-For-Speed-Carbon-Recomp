@@ -172,6 +172,28 @@ namespace nfsc::render
                 }
                 return true;
             }
+            case xn::TextureFormat::k_DXN:
+            {
+                // Two BC4 blocks (red, then green) of 8 bytes each.
+                auto word16 = [&](int i) {
+                    uint32_t d = loadGpu(block + (i & ~1) * 2, endian);
+                    return (i & 1) ? (d >> 16) : (d & 0xFFFF);
+                };
+                for (int ch = 0; ch < 2; ch++)
+                {
+                    int w = ch * 4;
+                    uint32_t a0 = word16(w) & 0xFF, a1 = word16(w) >> 8;
+                    uint64_t bits = uint64_t(word16(w + 1)) | (uint64_t(word16(w + 2)) << 16) | (uint64_t(word16(w + 3)) << 32);
+                    int ai = int((bits >> (3 * (sy * 4 + sx))) & 7);
+                    float f0 = a0 / 255.0f, f1 = a1 / 255.0f, v;
+                    if (ai == 0) v = f0; else if (ai == 1) v = f1;
+                    else if (a0 > a1) v = ((8 - ai) * f0 + (ai - 1) * f1) / 7;
+                    else v = ai == 6 ? 0.0f : ai == 7 ? 1.0f : ((6 - ai) * f0 + (ai - 1) * f1) / 5;
+                    t.c[ch] = v;
+                }
+                t.c[2] = 0; t.c[3] = 1;
+                return true;
+            }
             default:
                 return false;
             }
@@ -195,7 +217,7 @@ namespace nfsc::render
             t.height = t.fetch.size_2d.height + 1;
             auto format = t.fetch.format;
             t.compressed = format == xn::TextureFormat::k_DXT1 || format == xn::TextureFormat::k_DXT2_3 ||
-                           format == xn::TextureFormat::k_DXT4_5;
+                           format == xn::TextureFormat::k_DXT4_5 || format == xn::TextureFormat::k_DXN;
             t.blockWidth = t.compressed ? 4 : 1;
             switch (format)
             {
@@ -203,7 +225,7 @@ namespace nfsc::render
             case xn::TextureFormat::k_5_6_5: case xn::TextureFormat::k_1_5_5_5: case xn::TextureFormat::k_4_4_4_4:
             case xn::TextureFormat::k_8_8: case xn::TextureFormat::k_16: t.bytesPerBlockLog2 = 1; break;
             case xn::TextureFormat::k_DXT1: t.bytesPerBlockLog2 = 3; break;
-            case xn::TextureFormat::k_DXT2_3: case xn::TextureFormat::k_DXT4_5: t.bytesPerBlockLog2 = 4; break;
+            case xn::TextureFormat::k_DXT2_3: case xn::TextureFormat::k_DXT4_5: case xn::TextureFormat::k_DXN: t.bytesPerBlockLog2 = 4; break;
             default: t.bytesPerBlockLog2 = 2; break;
             }
             uint32_t pitchTexels = t.fetch.pitch << 5;

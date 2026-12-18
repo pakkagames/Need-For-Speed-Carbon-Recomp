@@ -1,4 +1,4 @@
 NFSC_MEM_DEBUG=0
 NFSC_GPU_DEBUG=0
-NFSC_RUN_SECONDS=300
-NFSC_AUTO_INPUT=start@60,start@75,down@90,a@93,down@98,a@101,down@106,a@109,down@114,a@117,down@122,a@125,down@130,a@133,down@138,a@141,down@146,a@149,down@154,a@157,down@162,a@165,down@170,a@173,down@178,a@181,down@186,a@189,down@194,a@197,down@202,a@205,down@210,a@213,down@218,a@221,down@226,a@229,down@234,a@237,down@242,a@245,down@250,a@253,down@258,a@261,down@266,a@269,down@274,a@277,down@282,a@285
+NFSC_RUN_SECONDS=330
+NFSC_AUTO_INPUT=start@60,start@75,down@90,a@93,down@98,a@101,down@106,a@109,down@114,a@117,down@122,a@125,down@130,a@133,start@140,a@145,start@150,a@155,start@160,a@165,start@170,a@175,start@180,a@185,start@190,a@195,start@200,a@205,start@210,a@215,start@220,a@225,start@230,a@235,start@240,a@245,start@250,a@255,start@260,a@265,start@270,a@275,start@280,a@285,start@290,a@295,start@300,a@305,start@310,a@315,start@320,a@325
