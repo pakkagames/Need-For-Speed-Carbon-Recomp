@@ -170,7 +170,7 @@ namespace nfsc::gpu
         bool waitFor(uint32_t info, uint32_t address, uint32_t reference, uint32_t mask)
         {
             bool memory = info & 0x10;
-            auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(100);
+            auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1000);
             for (;;)
             {
                 uint32_t value = (memory ? readMemory(address) : readRegister(address)) & mask;
