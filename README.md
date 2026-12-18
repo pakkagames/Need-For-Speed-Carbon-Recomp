@@ -62,12 +62,12 @@ game. `.gitignore` keeps `private/`, `game/`, `ppc/` and any `.iso`, `.xex` or `
 - **Instruction tests: 32 pass.** `tests/` takes a real use of each new instruction from `default.xex`, runs it
   through the recompiler, and checks the output on random and edge-case inputs against reference code written
   from the PowerPC manual. `bdnzt` is reviewed by hand because it branches to a label; `dcbst` is a no-op.
-- **Runtime: gets through GPU set-up, then needs the game's data archives.** It runs the game with real threads,
-  sync, timers, files and (silent) audio. The GPU layer has no renderer yet, but the game's Direct3D sets up both
-  of its ring buffers and the command processor runs its packets: it writes fences back to memory, moves the
-  read pointer, raises interrupts and sends a 60 Hz vblank. The game then reads `NFS\ZDIR.BIN`, opens
-  `NFS\ZZDATA0.BIN` and asks for `D:\fx\standard.fx.o`, which it looks up in those archives. In testing without
-  the archives, that's where it stops. With the full game folder it should get further.
+- **Runtime: builds and runs on a real Windows PC, and presents its first frame.** With the full game folder,
+  `nfsc.exe` (clang-cl 23.1.7, Visual Studio 2026) loads `default.xex`, opens all of its `NFS\ZZDATA*.BIN`
+  archives, runs 13 threads (audio engine included), sets up both GPU ring buffers, starts reading the
+  controller and the sign-in state, and presents frame 1. After that a GPU wait on a memory fence times out
+  (`0x16D10002`: wants 0, has 4) and the game stops making progress. That's the next thing to track down.
+  Nothing is drawn yet: there's no renderer.
 - **Builds on GitHub:** every push builds the tools and the runtime on Windows (clang-cl) and Linux, against
   stand-in game code, since the real game never goes to GitHub. Both currently pass.
 - **Runtime notes:**
