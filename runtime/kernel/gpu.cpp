@@ -72,7 +72,9 @@ namespace nfsc::gpu
         // Interrupts are delivered on one guest thread, in order, like on the console.
         std::mutex gInterruptLock;
         std::condition_variable gInterruptReady;
-        std::deque<uint32_t> gInterrupts;  // interrupt sources: 0 = vblank, 1 = command processor
+        // Pending interrupts: source (0 = vblank, 1 = command processor) and the CPU it's for.
+        struct Interrupt { uint32_t source; uint32_t cpu; };
+        std::deque<Interrupt> gInterrupts;
 
         uint32_t loadBE(uint32_t a) { return guest::load32(a); }
 
@@ -133,13 +135,16 @@ namespace nfsc::gpu
             }
         }
 
-        void raiseInterrupt(uint32_t source)
+        // The game's handler acknowledges an interrupt by clearing the bit for the CPU it runs on
+        // (it reads the processor number from its KPCR), so each interrupt has to arrive "on" the
+        // CPU it was sent to. Vblank goes to CPU 2, as in Xenia.
+        void raiseInterrupt(uint32_t source, uint32_t cpu)
         {
             if (!gCallback) return;
             gInterruptsQueued++;
             {
                 std::lock_guard lock(gInterruptLock);
-                gInterrupts.push_back(source);
+                gInterrupts.push_back({ source, cpu });
             }
             gInterruptReady.notify_one();
         }
@@ -248,9 +253,14 @@ namespace nfsc::gpu
                     }
                     break;
                 }
-                case PM4_INTERRUPT:
-                    raiseInterrupt(1);
+                case PM4_INTERRUPT:  // data: a mask of the CPUs to interrupt
+                {
+                    uint32_t mask = count >= 1 ? arg(0) : 1;
+                    for (uint32_t cpu = 0; cpu < 6; cpu++)
+                        if (mask & (1u << cpu))
+                            raiseInterrupt(1, cpu);
                     break;
+                }
                 default:
                     break;  // drawing, constants, state: nothing to do without a renderer
                 }
@@ -371,13 +381,15 @@ namespace nfsc::gpu
             uint8_t* base = guest::base();
             for (;;)
             {
-                uint32_t source;
+                Interrupt interrupt;
                 {
                     std::unique_lock lock(gInterruptLock);
                     gInterruptReady.wait(lock, [] { return !gInterrupts.empty(); });
-                    source = gInterrupts.front();
+                    interrupt = gInterrupts.front();
                     gInterrupts.pop_front();
                 }
+                uint32_t source = interrupt.source;
+                base[thread.pcr + 0x10C] = uint8_t(interrupt.cpu);  // KPCR processor number
                 PPCFunc* callback = PPC_LOOKUP_FUNC(base, gCallback.load());
                 if (!callback) continue;
                 ctx.r3.u64 = source;
@@ -427,7 +439,7 @@ namespace nfsc::gpu
                 // The game's interrupt handler only does its vblank work when this bit is set
                 // (it reads the register at 0x7FC86544 on every source-0 interrupt).
                 writeRegister(D1MODE_VBLANK_STATUS, readRegister(D1MODE_VBLANK_STATUS) | 1);
-                raiseInterrupt(0);
+                raiseInterrupt(0, 2);
             }
         }
     }
