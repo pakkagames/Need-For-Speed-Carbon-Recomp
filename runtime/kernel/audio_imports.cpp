@@ -1,7 +1,7 @@
 // Audio imports: XMA decoder contexts and the XAudio render driver.
 //
-// Silent for now. XMA contexts are real blocks of guest memory (the game writes to them), but no
-// decoding happens: input buffers are reported as consumed and output stays empty. The render
+// Silent for now. XMA contexts are real blocks of guest memory; a stand-in decoder consumes their input
+// packets and writes silence, so sounds play through and finish. The render
 // driver calls the game's frame callback at the hardware rate and drops the frames it gets. Real audio needs an XMA decoder (e.g. FFmpeg's) and a
 // host audio backend.
 #include "guest.h"
@@ -9,10 +9,12 @@
 #include "../log.h"
 
 #include "threads.h"
+#include "gpu.h"
 
 #include <atomic>
 #include <chrono>
 #include <cstring>
+#include <map>
 #include <mutex>
 #include <thread>
 
@@ -20,7 +22,90 @@ using namespace nfsc;
 
 namespace
 {
-    constexpr uint32_t kXmaContextSize = 0x40;  // XMA_CONTEXT_DATA on the console
+    // ---- XMA decoder contexts ----
+    // XMA_CONTEXT_DATA (64 bytes, big-endian dwords; layout as in Xenia's apu/xma_context.h):
+    //   0: input 0 packet count (12) | loop count (8) | input 0 valid (bit 20) | input 1 valid (bit 21)
+    //      | output block count (5, bits 22-26) | output write offset (5, bits 27-31)
+    //   1: input 1 packet count (12) | ... | output valid (bit 31)
+    //   2: input read offset in bits (26)       5: input 0 address    6: input 1 address
+    //   4: ... current input buffer (bit 31)   7: output address     9: output read offset (5)
+    // The "decoder" below consumes valid input packets and fills the output ring with silence, so
+    // sounds play through and finish (there is no real XMA decoding yet).
+    constexpr uint32_t kXmaContextSize = 0x40;
+
+    uint32_t field(uint32_t v, int shift, int bits) { return (v >> shift) & ((1u << bits) - 1); }
+    uint32_t withField(uint32_t v, int shift, int bits, uint32_t x)
+    {
+        uint32_t mask = ((1u << bits) - 1) << shift;
+        return (v & ~mask) | ((x << shift) & mask);
+    }
+
+    struct XmaState { bool enabled = false; uint32_t packetsConsumed = 0; };
+    std::mutex gXmaLock;
+    std::map<uint32_t, XmaState> gXma;  // by context address
+
+    void xmaDecodeStep(uint32_t c, XmaState& st)
+    {
+        uint32_t d0 = guest::load32(c), d1 = guest::load32(c + 4), d4 = guest::load32(c + 16);
+        if (!field(d1, 31, 1)) return;  // output buffer not valid
+        uint32_t blocks = field(d0, 22, 5);
+        if (!blocks) blocks = 32;
+        uint32_t write = field(d0, 27, 5) % blocks, read = guest::load32(c + 36) & 31;
+        uint32_t out = guest::load32(c + 28);
+        for (int guard = 0; guard < 32; guard++)
+        {
+            uint32_t freeBlocks = (read + blocks - write - 1) % blocks;
+            if (!freeBlocks) break;
+            uint32_t current = field(d4, 31, 1);
+            bool valid0 = field(d0, 20, 1), valid1 = field(d0, 21, 1);
+            bool currentValid = current ? valid1 : valid0;
+            if (!currentValid)
+            {
+                if (!(current ? valid0 : valid1)) break;  // nothing to decode
+                current ^= 1;
+                d4 = withField(d4, 31, 1, current);
+                st.packetsConsumed = 0;
+            }
+            // One packet decodes to about one 256-byte output block here.
+            if (out) std::memset(guest::base() + gpu::TranslatePhysical(out + write * 256), 0, 256);
+            write = (write + 1) % blocks;
+            uint32_t packets = current ? field(d1, 0, 12) : field(d0, 0, 12);
+            if (++st.packetsConsumed >= std::max<uint32_t>(packets, 1))
+            {
+                d0 = withField(d0, current ? 21 : 20, 1, 0);  // buffer consumed
+                current ^= 1;
+                d4 = withField(d4, 31, 1, current);
+                st.packetsConsumed = 0;
+                guest::store32(c + 8, withField(guest::load32(c + 8), 0, 26, 32));  // read offset: past the next buffer's header
+            }
+        }
+        d0 = withField(d0, 27, 5, write);
+        guest::store32(c, d0);
+        guest::store32(c + 16, d4);
+    }
+
+    void xmaThread()
+    {
+        for (;;)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            std::lock_guard lock(gXmaLock);
+            for (auto& [c, st] : gXma)
+                if (st.enabled) xmaDecodeStep(c, st);
+        }
+    }
+
+    void startXma()
+    {
+        static std::once_flag once;
+        std::call_once(once, [] { std::thread(xmaThread).detach(); });
+    }
+
+    template<class F> void editContext(uint32_t c, F&& f)
+    {
+        std::lock_guard lock(gXmaLock);
+        f();
+    }
 }
 
 // DWORD XMACreateContext(XMA_CONTEXT** Context)
@@ -28,32 +113,85 @@ PPC_FUNC(__imp__XMACreateContext)
 {
     guest::setBase(base);
     uint32_t context = kernel::AllocateObject(kXmaContextSize);
+    std::memset(base + context, 0, kXmaContextSize);
+    {
+        std::lock_guard lock(gXmaLock);
+        gXma[context] = XmaState{};
+    }
+    startXma();
     guest::store32(ctx.r3.u32, context);
     ctx.r3.u64 = 0;
 }
 
 // DWORD XMAInitializeContext(XMA_CONTEXT* Context, XMA_CONTEXT_INIT* Init)
+// Init: input 0 address and packet count, input 1 address and count, input read offset, output address,
+// output block count, work buffer, subframe decode count, channel count, sample rate, loop data.
 PPC_FUNC(__imp__XMAInitializeContext)
 {
-    std::memset(base + ctx.r3.u32, 0, kXmaContextSize);
+    uint32_t c = ctx.r3.u32, init = ctx.r4.u32;
+    editContext(c, [&] {
+        std::memset(base + c, 0, kXmaContextSize);
+        auto in = [&](int i) { return guest::load32(init + i * 4); };
+        uint32_t d0 = withField(0, 0, 12, in(1));
+        d0 = withField(d0, 22, 5, in(6));
+        uint32_t d1 = withField(0, 0, 12, in(3));
+        d1 = withField(d1, 20, 4, in(8));
+        d1 = withField(d1, 27, 2, in(10));
+        d1 = withField(d1, 29, 1, in(9) > 1 ? 1 : 0);
+        guest::store32(c + 0, d0);
+        guest::store32(c + 4, d1);
+        guest::store32(c + 8, in(4) & 0x3FFFFFF);
+        guest::store32(c + 20, in(0) & 0x1FFFFFFF);
+        guest::store32(c + 24, in(2) & 0x1FFFFFFF);
+        guest::store32(c + 28, in(5) & 0x1FFFFFFF);
+        guest::store32(c + 32, in(7) & 0x1FFFFFFF);
+        gXma[c] = XmaState{};
+    });
     ctx.r3.u64 = 0;
 }
 
-PPC_FUNC(__imp__XMAReleaseContext) { ctx.r3.u64 = 0; }
-PPC_FUNC(__imp__XMAEnableContext) { ctx.r3.u64 = 0; }
-PPC_FUNC(__imp__XMADisableContext) { ctx.r3.u64 = 0; }
-PPC_FUNC(__imp__XMASetInputBuffer0) { ctx.r3.u64 = 0; }
-PPC_FUNC(__imp__XMASetInputBuffer1) { ctx.r3.u64 = 0; }
-PPC_FUNC(__imp__XMASetInputBuffer0Valid) { ctx.r3.u64 = 0; }
-PPC_FUNC(__imp__XMASetInputBuffer1Valid) { ctx.r3.u64 = 0; }
-PPC_FUNC(__imp__XMASetOutputBufferValid) { ctx.r3.u64 = 0; }
-PPC_FUNC(__imp__XMASetOutputBufferReadOffset) { ctx.r3.u64 = 0; }
-// Input buffers look consumed straight away, so the game keeps feeding (and not waiting on) them.
-PPC_FUNC(__imp__XMAIsInputBuffer0Valid) { ctx.r3.u64 = 0; }
-PPC_FUNC(__imp__XMAIsInputBuffer1Valid) { ctx.r3.u64 = 0; }
-PPC_FUNC(__imp__XMAIsOutputBufferValid) { ctx.r3.u64 = 0; }
-PPC_FUNC(__imp__XMAGetOutputBufferReadOffset) { ctx.r3.u64 = 0; }
-PPC_FUNC(__imp__XMAGetOutputBufferWriteOffset) { ctx.r3.u64 = 0; }
+PPC_FUNC(__imp__XMAReleaseContext)
+{
+    std::lock_guard lock(gXmaLock);
+    gXma.erase(ctx.r3.u32);
+    ctx.r3.u64 = 0;
+}
+PPC_FUNC(__imp__XMAEnableContext) { editContext(ctx.r3.u32, [&] { gXma[ctx.r3.u32].enabled = true; }); ctx.r3.u64 = 0; }
+PPC_FUNC(__imp__XMADisableContext) { editContext(ctx.r3.u32, [&] { gXma[ctx.r3.u32].enabled = false; }); ctx.r3.u64 = 0; }
+
+// XMASetInputBuffer0/1(context, buffer, packetCount)
+PPC_FUNC(__imp__XMASetInputBuffer0)
+{
+    uint32_t c = ctx.r3.u32;
+    editContext(c, [&] {
+        guest::store32(c + 20, ctx.r4.u32 & 0x1FFFFFFF);
+        guest::store32(c, withField(guest::load32(c), 0, 12, ctx.r5.u32));
+    });
+    ctx.r3.u64 = 0;
+}
+PPC_FUNC(__imp__XMASetInputBuffer1)
+{
+    uint32_t c = ctx.r3.u32;
+    editContext(c, [&] {
+        guest::store32(c + 24, ctx.r4.u32 & 0x1FFFFFFF);
+        guest::store32(c + 4, withField(guest::load32(c + 4), 0, 12, ctx.r5.u32));
+    });
+    ctx.r3.u64 = 0;
+}
+PPC_FUNC(__imp__XMASetInputBuffer0Valid) { uint32_t c = ctx.r3.u32; editContext(c, [&] { guest::store32(c, withField(guest::load32(c), 20, 1, 1)); }); ctx.r3.u64 = 0; }
+PPC_FUNC(__imp__XMASetInputBuffer1Valid) { uint32_t c = ctx.r3.u32; editContext(c, [&] { guest::store32(c, withField(guest::load32(c), 21, 1, 1)); }); ctx.r3.u64 = 0; }
+PPC_FUNC(__imp__XMASetOutputBufferValid) { uint32_t c = ctx.r3.u32; editContext(c, [&] { guest::store32(c + 4, withField(guest::load32(c + 4), 31, 1, 1)); }); ctx.r3.u64 = 0; }
+PPC_FUNC(__imp__XMASetOutputBufferReadOffset)
+{
+    uint32_t c = ctx.r3.u32;
+    editContext(c, [&] { guest::store32(c + 36, withField(guest::load32(c + 36), 0, 5, ctx.r4.u32)); });
+    ctx.r3.u64 = 0;
+}
+PPC_FUNC(__imp__XMAIsInputBuffer0Valid) { ctx.r3.u64 = field(guest::load32(ctx.r3.u32), 20, 1); }
+PPC_FUNC(__imp__XMAIsInputBuffer1Valid) { ctx.r3.u64 = field(guest::load32(ctx.r3.u32), 21, 1); }
+PPC_FUNC(__imp__XMAIsOutputBufferValid) { ctx.r3.u64 = field(guest::load32(ctx.r3.u32 + 4), 31, 1); }
+PPC_FUNC(__imp__XMAGetOutputBufferReadOffset) { ctx.r3.u64 = guest::load32(ctx.r3.u32 + 36) & 31; }
+PPC_FUNC(__imp__XMAGetOutputBufferWriteOffset) { ctx.r3.u64 = field(guest::load32(ctx.r3.u32), 27, 5); }
 
 namespace
 {
