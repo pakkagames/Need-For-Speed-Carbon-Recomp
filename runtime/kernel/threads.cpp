@@ -91,7 +91,28 @@ namespace nfsc::kernel
         return t;
     }
 
-    void BindCurrentThread(const GuestThread& thread, PPCContext* ctx) { tCurrent = thread; tContext = ctx; }
+    namespace
+    {
+        std::mutex gContextsLock;
+        std::unordered_map<uint32_t, PPCContext*> gContexts;  // thread id -> its context, for ReportPositions
+    }
+
+    void BindCurrentThread(const GuestThread& thread, PPCContext* ctx)
+    {
+        tCurrent = thread;
+        tContext = ctx;
+        std::lock_guard lock(gContextsLock);
+        if (ctx) gContexts[thread.id] = ctx; else gContexts.erase(thread.id);
+    }
+
+    // Logs where every guest thread is: its last return address and stack chain. The registers are
+    // read while the thread runs, so a busy thread's chain can be torn; a blocked thread's is exact.
+    void ReportPositions()
+    {
+        std::lock_guard lock(gContextsLock);
+        for (auto& [id, ctx] : gContexts)
+            log("where: thread %u at %08X%s", id, uint32_t(ctx->lr), guest::Backtrace(ctx->r1.u32, 12).c_str());
+    }
     PPCContext* CurrentContext() { return tContext; }
     uint32_t CurrentThreadObject() { return tCurrent.kthread; }
     uint32_t CurrentThreadId() { return tCurrent.id; }
@@ -155,6 +176,7 @@ namespace nfsc::kernel
                 code = e.code;
             }
             log("thread %u exited (code 0x%X)", thread.id, code);
+            BindCurrentThread(thread, nullptr);
             Signal(thread.kthread);
         }).detach();
     }

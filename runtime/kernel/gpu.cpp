@@ -463,6 +463,7 @@ namespace nfsc::gpu
                 log("status: type-3 opcodes seen:%s", ops.c_str());
                 kernel::DumpWaits(2.0);
                 kernel::ReportActivity();
+                kernel::ReportPositions();
                 probes::Report();
                 // NFSC_WATCH=addr,addr,...: guest words (hex addresses) to log with each report.
                 if (const char* watch = getenv("NFSC_WATCH"))

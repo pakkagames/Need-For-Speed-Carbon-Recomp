@@ -30,6 +30,7 @@ namespace nfsc::kernel
     // Sleep/yield bookkeeping for the status report.
     void CountSleep(bool yield);
     void ReportActivity();
+    void ReportPositions();
 
     // Called by ExTerminateThread: unwinds the guest thread back to its host entry point.
     [[noreturn]] void ExitCurrentThread(uint32_t exitCode);
