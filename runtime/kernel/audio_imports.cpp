@@ -78,8 +78,17 @@ namespace
             std::this_thread::sleep_until(next);
             if (clock::now() - next > std::chrono::milliseconds(100))
                 next = clock::now();  // fell far behind (e.g. a breakpoint): don't try to catch up
-            PPCFunc* callback = PPC_LOOKUP_FUNC(base, gAudioCallback.load());
-            if (!callback) continue;
+            uint32_t address = gAudioCallback.load();
+            if (!address) continue;
+            PPCFunc* callback = PPC_LOOKUP_FUNC(base, address);
+            if (!callback)
+            {
+                static bool warned = false;
+                if (!warned) { warned = true; log("audio: no recompiled function at callback 0x%08X", address); }
+                continue;
+            }
+            if (gAudioCallbacks == 0)
+                log("audio: calling the frame callback for the first time");
             ctx.r3.u64 = gAudioCallbackArg;
             callback(ctx, base);
             if (++gAudioCallbacks == 1)
