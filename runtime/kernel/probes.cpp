@@ -31,7 +31,9 @@
     X(826E3A28) /* D3D: worker's timeout path while suspended */ \
     X(82706208) /* D3D: CP interrupt callback (wakes the worker) */ \
     X(82705E70) /* D3D: worker handles an end-of-block marker (pending--) */ \
-    X(827063D0) /* D3D: inserts a callback block (pending++) */
+    X(827063D0) /* D3D: inserts a callback block (pending++) */ \
+    X(826DBA88) /* D3D: kick off the command buffer */ \
+    X(826DB3D0) /* D3D: write an indirect-buffer call into the ring */
 
 #define NFSC_DECLARE(a) extern "C" PPC_FUNC(__imp__sub_##a);
 NFSC_PROBES(NFSC_DECLARE)
