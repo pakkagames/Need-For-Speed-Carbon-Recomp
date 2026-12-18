@@ -41,12 +41,13 @@ jobs:
             "CLANG_CL=$vs" | Out-File -FilePath $env:GITHUB_ENV -Append
             "CLANG_EXTRA=" | Out-File -FilePath $env:GITHUB_ENV -Append
             Write-Host "Using Visual Studio's clang-cl: $vs"
+            & $vs --version
           } else {
             "CLANG_CL=clang-cl" | Out-File -FilePath $env:GITHUB_ENV -Append
             "CLANG_EXTRA=-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH" | Out-File -FilePath $env:GITHUB_ENV -Append
             Write-Host "Visual Studio's clang-cl not found; using LLVM's with the version-mismatch override"
+            clang-cl --version
           }
-          & (Get-Content env:CLANG_CL -ErrorAction SilentlyContinue) --version 2>$null
 
       - name: Configure
         shell: pwsh
