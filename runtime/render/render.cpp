@@ -17,6 +17,9 @@
 
 #include <algorithm>
 #include <atomic>
+#include <thread>
+#include <functional>
+#include <condition_variable>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -240,9 +243,13 @@ namespace nfsc::render
         // ---- The environment the shaders run in ----
         struct Env : Environment
         {
+            // The draw's texture fetch constants, decoded once per draw (shared by all pixel threads).
+            TextureInfo textures[32];
+            void LoadTextures() { for (uint32_t i = 0; i < 32; i++) textures[i] = textureInfo(i); }
+
             Float4 VertexFetch(const ParsedVertexFetchInstruction& op, uint32_t fetchConstant, float index) override
             {
-                Float4 out; out[3] = 1.0f;
+                Float4 out{ { 0, 0, 0, 1.0f } };
                 uint32_t r = XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + fetchConstant * 2;
                 xn::xe_gpu_vertex_fetch_t vf;
                 vf.dword_0 = reg(r);
@@ -296,8 +303,8 @@ namespace nfsc::render
 
             Float4 TextureFetch(const ParsedTextureFetchInstruction& op, uint32_t fetchConstant, const Float4& uv) override
             {
-                Float4 out;
-                TextureInfo t = textureInfo(fetchConstant);
+                Float4 out{ { 0, 0, 0, 0 } };
+                const TextureInfo& t = textures[fetchConstant & 31];
                 if (!t.ok) { out[3] = 1; return out; }
                 float u = uv[0], v = uv[1];
                 if (!op.attributes.unnormalized_coordinates) { u *= float(t.width); v *= float(t.height); }
@@ -328,6 +335,81 @@ namespace nfsc::render
                 return out;
             }
         };
+
+        // ---- A pool of threads for rasterizing: big triangles are split into bands of rows ----
+        // (pixels of one triangle never overlap, so bands can be shaded in any order).
+        class RowPool
+        {
+        public:
+            RowPool()
+            {
+                unsigned n = std::thread::hardware_concurrency();
+                workers_ = n > 4 ? int(n) - 3 : 1;  // leave cores for the game's own threads
+                for (int i = 0; i < workers_; i++) std::thread([this] { loop(); }).detach();
+            }
+            int Workers() const { return workers_ + 1; }
+            void Run(int bands, const std::function<void(int)>& job)
+            {
+                {
+                    std::lock_guard lock(m_);
+                    job_ = &job; bands_ = bands; next_ = 0; done_ = 0; generation_++;
+                }
+                cv_.notify_all();
+                work();
+                std::unique_lock lock(m_);
+                doneCv_.wait(lock, [&] { return done_ == bands_; });
+                job_ = nullptr;
+            }
+        private:
+            void work()
+            {
+                for (;;)
+                {
+                    int band;
+                    const std::function<void(int)>* job;
+                    {
+                        std::lock_guard lock(m_);
+                        if (!job_ || next_ >= bands_) return;
+                        band = next_++; job = job_;
+                    }
+                    (*job)(band);
+                    std::lock_guard lock(m_);
+                    if (++done_ == bands_) doneCv_.notify_all();
+                }
+            }
+            void loop()
+            {
+                uint64_t seen = 0;
+                for (;;)
+                {
+                    {
+                        std::unique_lock lock(m_);
+                        cv_.wait(lock, [&] { return generation_ != seen; });
+                        seen = generation_;
+                    }
+                    work();
+                }
+            }
+            int workers_;
+            std::mutex m_;
+            std::condition_variable cv_, doneCv_;
+            const std::function<void(int)>* job_ = nullptr;
+            int bands_ = 0, next_ = 0, done_ = 0;
+            uint64_t generation_ = 0;
+        };
+
+        template<class F> void parallelRows(int y0, int y1, int pixels, F&& rows)
+        {
+            static RowPool pool;
+            int height = y1 - y0;
+            if (pixels < 8192 || height < 8) { rows(y0, y1); return; }
+            int bands = std::min(height / 4, pool.Workers() * 4);
+            std::function<void(int)> job = [&](int band) {
+                int start = y0 + height * band / bands, end = y0 + height * (band + 1) / bands;
+                rows(start, end);
+            };
+            pool.Run(bands, job);
+        }
 
         // ---- Fixed-function state for a draw ----
         struct Vertex { Float4 position; Float4 interpolators[16]; float sx, sy, sz, invW; bool valid; };
@@ -485,23 +567,24 @@ namespace nfsc::render
             bool cullFront, cullBack, frontCcw;
         };
 
-        void shadePixel(const DrawState& d, Env& env, const Program& ps, int x, int y, const Vertex* v[3], const float* bary, float z)
+        bool shadePixel(const DrawState& d, Env& env, const Program& ps, int x, int y, const Vertex* v[3], const float* bary, float z)
         {
             // Depth test against the D24S8 depth buffer.
             uint32_t* depthPixel = d.depthTest || d.depthWrite ? edramPixel(d.depthBase, d.pitch, x, y) : nullptr;
             if (d.depthTest)
             {
                 float stored = float(*depthPixel >> 8) / 16777215.0f;
-                if (!compare(d.depthFunc, z, stored)) return;
+                if (!compare(d.depthFunc, z, stored)) return false;
             }
             ShaderState s;
+            s.ClearRegisters(ps.registerCount);
             for (uint32_t i = 0; i < d.interpolatorCount && i < 16; i++)
                 for (int c = 0; c < 4; c++)
                     s.r[i][c] = bary[0] * v[0]->interpolators[i][c] + bary[1] * v[1]->interpolators[i][c] + bary[2] * v[2]->interpolators[i][c];
             Run(ps, env, s);
-            if (s.killed) return;
+            if (s.killed) return false;
             float color[4] = { s.colors[0][0], s.colors[0][1], s.colors[0][2], s.colors[0][3] };
-            if (d.alphaTest && !compare(d.alphaFunc, color[3], d.alphaRef)) return;
+            if (d.alphaTest && !compare(d.alphaFunc, color[3], d.alphaRef)) return false;
             if (s.depthWritten) z = s.depth;
             uint32_t* pixel = edramPixel(d.colorBase, d.pitch, x, y);
             float dst[4];
@@ -524,7 +607,7 @@ namespace nfsc::render
             if (d.colorMask & 0xF) *pixel = packColor(out);
             if (d.depthWrite)
                 *depthPixel = (uint32_t(std::lround(std::clamp(z, 0.0f, 1.0f) * 16777215.0f)) << 8) | (*depthPixel & 0xFF);
-            gPixels++;
+            return true;
         }
 
         void rasterize(const DrawState& d, Env& env, const Program& ps, const Vertex& a, const Vertex& b, const Vertex& c)
@@ -542,7 +625,10 @@ namespace nfsc::render
             int y0 = std::max(d.scissorY0, int(std::floor(std::min({ a.sy, b.sy, c.sy }))));
             int y1 = std::min(d.scissorY1, int(std::ceil(std::max({ a.sy, b.sy, c.sy }))) + 1);
             const Vertex* v[3] = { &a, &b, &c };
-            for (int y = y0; y < y1; y++)
+            if (x1 <= x0 || y1 <= y0) return;
+            parallelRows(y0, y1, (x1 - x0) * (y1 - y0), [&](int yStart, int yEnd) {
+            uint64_t shaded = 0;
+            for (int y = yStart; y < yEnd; y++)
                 for (int x = x0; x < x1; x++)
                 {
                     float px = float(x) + d.pixelCenter, py = float(y) + d.pixelCenter;
@@ -557,8 +643,10 @@ namespace nfsc::render
                         float q0 = w0 * a.invW, q1 = w1 * b.invW, q2 = w2 * c.invW, sum = q0 + q1 + q2;
                         if (sum != 0) { bary[0] = q0 / sum; bary[1] = q1 / sum; bary[2] = q2 / sum; }
                     }
-                    shadePixel(d, env, ps, x, y, v, bary, z);
+                    shaded += shadePixel(d, env, ps, x, y, v, bary, z);
                 }
+            gPixels += shaded;
+            });
         }
 
         // indexAddress is a guest address (the command processor has translated it already).
@@ -623,8 +711,11 @@ namespace nfsc::render
         for (int i = 0; i < 8; i++) bools[i] = reg(XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031 + i);
         for (int i = 0; i < 32; i++) loops[i] = reg(XE_GPU_REG_SHADER_CONSTANT_LOOP_00 + i);
 
-        Env vsEnv; vsEnv.constants = vsConstants; vsEnv.boolConstants = bools; vsEnv.loopConstants = loops;
-        Env psEnv; psEnv.constants = psConstants; psEnv.boolConstants = bools; psEnv.loopConstants = loops;
+        static Env vsEnv, psEnv;
+        psEnv.LoadTextures();
+        vsEnv.LoadTextures();
+        vsEnv.constants = vsConstants; vsEnv.boolConstants = bools; vsEnv.loopConstants = loops;
+        psEnv.constants = psConstants; psEnv.boolConstants = bools; psEnv.loopConstants = loops;
 
         // Fixed-function state.
         DrawState d{};
@@ -682,6 +773,7 @@ namespace nfsc::render
             auto it = cache.find(index);
             if (it != cache.end()) return it->second;
             ShaderState s;
+            s.ClearRegisters(vs->registerCount ? vs->registerCount : 1);
             s.r[0][0] = float(index);
             Run(*vs, vsEnv, s);
             Vertex v{};

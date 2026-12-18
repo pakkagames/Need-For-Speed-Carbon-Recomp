@@ -47,7 +47,7 @@ namespace nfsc::render
 
             Float4 read(const InstructionOperand& o) const
             {
-                Float4 raw;
+                Float4 raw{ { 0, 0, 0, 0 } };
                 int index = indexFor(o.storage_addressing_mode, o.storage_index);
                 switch (o.storage_source)
                 {
@@ -106,11 +106,11 @@ namespace nfsc::render
                 }
             }
 
-            static Float4 splat(float x) { Float4 f; f[0] = f[1] = f[2] = f[3] = x; return f; }
+            static Float4 splat(float x) { Float4 f{}; f[0] = f[1] = f[2] = f[3] = x; return f; }
 
             Float4 vectorOp(const ParsedAluInstruction& op, const Float4* a)
             {
-                Float4 d;
+                Float4 d{ { 0, 0, 0, 0 } };
                 const Float4& x = a[0];
                 const Float4& y = a[1];
                 const Float4& z = a[2];
@@ -248,7 +248,7 @@ namespace nfsc::render
             {
                 if (op.is_predicated && p0 != op.predicate_condition) return;
                 // Both halves read their sources before either writes.
-                Float4 vectorSources[3];
+                Float4 vectorSources[3] = {};
                 for (uint32_t i = 0; i < op.vector_operand_count && i < 3; i++) vectorSources[i] = read(op.vector_operands[i]);
                 float a = 0, b = 0;
                 if (op.scalar_operand_count >= 1)
