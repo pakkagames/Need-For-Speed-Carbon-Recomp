@@ -46,6 +46,17 @@ add_custom_command(OUTPUT ${STUBS}
     COMMENT "Generating import stubs")
 
 file(GLOB KERNEL_SOURCES CONFIGURE_DEPENDS runtime/kernel/*.cpp)
+file(GLOB RENDER_SOURCES CONFIGURE_DEPENDS runtime/render/*.cpp)
+
+# Xenia's GPU definitions and shader microcode front end (BSD license, see third_party/xenia).
+add_library(xenia_gpu STATIC
+    third_party/xenia/xenia/gpu/ucode.cc
+    third_party/xenia/xenia/gpu/shader.cc
+    third_party/xenia/xenia/gpu/shader_translator.cc
+    third_party/xenia/xenia/gpu/shader_translator_disasm.cc
+    third_party/xenia/xenia/base/string_buffer.cc)
+target_include_directories(xenia_gpu PUBLIC third_party/xenia ${XR}/thirdparty/fmt/include)
+target_compile_definitions(xenia_gpu PUBLIC FMT_HEADER_ONLY NDEBUG)
 add_custom_command(OUTPUT ${STUBS} APPEND DEPENDS ${KERNEL_SOURCES})
 add_executable(nfsc
     runtime/main.cpp
@@ -54,11 +65,12 @@ add_executable(nfsc
     runtime/compat.cpp
     runtime/crash.cpp
     ${KERNEL_SOURCES}
+    ${RENDER_SOURCES}
     ${STUBS})
 target_include_directories(nfsc PRIVATE runtime)
 # ExTerminateThread ends a guest thread with a C++ exception; clang-cl needs /EHsc for that.
 target_compile_options(nfsc PRIVATE $<$<STREQUAL:${CMAKE_CXX_COMPILER_FRONTEND_VARIANT},MSVC>:/EHsc>)
-target_link_libraries(nfsc PRIVATE nfsc_ppc XenonUtils)
+target_link_libraries(nfsc PRIVATE nfsc_ppc XenonUtils xenia_gpu)
 if (WIN32)
     target_link_libraries(nfsc PRIVATE dbghelp)
     # Write function names into nfsc.pdb (no full debug info needed), so crash reports name the

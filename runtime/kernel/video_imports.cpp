@@ -133,9 +133,18 @@ PPC_FUNC(__imp__VdSwap)
             guest::load32(ctx.r1.u32 + 0x5C));
     if (buffer)
     {
-        constexpr uint32_t kNop = 0x10;
-        guest::store32(buffer, 0xC0000000u | (62u << 16) | (kNop << 8));  // type 3, 63 data dwords
-        for (uint32_t i = 1; i < 64; i++)
+        // A swap marker for the command processor (as Xenia does): type 3 packet with 63 data dwords,
+        // "SWAP", then the front buffer's physical address, width and height. The frame is presented
+        // when the GPU reaches it, after everything before it has been drawn.
+        uint32_t front = ctx.r8.u32 ? guest::load32(ctx.r8.u32) : 0;
+        uint32_t widthPtr = guest::load32(ctx.r1.u32 + 0x54), heightPtr = guest::load32(ctx.r1.u32 + 0x5C);
+        uint32_t width = widthPtr ? guest::load32(widthPtr) : 1280, height = heightPtr ? guest::load32(heightPtr) : 720;
+        guest::store32(buffer, 0xC0000000u | (62u << 16) | (gpu::kSwapOpcode << 8));
+        guest::store32(buffer + 4, 0x53574150);  // 'SWAP'
+        guest::store32(buffer + 8, front & 0x1FFFFFFF);
+        guest::store32(buffer + 12, width);
+        guest::store32(buffer + 16, height);
+        for (uint32_t i = 5; i < 64; i++)
             guest::store32(buffer + i * 4, 0);
     }
     gpu::OnSwap();

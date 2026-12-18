@@ -1,0 +1,793 @@
+// The software reference renderer. See render.h.
+//
+// EDRAM is modelled as 2048 tiles of 80x16 32-bit samples; every render target is stored as 32 bits
+// per pixel (RGBA8 or D24S8) whatever its real format, and multisampling is ignored. That is enough to
+// get the front end on screen; a GPU backend will replace this later.
+#include "render.h"
+
+#include "interpreter.h"
+#include "window.h"
+#include "../kernel/gpu.h"
+#include "../kernel/guest.h"
+#include "../kernel/files.h"
+#include "../log.h"
+
+#include "xenia/gpu/registers.h"
+#include "xenia/gpu/texture_address.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <fstream>
+#include <map>
+#include <mutex>
+#include <unordered_map>
+#include <vector>
+
+namespace nfsc::render
+{
+    using namespace xe::gpu;
+    namespace xn = xe::gpu::xenos;
+
+    namespace
+    {
+        // ---- State access ----
+        uint32_t reg(uint32_t index) { return gpu::Register(index); }
+        float regf(uint32_t index) { uint32_t v = reg(index); float f; std::memcpy(&f, &v, 4); return f; }
+        template<class T> T regAs(uint32_t index) { T t; t.value = reg(index); return t; }
+
+        uint8_t* physical(uint32_t address) { return guest::base() + gpu::TranslatePhysical(address); }
+
+        uint32_t swapEndian(uint32_t v, uint32_t mode)
+        {
+            switch (mode & 3)
+            {
+            case 1: return ((v & 0x00FF00FF) << 8) | ((v >> 8) & 0x00FF00FF);
+            case 2: return __builtin_bswap32(v);
+            case 3: return (v << 16) | (v >> 16);
+            default: return v;
+            }
+        }
+        // A dword as the GPU sees it: the bytes in memory read little-endian, then endian-swapped.
+        uint32_t loadGpu(const uint8_t* p, uint32_t endian) { uint32_t v; std::memcpy(&v, p, 4); return swapEndian(v, endian); }
+
+        // ---- Shaders ----
+        std::mutex gLock;
+        std::unordered_map<uint64_t, std::shared_ptr<Program>> gPrograms;
+        std::shared_ptr<Program> gVertexShader, gPixelShader;
+
+        // ---- EDRAM ----
+        constexpr uint32_t kTiles = 2048, kTileSamples = 80 * 16;
+        std::vector<uint32_t> gEdram(kTiles * kTileSamples);
+
+        uint32_t* edramPixel(uint32_t baseTile, uint32_t pitch, int x, int y)
+        {
+            uint32_t tilesPerRow = std::max<uint32_t>(1, (pitch + 79) / 80);
+            uint32_t tile = (baseTile + uint32_t(y / 16) * tilesPerRow + uint32_t(x / 80)) % kTiles;
+            return &gEdram[tile * kTileSamples + uint32_t(y % 16) * 80 + uint32_t(x % 80)];
+        }
+
+        // ---- Resolved images, for presenting (by guest physical address) ----
+        struct Image { uint32_t width = 0, height = 0; std::vector<uint32_t> rgba; };  // 0xAABBGGRR per pixel
+        std::map<uint32_t, Image> gResolved;
+        std::atomic<uint64_t> gDrawsDone{0}, gResolves{0}, gPixels{0};
+
+        // ---- Texture sampling ----
+        struct Texel { float c[4]; };
+
+        float unorm(uint32_t v, int bits) { return float(v) / float((1u << bits) - 1); }
+
+        // Decodes one texel (or one DXT block's texel) into channels, channel 0 = lowest bits.
+        bool decodeTexel(xn::TextureFormat format, const uint8_t* block, uint32_t endian, int sx, int sy, Texel& t)
+        {
+            switch (format)
+            {
+            case xn::TextureFormat::k_8_8_8_8:
+            case xn::TextureFormat::k_8_8_8_8_A:
+            {
+                uint32_t v = loadGpu(block, endian);
+                for (int i = 0; i < 4; i++) t.c[i] = unorm((v >> (8 * i)) & 0xFF, 8);
+                return true;
+            }
+            case xn::TextureFormat::k_2_10_10_10:
+            {
+                uint32_t v = loadGpu(block, endian);
+                t.c[0] = unorm(v & 0x3FF, 10); t.c[1] = unorm((v >> 10) & 0x3FF, 10);
+                t.c[2] = unorm((v >> 20) & 0x3FF, 10); t.c[3] = unorm(v >> 30, 2);
+                return true;
+            }
+            case xn::TextureFormat::k_5_6_5:
+            case xn::TextureFormat::k_1_5_5_5:
+            case xn::TextureFormat::k_4_4_4_4:
+            case xn::TextureFormat::k_8_8:
+            case xn::TextureFormat::k_16:
+            {
+                uint32_t d = loadGpu(block - (uintptr_t(block) & 2), endian);
+                uint32_t v = (uintptr_t(block) & 2) ? (d >> 16) : (d & 0xFFFF);
+                if (format == xn::TextureFormat::k_5_6_5)
+                { t.c[0] = unorm(v & 31, 5); t.c[1] = unorm((v >> 5) & 63, 6); t.c[2] = unorm(v >> 11, 5); t.c[3] = 1; }
+                else if (format == xn::TextureFormat::k_1_5_5_5)
+                { t.c[0] = unorm(v & 31, 5); t.c[1] = unorm((v >> 5) & 31, 5); t.c[2] = unorm((v >> 10) & 31, 5); t.c[3] = float(v >> 15); }
+                else if (format == xn::TextureFormat::k_4_4_4_4)
+                    for (int i = 0; i < 4; i++) t.c[i] = unorm((v >> (4 * i)) & 15, 4);
+                else if (format == xn::TextureFormat::k_8_8)
+                { t.c[0] = unorm(v & 0xFF, 8); t.c[1] = unorm(v >> 8, 8); t.c[2] = 0; t.c[3] = 1; }
+                else
+                { t.c[0] = unorm(v, 16); t.c[1] = t.c[2] = 0; t.c[3] = 1; }
+                return true;
+            }
+            case xn::TextureFormat::k_8:
+            case xn::TextureFormat::k_8_A:
+            case xn::TextureFormat::k_8_B:
+            {
+                uint32_t d = loadGpu(block - (uintptr_t(block) & 3), endian);
+                float v = unorm((d >> (8 * (uintptr_t(block) & 3))) & 0xFF, 8);
+                t.c[0] = t.c[1] = t.c[2] = t.c[3] = v;
+                return true;
+            }
+            case xn::TextureFormat::k_DXT1:
+            case xn::TextureFormat::k_DXT2_3:
+            case xn::TextureFormat::k_DXT4_5:
+            {
+                // Words as the GPU sees them (usually stored with 8-in-16 swapping).
+                auto word16 = [&](int i) {
+                    uint32_t d = loadGpu(block + (i & ~1) * 2, endian);
+                    return (i & 1) ? (d >> 16) : (d & 0xFFFF);
+                };
+                int colorWord = format == xn::TextureFormat::k_DXT1 ? 0 : 4;
+                uint32_t c0 = word16(colorWord), c1 = word16(colorWord + 1);
+                uint32_t bits = word16(colorWord + 2) | (word16(colorWord + 3) << 16);
+                auto rgb = [](uint32_t c, float* o) { o[0] = unorm(c >> 11, 5); o[1] = unorm((c >> 5) & 63, 6); o[2] = unorm(c & 31, 5); };
+                float p[4][4];
+                rgb(c0, p[0]); rgb(c1, p[1]);
+                bool fourColor = c0 > c1 || format != xn::TextureFormat::k_DXT1;
+                for (int i = 0; i < 3; i++)
+                {
+                    if (fourColor) { p[2][i] = (2 * p[0][i] + p[1][i]) / 3; p[3][i] = (p[0][i] + 2 * p[1][i]) / 3; }
+                    else { p[2][i] = (p[0][i] + p[1][i]) / 2; p[3][i] = 0; }
+                }
+                p[0][3] = p[1][3] = p[2][3] = 1; p[3][3] = fourColor ? 1.0f : 0.0f;
+                int index = (bits >> (2 * (sy * 4 + sx))) & 3;
+                t.c[0] = p[index][0]; t.c[1] = p[index][1]; t.c[2] = p[index][2]; t.c[3] = p[index][3];
+                if (format == xn::TextureFormat::k_DXT2_3)
+                {
+                    uint32_t a = word16(sy);
+                    t.c[3] = unorm((a >> (4 * sx)) & 15, 4);
+                }
+                else if (format == xn::TextureFormat::k_DXT4_5)
+                {
+                    uint32_t a0 = word16(0) & 0xFF, a1 = word16(0) >> 8;
+                    uint64_t abits = uint64_t(word16(1)) | (uint64_t(word16(2)) << 16) | (uint64_t(word16(3)) << 32);
+                    int ai = int((abits >> (3 * (sy * 4 + sx))) & 7);
+                    float fa0 = a0 / 255.0f, fa1 = a1 / 255.0f, a;
+                    if (ai == 0) a = fa0; else if (ai == 1) a = fa1;
+                    else if (a0 > a1) a = ((8 - ai) * fa0 + (ai - 1) * fa1) / 7;
+                    else a = ai == 6 ? 0.0f : ai == 7 ? 1.0f : ((6 - ai) * fa0 + (ai - 1) * fa1) / 5;
+                    t.c[3] = a;
+                }
+                return true;
+            }
+            default:
+                return false;
+            }
+        }
+
+        struct TextureInfo
+        {
+            xn::xe_gpu_texture_fetch_t fetch;
+            uint32_t width, height, blockWidth, bytesPerBlockLog2, pitchBlocks, base;
+            bool compressed, tiled, ok;
+        };
+
+        TextureInfo textureInfo(uint32_t fetchIndex)
+        {
+            TextureInfo t{};
+            uint32_t r = XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + fetchIndex * 6;
+            uint32_t dwords[6];
+            for (int i = 0; i < 6; i++) dwords[i] = reg(r + i);
+            std::memcpy(&t.fetch, dwords, sizeof dwords);
+            t.width = t.fetch.size_2d.width + 1;
+            t.height = t.fetch.size_2d.height + 1;
+            auto format = t.fetch.format;
+            t.compressed = format == xn::TextureFormat::k_DXT1 || format == xn::TextureFormat::k_DXT2_3 ||
+                           format == xn::TextureFormat::k_DXT4_5;
+            t.blockWidth = t.compressed ? 4 : 1;
+            switch (format)
+            {
+            case xn::TextureFormat::k_8: case xn::TextureFormat::k_8_A: case xn::TextureFormat::k_8_B: t.bytesPerBlockLog2 = 0; break;
+            case xn::TextureFormat::k_5_6_5: case xn::TextureFormat::k_1_5_5_5: case xn::TextureFormat::k_4_4_4_4:
+            case xn::TextureFormat::k_8_8: case xn::TextureFormat::k_16: t.bytesPerBlockLog2 = 1; break;
+            case xn::TextureFormat::k_DXT1: t.bytesPerBlockLog2 = 3; break;
+            case xn::TextureFormat::k_DXT2_3: case xn::TextureFormat::k_DXT4_5: t.bytesPerBlockLog2 = 4; break;
+            default: t.bytesPerBlockLog2 = 2; break;
+            }
+            uint32_t pitchTexels = t.fetch.pitch << 5;
+            t.pitchBlocks = std::max<uint32_t>(32, ((pitchTexels / t.blockWidth) + 31) & ~31u);
+            t.base = t.fetch.base_address << 12;
+            t.tiled = t.fetch.tiled;
+            t.ok = t.base != 0;
+            return t;
+        }
+
+        Texel sampleTexel(const TextureInfo& t, int x, int y)
+        {
+            Texel texel{ { 1, 0, 1, 1 } };  // magenta for formats not handled yet
+            int bx = x / int(t.blockWidth), by = y / int(t.blockWidth);
+            int64_t offset = t.tiled ? xe::gpu::texture_address::Tiled2D(bx, by, t.pitchBlocks, t.bytesPerBlockLog2)
+                                     : (int64_t(by) * t.pitchBlocks + bx) << t.bytesPerBlockLog2;
+            const uint8_t* p = physical(t.base + uint32_t(offset));
+            decodeTexel(t.fetch.format, p, uint32_t(t.fetch.endianness), x % int(t.blockWidth), y % int(t.blockWidth), texel);
+            return texel;
+        }
+
+        int wrapCoordinate(int i, int size, xn::ClampMode mode)
+        {
+            switch (mode)
+            {
+            case xn::ClampMode::kRepeat: i %= size; return i < 0 ? i + size : i;
+            case xn::ClampMode::kMirroredRepeat:
+            {
+                int period = 2 * size;
+                i %= period; if (i < 0) i += period;
+                return i < size ? i : period - 1 - i;
+            }
+            default: return std::clamp(i, 0, size - 1);
+            }
+        }
+
+        // ---- The environment the shaders run in ----
+        struct Env : Environment
+        {
+            Float4 VertexFetch(const ParsedVertexFetchInstruction& op, uint32_t fetchConstant, float index) override
+            {
+                Float4 out; out[3] = 1.0f;
+                uint32_t r = XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + fetchConstant * 2;
+                xn::xe_gpu_vertex_fetch_t vf;
+                vf.dword_0 = reg(r);
+                vf.dword_1 = reg(r + 1);
+                const auto& a = op.attributes;
+                int vertex = a.is_index_rounded ? int(std::floor(index + 0.5f)) : int(std::floor(index));
+                uint32_t address = vf.address * 4 + uint32_t((int64_t(vertex) * a.stride + a.offset) * 4);
+                const uint8_t* p = physical(address);
+                uint32_t endian = uint32_t(vf.endian);
+                auto dw = [&](int i) { return loadGpu(p + i * 4, endian); };
+                auto f32 = [&](int i) { uint32_t v = dw(i); float f; std::memcpy(&f, &v, 4); return f; };
+                auto half = [](uint32_t h) {
+                    uint32_t sign = (h >> 15) & 1, exp = (h >> 10) & 31, mant = h & 1023;
+                    float f = exp == 0 ? std::ldexp(float(mant), -24) : exp == 31 ? INFINITY : std::ldexp(float(mant | 1024), int(exp) - 25);
+                    return sign ? -f : f;
+                };
+                auto norm = [&](uint32_t v, int bits) -> float {
+                    if (a.is_integer)
+                        return a.is_signed ? float(int32_t(v << (32 - bits)) >> (32 - bits)) : float(v);
+                    if (a.is_signed)
+                    {
+                        int32_t s = int32_t(v << (32 - bits)) >> (32 - bits);
+                        return std::max(float(s) / float((1 << (bits - 1)) - 1), -1.0f);
+                    }
+                    return float(v) / float((1ull << bits) - 1);
+                };
+                switch (a.data_format)
+                {
+                case xn::VertexFormat::k_32_FLOAT: out[0] = f32(0); break;
+                case xn::VertexFormat::k_32_32_FLOAT: out[0] = f32(0); out[1] = f32(1); break;
+                case xn::VertexFormat::k_32_32_32_FLOAT: out[0] = f32(0); out[1] = f32(1); out[2] = f32(2); break;
+                case xn::VertexFormat::k_32_32_32_32_FLOAT: for (int i = 0; i < 4; i++) out[i] = f32(i); break;
+                case xn::VertexFormat::k_32: out[0] = norm(dw(0), 32); break;
+                case xn::VertexFormat::k_32_32: out[0] = norm(dw(0), 32); out[1] = norm(dw(1), 32); break;
+                case xn::VertexFormat::k_32_32_32_32: for (int i = 0; i < 4; i++) out[i] = norm(dw(i), 32); break;
+                case xn::VertexFormat::k_8_8_8_8: { uint32_t v = dw(0); for (int i = 0; i < 4; i++) out[i] = norm((v >> (8 * i)) & 0xFF, 8); break; }
+                case xn::VertexFormat::k_2_10_10_10:
+                { uint32_t v = dw(0); out[0] = norm(v & 0x3FF, 10); out[1] = norm((v >> 10) & 0x3FF, 10); out[2] = norm((v >> 20) & 0x3FF, 10); out[3] = norm(v >> 30, 2); break; }
+                case xn::VertexFormat::k_16_16: { uint32_t v = dw(0); out[0] = norm(v & 0xFFFF, 16); out[1] = norm(v >> 16, 16); break; }
+                case xn::VertexFormat::k_16_16_16_16:
+                { uint32_t v = dw(0), w = dw(1); out[0] = norm(v & 0xFFFF, 16); out[1] = norm(v >> 16, 16); out[2] = norm(w & 0xFFFF, 16); out[3] = norm(w >> 16, 16); break; }
+                case xn::VertexFormat::k_16_16_FLOAT: { uint32_t v = dw(0); out[0] = half(v & 0xFFFF); out[1] = half(v >> 16); break; }
+                case xn::VertexFormat::k_16_16_16_16_FLOAT:
+                { uint32_t v = dw(0), w = dw(1); out[0] = half(v & 0xFFFF); out[1] = half(v >> 16); out[2] = half(w & 0xFFFF); out[3] = half(w >> 16); break; }
+                default: break;
+                }
+                if (a.exp_adjust)
+                    for (int i = 0; i < 4; i++) out[i] = std::ldexp(out[i], a.exp_adjust);
+                return out;
+            }
+
+            Float4 TextureFetch(const ParsedTextureFetchInstruction& op, uint32_t fetchConstant, const Float4& uv) override
+            {
+                Float4 out;
+                TextureInfo t = textureInfo(fetchConstant);
+                if (!t.ok) { out[3] = 1; return out; }
+                float u = uv[0], v = uv[1];
+                if (!op.attributes.unnormalized_coordinates) { u *= float(t.width); v *= float(t.height); }
+                u += op.attributes.offset_x; v += op.attributes.offset_y;
+                auto filter = op.attributes.mag_filter == xn::TextureFilter::kUseFetchConst ? t.fetch.mag_filter : op.attributes.mag_filter;
+                Texel texel;
+                if (filter == xn::TextureFilter::kLinear)
+                {
+                    float fu = u - 0.5f, fv = v - 0.5f;
+                    int x0 = int(std::floor(fu)), y0 = int(std::floor(fv));
+                    float wx = fu - float(x0), wy = fv - float(y0);
+                    Texel s[4];
+                    for (int j = 0; j < 4; j++)
+                        s[j] = sampleTexel(t, wrapCoordinate(x0 + (j & 1), int(t.width), t.fetch.clamp_x),
+                                           wrapCoordinate(y0 + (j >> 1), int(t.height), t.fetch.clamp_y));
+                    for (int c = 0; c < 4; c++)
+                        texel.c[c] = (s[0].c[c] * (1 - wx) + s[1].c[c] * wx) * (1 - wy) + (s[2].c[c] * (1 - wx) + s[3].c[c] * wx) * wy;
+                }
+                else
+                    texel = sampleTexel(t, wrapCoordinate(int(std::floor(u)), int(t.width), t.fetch.clamp_x),
+                                        wrapCoordinate(int(std::floor(v)), int(t.height), t.fetch.clamp_y));
+                // The fetch constant's swizzle: 3 bits per component (0-3 = channel, 4 = 0, 5 = 1).
+                for (int i = 0; i < 4; i++)
+                {
+                    uint32_t s = (t.fetch.swizzle >> (3 * i)) & 7;
+                    out[i] = s < 4 ? texel.c[s] : (s == 5 ? 1.0f : 0.0f);
+                }
+                return out;
+            }
+        };
+
+        // ---- Fixed-function state for a draw ----
+        struct Vertex { Float4 position; Float4 interpolators[16]; float sx, sy, sz, invW; bool valid; };
+
+        float blendFactor(xn::BlendFactor f, const float* src, const float* dst, const float* constant, int c)
+        {
+            switch (f)
+            {
+            case xn::BlendFactor::kZero: return 0;
+            case xn::BlendFactor::kOne: return 1;
+            case xn::BlendFactor::kSrcColor: return src[c];
+            case xn::BlendFactor::kOneMinusSrcColor: return 1 - src[c];
+            case xn::BlendFactor::kSrcAlpha: return src[3];
+            case xn::BlendFactor::kOneMinusSrcAlpha: return 1 - src[3];
+            case xn::BlendFactor::kDstColor: return dst[c];
+            case xn::BlendFactor::kOneMinusDstColor: return 1 - dst[c];
+            case xn::BlendFactor::kDstAlpha: return dst[3];
+            case xn::BlendFactor::kOneMinusDstAlpha: return 1 - dst[3];
+            case xn::BlendFactor::kConstantColor: return constant[c];
+            case xn::BlendFactor::kOneMinusConstantColor: return 1 - constant[c];
+            case xn::BlendFactor::kConstantAlpha: return constant[3];
+            case xn::BlendFactor::kOneMinusConstantAlpha: return 1 - constant[3];
+            case xn::BlendFactor::kSrcAlphaSaturate: return c == 3 ? 1.0f : std::min(src[3], 1 - dst[3]);
+            default: return 1;
+            }
+        }
+
+        float combine(xn::BlendOp op, float s, float d)
+        {
+            switch (op)
+            {
+            case xn::BlendOp::kSubtract: return s - d;
+            case xn::BlendOp::kMin: return std::min(s, d);
+            case xn::BlendOp::kMax: return std::max(s, d);
+            case xn::BlendOp::kRevSubtract: return d - s;
+            default: return s + d;
+            }
+        }
+
+        bool compare(uint32_t func, float a, float b)
+        {
+            switch (func & 7)
+            {
+            case 0: return false;
+            case 1: return a < b;
+            case 2: return a == b;
+            case 3: return a <= b;
+            case 4: return a > b;
+            case 5: return a != b;
+            case 6: return a >= b;
+            default: return true;
+            }
+        }
+
+        uint32_t packColor(const float* c)
+        {
+            uint32_t out = 0;
+            for (int i = 0; i < 4; i++)
+                out |= uint32_t(std::lround(std::clamp(c[i], 0.0f, 1.0f) * 255.0f)) << (8 * i);
+            return out;
+        }
+        void unpackColor(uint32_t v, float* c) { for (int i = 0; i < 4; i++) c[i] = float((v >> (8 * i)) & 0xFF) / 255.0f; }
+
+        // ---- Resolve: EDRAM -> guest memory (tiled 32 bpp), plus clears ----
+        void resolve()
+        {
+            auto copyControl = regAs<reg::RB_COPY_CONTROL>(XE_GPU_REG_RB_COPY_CONTROL);
+            auto surface = regAs<reg::RB_SURFACE_INFO>(XE_GPU_REG_RB_SURFACE_INFO);
+            uint32_t pitch = std::max<uint32_t>(surface.surface_pitch, 1);
+            bool depth = copyControl.copy_src_select >= 4;
+            uint32_t base;
+            if (depth) { auto di = regAs<reg::RB_DEPTH_INFO>(XE_GPU_REG_RB_DEPTH_INFO); base = di.depth_base | (di.depth_base_bit_11 << 11); }
+            else
+            {
+                static const uint32_t infos[4] = { XE_GPU_REG_RB_COLOR_INFO, XE_GPU_REG_RB_COLOR1_INFO, XE_GPU_REG_RB_COLOR2_INFO, XE_GPU_REG_RB_COLOR3_INFO };
+                auto ci = regAs<reg::RB_COLOR_INFO>(infos[copyControl.copy_src_select & 3]);
+                base = ci.color_base | (ci.color_base_bit_11 << 11);
+            }
+
+            // The rectangle: the copy draw's three vertices, in vertex fetch constant 0 (float2 each).
+            xn::xe_gpu_vertex_fetch_t vf;
+            vf.dword_0 = reg(XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0);
+            vf.dword_1 = reg(XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + 1);
+            const uint8_t* vp = physical(vf.address * 4);
+            float minX = 1e9f, minY = 1e9f, maxX = -1e9f, maxY = -1e9f;
+            for (int i = 0; i < 3; i++)
+            {
+                uint32_t xv = loadGpu(vp + i * 8, uint32_t(vf.endian)), yv = loadGpu(vp + i * 8 + 4, uint32_t(vf.endian));
+                float x, y; std::memcpy(&x, &xv, 4); std::memcpy(&y, &yv, 4);
+                minX = std::min(minX, x); maxX = std::max(maxX, x); minY = std::min(minY, y); maxY = std::max(maxY, y);
+            }
+            auto windowOffset = regAs<reg::PA_SC_WINDOW_OFFSET>(XE_GPU_REG_PA_SC_WINDOW_OFFSET);
+            int x0 = std::max(0, int(minX) + windowOffset.window_x_offset), y0 = std::max(0, int(minY) + windowOffset.window_y_offset);
+            int x1 = std::min(int(pitch), int(maxX) + windowOffset.window_x_offset), y1 = std::min(4096, int(maxY) + windowOffset.window_y_offset);
+            if (x1 <= x0 || y1 <= y0) return;
+
+            auto destInfo = regAs<reg::RB_COPY_DEST_INFO>(XE_GPU_REG_RB_COPY_DEST_INFO);
+            auto destPitch = regAs<reg::RB_COPY_DEST_PITCH>(XE_GPU_REG_RB_COPY_DEST_PITCH);
+            uint32_t destBase = reg(XE_GPU_REG_RB_COPY_DEST_BASE);
+            uint32_t dPitch = std::max<uint32_t>(destPitch.copy_dest_pitch, 1), dHeight = std::max<uint32_t>(destPitch.copy_dest_height, 1);
+            uint32_t pitchAligned = (dPitch + 31) & ~31u;
+
+            if (copyControl.copy_command != xn::CopyCommand::kNull && copyControl.copy_command != xn::CopyCommand::kConstantOne &&
+                copyControl.copy_command != xn::CopyCommand::kNull && destBase)
+            {
+                Image& image = gResolved[destBase & 0x1FFFFFFF];
+                image.width = dPitch; image.height = dHeight;
+                image.rgba.assign(size_t(dPitch) * dHeight, 0xFF000000);
+                uint32_t endian = uint32_t(destInfo.copy_dest_endian) & 3;
+                bool swapRB = destInfo.copy_dest_swap;
+                for (int y = y0; y < y1; y++)
+                    for (int x = x0; x < x1; x++)
+                    {
+                        uint32_t v = *edramPixel(base, pitch, x, y);
+                        if (swapRB) v = (v & 0xFF00FF00) | ((v & 0xFF) << 16) | ((v >> 16) & 0xFF);
+                        int dx = x, dy = y;  // the destination keeps the rectangle's position
+                        if (dx < 0 || dy < 0 || uint32_t(dx) >= dPitch || uint32_t(dy) >= dHeight) continue;
+                        image.rgba[size_t(dy) * dPitch + dx] = v;
+                        int64_t off = xe::gpu::texture_address::Tiled2D(dx, dy, pitchAligned, 2);
+                        uint32_t stored = swapEndian(v, endian);
+                        std::memcpy(physical(destBase + uint32_t(off)), &stored, 4);
+                    }
+                gResolves++;
+            }
+
+            if (copyControl.color_clear_enable && !depth)
+            {
+                uint32_t clear = reg(XE_GPU_REG_RB_COLOR_CLEAR);
+                // RB_COLOR_CLEAR is ARGB; the EDRAM model keeps R in the low byte.
+                uint32_t v = (clear & 0xFF00FF00) | ((clear & 0xFF) << 16) | ((clear >> 16) & 0xFF);
+                for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) *edramPixel(base, pitch, x, y) = v;
+            }
+            if (copyControl.depth_clear_enable)
+            {
+                auto di = regAs<reg::RB_DEPTH_INFO>(XE_GPU_REG_RB_DEPTH_INFO);
+                uint32_t dbase = di.depth_base | (di.depth_base_bit_11 << 11);
+                uint32_t clear = reg(XE_GPU_REG_RB_DEPTH_CLEAR);
+                for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) *edramPixel(dbase, pitch, x, y) = clear;
+            }
+        }
+
+        // ---- Drawing ----
+        struct DrawState
+        {
+            uint32_t pitch, colorBase, depthBase;
+            bool depthTest, depthWrite; uint32_t depthFunc;
+            reg::RB_BLENDCONTROL blend; bool blendOn;
+            uint32_t colorMask;
+            bool alphaTest; uint32_t alphaFunc; float alphaRef;
+            float blendConstant[4];
+            int scissorX0, scissorY0, scissorX1, scissorY1;
+            float pixelCenter;
+            bool perspective;
+            uint32_t interpolatorCount;
+            bool cullFront, cullBack, frontCcw;
+        };
+
+        void shadePixel(const DrawState& d, Env& env, const Program& ps, int x, int y, const Vertex* v[3], const float* bary, float z)
+        {
+            // Depth test against the D24S8 depth buffer.
+            uint32_t* depthPixel = d.depthTest || d.depthWrite ? edramPixel(d.depthBase, d.pitch, x, y) : nullptr;
+            if (d.depthTest)
+            {
+                float stored = float(*depthPixel >> 8) / 16777215.0f;
+                if (!compare(d.depthFunc, z, stored)) return;
+            }
+            ShaderState s;
+            for (uint32_t i = 0; i < d.interpolatorCount && i < 16; i++)
+                for (int c = 0; c < 4; c++)
+                    s.r[i][c] = bary[0] * v[0]->interpolators[i][c] + bary[1] * v[1]->interpolators[i][c] + bary[2] * v[2]->interpolators[i][c];
+            Run(ps, env, s);
+            if (s.killed) return;
+            float color[4] = { s.colors[0][0], s.colors[0][1], s.colors[0][2], s.colors[0][3] };
+            if (d.alphaTest && !compare(d.alphaFunc, color[3], d.alphaRef)) return;
+            if (s.depthWritten) z = s.depth;
+            uint32_t* pixel = edramPixel(d.colorBase, d.pitch, x, y);
+            float dst[4];
+            unpackColor(*pixel, dst);
+            float out[4];
+            if (d.blendOn)
+            {
+                for (int c = 0; c < 4; c++)
+                {
+                    bool alpha = c == 3;
+                    auto sf = alpha ? d.blend.alpha_srcblend : d.blend.color_srcblend;
+                    auto df = alpha ? d.blend.alpha_destblend : d.blend.color_destblend;
+                    auto op = alpha ? d.blend.alpha_comb_fcn : d.blend.color_comb_fcn;
+                    out[c] = combine(op, color[c] * blendFactor(sf, color, dst, d.blendConstant, c),
+                                     dst[c] * blendFactor(df, color, dst, d.blendConstant, c));
+                }
+            }
+            else std::memcpy(out, color, sizeof out);
+            for (int c = 0; c < 4; c++) if (!(d.colorMask & (1u << c))) out[c] = dst[c];
+            if (d.colorMask & 0xF) *pixel = packColor(out);
+            if (d.depthWrite)
+                *depthPixel = (uint32_t(std::lround(std::clamp(z, 0.0f, 1.0f) * 16777215.0f)) << 8) | (*depthPixel & 0xFF);
+            gPixels++;
+        }
+
+        void rasterize(const DrawState& d, Env& env, const Program& ps, const Vertex& a, const Vertex& b, const Vertex& c)
+        {
+            if (!a.valid || !b.valid || !c.valid) return;
+            float area = (b.sx - a.sx) * (c.sy - a.sy) - (b.sy - a.sy) * (c.sx - a.sx);
+            if (area == 0 || !std::isfinite(area)) return;
+            // Screen y points down, so a clockwise triangle on screen has positive area here.
+            bool ccw = area < 0;
+            bool front = d.frontCcw ? ccw : !ccw;
+            if ((front && d.cullFront) || (!front && d.cullBack)) return;
+
+            int x0 = std::max(d.scissorX0, int(std::floor(std::min({ a.sx, b.sx, c.sx }))));
+            int x1 = std::min(d.scissorX1, int(std::ceil(std::max({ a.sx, b.sx, c.sx }))) + 1);
+            int y0 = std::max(d.scissorY0, int(std::floor(std::min({ a.sy, b.sy, c.sy }))));
+            int y1 = std::min(d.scissorY1, int(std::ceil(std::max({ a.sy, b.sy, c.sy }))) + 1);
+            const Vertex* v[3] = { &a, &b, &c };
+            for (int y = y0; y < y1; y++)
+                for (int x = x0; x < x1; x++)
+                {
+                    float px = float(x) + d.pixelCenter, py = float(y) + d.pixelCenter;
+                    float w0 = ((b.sx - px) * (c.sy - py) - (b.sy - py) * (c.sx - px)) / area;
+                    float w1 = ((c.sx - px) * (a.sy - py) - (c.sy - py) * (a.sx - px)) / area;
+                    float w2 = 1.0f - w0 - w1;
+                    if (w0 < 0 || w1 < 0 || w2 < 0) continue;
+                    float z = w0 * a.sz + w1 * b.sz + w2 * c.sz;
+                    float bary[3] = { w0, w1, w2 };
+                    if (d.perspective)
+                    {
+                        float q0 = w0 * a.invW, q1 = w1 * b.invW, q2 = w2 * c.invW, sum = q0 + q1 + q2;
+                        if (sum != 0) { bary[0] = q0 / sum; bary[1] = q1 / sum; bary[2] = q2 / sum; }
+                    }
+                    shadePixel(d, env, ps, x, y, v, bary, z);
+                }
+        }
+
+        // indexAddress is a guest address (the command processor has translated it already).
+        uint32_t readIndex(uint32_t indexAddress, uint32_t endian, bool is32, uint32_t i)
+        {
+            if (is32) return loadGpu(guest::base() + indexAddress + i * 4, endian);
+            uint32_t d = loadGpu(guest::base() + indexAddress + (i & ~1u) * 2, endian);
+            return (i & 1) ? (d >> 16) : (d & 0xFFFF);
+        }
+    }
+
+    bool Enabled()
+    {
+        static bool on = !std::getenv("NFSC_RENDER") || std::getenv("NFSC_RENDER")[0] != '0';
+        return on;
+    }
+
+    void LoadShader(uint32_t type, uint32_t address, uint32_t dwords)
+    {
+        if (!Enabled() || !dwords) return;
+        const uint8_t* code = guest::base() + address;
+        uint64_t hash = 0xCBF29CE484222325ull;
+        for (uint32_t i = 0; i < dwords * 4; i++) hash = (hash ^ code[i]) * 0x100000001B3ull;
+        hash ^= type;
+        std::lock_guard lock(gLock);
+        auto& program = gPrograms[hash];
+        if (!program)
+            program = Program::Build(type == 1 ? xn::ShaderType::kPixel : xn::ShaderType::kVertex,
+                                     reinterpret_cast<const uint32_t*>(code), dwords, hash);
+        (type == 1 ? gPixelShader : gVertexShader) = program;
+    }
+
+    void Draw(uint32_t initiatorValue, uint32_t indexAddress, uint32_t indexInfo, bool immediate)
+    {
+        if (!Enabled()) return;
+        reg::VGT_DRAW_INITIATOR initiator;
+        initiator.value = initiatorValue;
+        auto mode = regAs<reg::RB_MODECONTROL>(XE_GPU_REG_RB_MODECONTROL);
+        if (mode.edram_mode == xn::EdramMode::kCopy) { resolve(); return; }
+        if (mode.edram_mode != xn::EdramMode::kColorDepth && mode.edram_mode != xn::EdramMode::kDepthOnly) return;
+
+        std::shared_ptr<Program> vs, ps;
+        {
+            std::lock_guard lock(gLock);
+            vs = gVertexShader; ps = gPixelShader;
+        }
+        if (!vs || !ps) return;
+        uint32_t count = initiator.num_indices;
+        if (!count) return;
+
+        // Shader constants: each stage's 256 float4s start at its SQ_*_CONST base.
+        static float vsConstants[1024], psConstants[1024];
+        uint32_t vsBase = reg(XE_GPU_REG_SQ_VS_CONST) & 0x1FF, psBase = reg(XE_GPU_REG_SQ_PS_CONST) & 0x1FF;
+        for (int i = 0; i < 1024; i++)
+        {
+            uint32_t v = reg(XE_GPU_REG_SHADER_CONSTANT_000_X + ((vsBase * 4 + i) & 2047));
+            std::memcpy(&vsConstants[i], &v, 4);
+            uint32_t p = reg(XE_GPU_REG_SHADER_CONSTANT_000_X + ((psBase * 4 + i) & 2047));
+            std::memcpy(&psConstants[i], &p, 4);
+        }
+        static uint32_t bools[8], loops[32];
+        for (int i = 0; i < 8; i++) bools[i] = reg(XE_GPU_REG_SHADER_CONSTANT_BOOL_000_031 + i);
+        for (int i = 0; i < 32; i++) loops[i] = reg(XE_GPU_REG_SHADER_CONSTANT_LOOP_00 + i);
+
+        Env vsEnv; vsEnv.constants = vsConstants; vsEnv.boolConstants = bools; vsEnv.loopConstants = loops;
+        Env psEnv; psEnv.constants = psConstants; psEnv.boolConstants = bools; psEnv.loopConstants = loops;
+
+        // Fixed-function state.
+        DrawState d{};
+        auto surface = regAs<reg::RB_SURFACE_INFO>(XE_GPU_REG_RB_SURFACE_INFO);
+        d.pitch = std::max<uint32_t>(surface.surface_pitch, 1);
+        auto ci = regAs<reg::RB_COLOR_INFO>(XE_GPU_REG_RB_COLOR_INFO);
+        d.colorBase = ci.color_base | (ci.color_base_bit_11 << 11);
+        auto di = regAs<reg::RB_DEPTH_INFO>(XE_GPU_REG_RB_DEPTH_INFO);
+        d.depthBase = di.depth_base | (di.depth_base_bit_11 << 11);
+        auto dc = regAs<reg::RB_DEPTHCONTROL>(XE_GPU_REG_RB_DEPTHCONTROL);
+        d.depthTest = dc.z_enable; d.depthWrite = dc.z_enable && dc.z_write_enable; d.depthFunc = uint32_t(dc.zfunc);
+        d.blend = regAs<reg::RB_BLENDCONTROL>(XE_GPU_REG_RB_BLENDCONTROL0);
+        d.blendOn = !(d.blend.color_srcblend == xn::BlendFactor::kOne && d.blend.color_destblend == xn::BlendFactor::kZero &&
+                      d.blend.color_comb_fcn == xn::BlendOp::kAdd && d.blend.alpha_srcblend == xn::BlendFactor::kOne &&
+                      d.blend.alpha_destblend == xn::BlendFactor::kZero && d.blend.alpha_comb_fcn == xn::BlendOp::kAdd);
+        d.colorMask = mode.edram_mode == xn::EdramMode::kDepthOnly ? 0 : (reg(XE_GPU_REG_RB_COLOR_MASK) & 0xF);
+        auto cc = regAs<reg::RB_COLORCONTROL>(XE_GPU_REG_RB_COLORCONTROL);
+        d.alphaTest = cc.alpha_test_enable; d.alphaFunc = uint32_t(cc.alpha_func); d.alphaRef = regf(XE_GPU_REG_RB_ALPHA_REF);
+        for (int i = 0; i < 4; i++) d.blendConstant[i] = regf(XE_GPU_REG_RB_BLEND_RED + i);
+        uint32_t tl = reg(XE_GPU_REG_PA_SC_WINDOW_SCISSOR_TL), br = reg(XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR);
+        uint32_t stl = reg(XE_GPU_REG_PA_SC_SCREEN_SCISSOR_TL), sbr = reg(XE_GPU_REG_PA_SC_SCREEN_SCISSOR_BR);
+        auto windowOffset = regAs<reg::PA_SC_WINDOW_OFFSET>(XE_GPU_REG_PA_SC_WINDOW_OFFSET);
+        int wox = (tl >> 31) ? 0 : windowOffset.window_x_offset, woy = (tl >> 31) ? 0 : windowOffset.window_y_offset;
+        d.scissorX0 = std::max({ 0, int(tl & 0x7FFF) + wox, int(stl & 0x7FFF) });
+        d.scissorY0 = std::max({ 0, int((tl >> 16) & 0x7FFF) + woy, int((stl >> 16) & 0x7FFF) });
+        d.scissorX1 = std::min({ int(d.pitch), int(br & 0x7FFF) + wox, int(sbr & 0x7FFF) });
+        d.scissorY1 = std::min({ 2048, int((br >> 16) & 0x7FFF) + woy, int((sbr >> 16) & 0x7FFF) });
+        auto vtx = reg(XE_GPU_REG_PA_SU_VTX_CNTL);
+        d.pixelCenter = (vtx & 1) ? 0.5f : 0.0f;
+        auto sc = regAs<reg::PA_SU_SC_MODE_CNTL>(XE_GPU_REG_PA_SU_SC_MODE_CNTL);
+        d.perspective = !sc.persp_corr_dis;
+        d.cullFront = sc.cull_front; d.cullBack = sc.cull_back; d.frontCcw = !sc.face;
+        d.interpolatorCount = std::min<uint32_t>(16, ps->registerCount ? ps->registerCount : 16);
+        auto vte = regAs<reg::PA_CL_VTE_CNTL>(XE_GPU_REG_PA_CL_VTE_CNTL);
+        float xs = vte.vport_x_scale_ena ? regf(XE_GPU_REG_PA_CL_VPORT_XSCALE) : 1.0f;
+        float xo = vte.vport_x_offset_ena ? regf(XE_GPU_REG_PA_CL_VPORT_XOFFSET) : 0.0f;
+        float ys = vte.vport_y_scale_ena ? regf(XE_GPU_REG_PA_CL_VPORT_YSCALE) : 1.0f;
+        float yo = vte.vport_y_offset_ena ? regf(XE_GPU_REG_PA_CL_VPORT_YOFFSET) : 0.0f;
+        float zs = vte.vport_z_scale_ena ? regf(XE_GPU_REG_PA_CL_VPORT_ZSCALE) : 1.0f;
+        float zo = vte.vport_z_offset_ena ? regf(XE_GPU_REG_PA_CL_VPORT_ZOFFSET) : 0.0f;
+        float addX = sc.vtx_window_offset_enable ? float(windowOffset.window_x_offset) : 0.0f;
+        float addY = sc.vtx_window_offset_enable ? float(windowOffset.window_y_offset) : 0.0f;
+
+        // Vertices, run through the vertex shader once each (cached by index).
+        bool is32 = initiator.index_size == xn::IndexFormat::kInt32;
+        uint32_t endian = immediate ? 0 : (indexInfo >> 30);
+        uint32_t indexOffset = reg(XE_GPU_REG_VGT_INDX_OFFSET);
+        std::unordered_map<uint32_t, Vertex> cache;
+        auto vertex = [&](uint32_t i) -> const Vertex& {
+            uint32_t index;
+            if (initiator.source_select == xn::SourceSelect::kAutoIndex) index = i;
+            else if (immediate) index = readIndex(indexAddress, 0, is32, i);
+            else index = readIndex(indexAddress, endian, is32, i);
+            index += indexOffset;
+            auto it = cache.find(index);
+            if (it != cache.end()) return it->second;
+            ShaderState s;
+            s.r[0][0] = float(index);
+            Run(*vs, vsEnv, s);
+            Vertex v{};
+            v.position = s.position;
+            for (int k = 0; k < 16; k++) v.interpolators[k] = s.interpolators[k];
+            float x = v.position[0], y = v.position[1], z = v.position[2], w = v.position[3];
+            float invW = 1.0f;
+            if (vte.vtx_w0_fmt) invW = w;  // w holds 1/w already
+            else if (w != 0.0f) invW = 1.0f / w;
+            v.valid = std::isfinite(x) && std::isfinite(y) && (vte.vtx_w0_fmt || w > 0.0f || (vte.vtx_xy_fmt && vte.vtx_z_fmt));
+            if (!vte.vtx_xy_fmt) { x *= invW; y *= invW; }
+            if (!vte.vtx_z_fmt) z *= invW;
+            v.sx = x * xs + xo + addX;
+            v.sy = y * ys + yo + addY;
+            v.sz = z * zs + zo;
+            v.invW = invW;
+            return cache.emplace(index, v).first->second;
+        };
+
+        switch (initiator.prim_type)
+        {
+        case xn::PrimitiveType::kTriangleList:
+            for (uint32_t i = 0; i + 2 < count; i += 3) rasterize(d, psEnv, *ps, vertex(i), vertex(i + 1), vertex(i + 2));
+            break;
+        case xn::PrimitiveType::kTriangleStrip:
+            for (uint32_t i = 0; i + 2 < count; i++)
+                if (i & 1) rasterize(d, psEnv, *ps, vertex(i + 1), vertex(i), vertex(i + 2));
+                else rasterize(d, psEnv, *ps, vertex(i), vertex(i + 1), vertex(i + 2));
+            break;
+        case xn::PrimitiveType::kTriangleFan:
+            for (uint32_t i = 1; i + 1 < count; i++) rasterize(d, psEnv, *ps, vertex(0), vertex(i), vertex(i + 1));
+            break;
+        case xn::PrimitiveType::kRectangleList:
+            for (uint32_t i = 0; i + 2 < count; i += 3)
+            {
+                // Three corners of a rectangle; the fourth is v1 + v2 - v0 (parallelogram rule).
+                Vertex a = vertex(i), b = vertex(i + 1), c = vertex(i + 2);
+                Vertex e = c;
+                e.sx = b.sx + c.sx - a.sx; e.sy = b.sy + c.sy - a.sy; e.sz = b.sz + c.sz - a.sz;
+                for (int k = 0; k < 16; k++) for (int n = 0; n < 4; n++)
+                    e.interpolators[k][n] = b.interpolators[k][n] + c.interpolators[k][n] - a.interpolators[k][n];
+                DrawState noCull = d; noCull.cullFront = noCull.cullBack = false;
+                rasterize(noCull, psEnv, *ps, a, b, c);
+                rasterize(noCull, psEnv, *ps, b, e, c);
+            }
+            break;
+        case xn::PrimitiveType::kQuadList:
+            for (uint32_t i = 0; i + 3 < count; i += 4)
+            {
+                rasterize(d, psEnv, *ps, vertex(i), vertex(i + 1), vertex(i + 2));
+                rasterize(d, psEnv, *ps, vertex(i), vertex(i + 2), vertex(i + 3));
+            }
+            break;
+        default:
+            break;  // points and lines: not drawn yet
+        }
+        gDrawsDone++;
+    }
+
+    void Present(uint32_t frontBufferAddress, uint32_t width, uint32_t height)
+    {
+        if (!Enabled()) return;
+        auto it = gResolved.find(frontBufferAddress & 0x1FFFFFFF);
+        static int warned = 0;
+        if (it == gResolved.end())
+        {
+            if (warned++ < 5) log("render: nothing was resolved to the front buffer 0x%08X yet (%zu resolved surfaces)",
+                                  frontBufferAddress, gResolved.size());
+            return;
+        }
+        const Image& image = it->second;
+        uint32_t w = std::min(width ? width : image.width, image.width), h = std::min(height ? height : image.height, image.height);
+        window::Show(image.rgba.data(), w, h, image.width);
+
+        // Every 2 seconds, keep the frame as a BMP in nfsc-data/frames (latest.bmp and a numbered copy).
+        static auto last = std::chrono::steady_clock::now() - std::chrono::seconds(10);
+        static int saved = 0;
+        auto now = std::chrono::steady_clock::now();
+        if (now - last < std::chrono::seconds(2)) return;
+        last = now;
+        auto dir = files::DataDir() / "frames";
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        char name[32];
+        std::snprintf(name, sizeof name, "frame_%03d.bmp", saved++ % 50);
+        for (auto path : { dir / name, dir / "latest.bmp" })
+        {
+            std::ofstream f(path, std::ios::binary);
+            uint32_t rowBytes = w * 3, padded = (rowBytes + 3) & ~3u, size = 54 + padded * h;
+            uint8_t header[54] = { 'B', 'M' };
+            auto put32 = [&](int at, uint32_t v) { std::memcpy(header + at, &v, 4); };
+            put32(2, size); put32(10, 54); put32(14, 40); put32(18, w); put32(22, h);
+            header[26] = 1; header[28] = 24;
+            f.write(reinterpret_cast<char*>(header), 54);
+            std::vector<uint8_t> row(padded);
+            for (int y = int(h) - 1; y >= 0; y--)
+            {
+                for (uint32_t x = 0; x < w; x++)
+                {
+                    uint32_t p = image.rgba[size_t(y) * image.width + x];
+                    row[x * 3 + 0] = (p >> 16) & 0xFF; row[x * 3 + 1] = (p >> 8) & 0xFF; row[x * 3 + 2] = p & 0xFF;
+                }
+                f.write(reinterpret_cast<char*>(row.data()), padded);
+            }
+        }
+        log("render: frame saved (%u x %u); %llu draws drawn, %llu pixels, %llu resolves, %zu shaders", w, h,
+            (unsigned long long)gDrawsDone.load(), (unsigned long long)gPixels.load(), (unsigned long long)gResolves.load(), gPrograms.size());
+    }
+}

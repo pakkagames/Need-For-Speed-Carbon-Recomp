@@ -1,0 +1,24 @@
+#pragma once
+// The software reference renderer: draws the game's GPU commands on the CPU.
+//
+// Called from the command processor (runtime/kernel/gpu.cpp) as it walks the packet stream:
+//   LoadShader for IM_LOAD / IM_LOAD_IMMEDIATE, Draw for DRAW_INDX / DRAW_INDX_2, Present for VdSwap.
+// It reads the GPU state (registers, shader constants, fetch constants) through gpu::Register.
+#include <cstdint>
+
+namespace nfsc::render
+{
+    // Whether drawing is on (NFSC_RENDER, default on). With it off, draws are only counted.
+    bool Enabled();
+
+    // type: 0 vertex, 1 pixel. microcode: guest address of big-endian dwords.
+    void LoadShader(uint32_t type, uint32_t microcodeAddress, uint32_t dwords);
+
+    // A draw: the VGT_DRAW_INITIATOR value, and where its indices are. For DMA indices, indexAddress is
+    // a guest physical address and indexInfo its size word; for immediate indices, indexAddress is the
+    // guest address of the indices in the packet.
+    void Draw(uint32_t initiator, uint32_t indexAddress, uint32_t indexInfo, bool immediate);
+
+    // Shows the front buffer that VdSwap names (a guest physical address).
+    void Present(uint32_t frontBufferAddress, uint32_t width, uint32_t height);
+}

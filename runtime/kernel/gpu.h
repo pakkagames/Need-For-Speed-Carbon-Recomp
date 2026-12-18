@@ -7,6 +7,12 @@ namespace nfsc::gpu
     constexpr uint32_t kRegisterBase = 0x7FC80000;
     constexpr uint32_t kRegisterCount = 0x6000;
 
+    // The opcode of the swap marker VdSwap writes into the command buffer (unused by the hardware).
+    constexpr uint32_t kSwapOpcode = 0x64;
+
+    // A GPU register, as the command processor and the CPU last wrote it.
+    uint32_t Register(uint32_t index);
+
     // Called by the Vd* imports.
     void SetInterruptCallback(uint32_t callback, uint32_t userData);
     void InitialiseRingBuffer(uint32_t address, uint32_t sizeLog2);

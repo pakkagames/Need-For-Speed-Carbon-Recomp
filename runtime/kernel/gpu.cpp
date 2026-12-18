@@ -11,6 +11,7 @@
 #include "guest.h"
 #include "threads.h"
 #include "objects.h"
+#include "../render/render.h"
 #include "files.h"
 #include "../log.h"
 
@@ -54,6 +55,10 @@ namespace nfsc::gpu
             PM4_IM_LOAD_IMMEDIATE = 0x2B,    // shader microcode inline
             PM4_DRAW_INDX = 0x22,
             PM4_DRAW_INDX_2 = 0x36,
+            PM4_SET_CONSTANT = 0x2D,
+            PM4_SET_CONSTANT2 = 0x55,
+            PM4_LOAD_ALU_CONSTANT = 0x2F,
+            PM4_SET_SHADER_CONSTANTS = 0x56,
             PM4_INDIRECT_BUFFER = 0x3F,
             PM4_COND_WRITE = 0x45,
             PM4_EVENT_WRITE = 0x46,
@@ -308,13 +313,70 @@ namespace nfsc::gpu
                     break;
                 case PM4_IM_LOAD:  // address | type, (start << 16) | size in dwords
                     captureShader(arg(0) & 3, TranslatePhysical(arg(0) & ~3u), arg(1) & 0xFFFF);
+                    render::LoadShader(arg(0) & 3, TranslatePhysical(arg(0) & ~3u), arg(1) & 0xFFFF);
                     break;
                 case PM4_IM_LOAD_IMMEDIATE:  // type, (start << 16) | size, then the microcode
                     captureShader(arg(0) & 3, p + 12, arg(1) & 0xFFFF);
+                    render::LoadShader(arg(0) & 3, p + 12, arg(1) & 0xFFFF);
                     break;
-                case PM4_DRAW_INDX:
-                case PM4_DRAW_INDX_2:
+                case PM4_DRAW_INDX:  // viz query, VGT_DRAW_INITIATOR, [index base, index size]
+                {
                     gDraws++;
+                    uint32_t initiator = arg(1);
+                    writeRegister(0x21FC, initiator);
+                    bool dma = ((initiator >> 6) & 3) == 0;
+                    render::Draw(initiator, dma ? TranslatePhysical(arg(2)) : 0, dma ? arg(3) : 0, false);
+                    break;
+                }
+                case PM4_DRAW_INDX_2:  // VGT_DRAW_INITIATOR, then immediate indices
+                {
+                    gDraws++;
+                    uint32_t initiator = arg(0);
+                    writeRegister(0x21FC, initiator);
+                    render::Draw(initiator, p + 8, 0, true);
+                    break;
+                }
+                case PM4_SET_CONSTANT:  // (type << 16) | index, then values
+                case PM4_SET_CONSTANT2:
+                {
+                    uint32_t offsetType = arg(0), index = offsetType & 0x7FF;
+                    switch ((offsetType >> 16) & 0xFF)
+                    {
+                    case 0: index += 0x4000; break;  // ALU (float) constants
+                    case 1: index += 0x4800; break;  // fetch constants
+                    case 2: index += 0x4900; break;  // bool constants
+                    case 3: index += 0x4908; break;  // loop constants
+                    case 4: index += 0x2000; break;  // registers
+                    default: index = 0xFFFFFFFF; break;
+                    }
+                    if (index != 0xFFFFFFFF)
+                        for (uint32_t i = 1; i < count; i++) writeRegister(index + i - 1, arg(i));
+                    break;
+                }
+                case PM4_LOAD_ALU_CONSTANT:  // address, (type << 16) | index, size in dwords: constants from memory
+                {
+                    uint32_t address = TranslatePhysical(arg(0) & 0x3FFFFFFF), offsetType = arg(1), index = offsetType & 0x7FF;
+                    uint32_t size = arg(2) & 0xFFF;
+                    switch ((offsetType >> 16) & 0xFF)
+                    {
+                    case 0: index += 0x4000; break;
+                    case 1: index += 0x4800; break;
+                    case 2: index += 0x4900; break;
+                    case 3: index += 0x4908; break;
+                    case 4: index += 0x2000; break;
+                    default: size = 0; break;
+                    }
+                    for (uint32_t i = 0; i < size; i++) writeRegister(index + i, loadBE(address + i * 4));
+                    break;
+                }
+                case PM4_SET_SHADER_CONSTANTS:  // (index << 16?) ... : float constants by register index
+                {
+                    uint32_t index = arg(0) & 0xFFFF;
+                    for (uint32_t i = 1; i < count; i++) writeRegister(index + i - 1, arg(i));
+                    break;
+                }
+                case kSwapOpcode:  // VdSwap's marker
+                    if (arg(0) == 0x53574150) render::Present(arg(1), arg(2), arg(3));
                     break;
                 case PM4_MEM_WRITE:
                     for (uint32_t i = 1; i < count; i++)
@@ -655,6 +717,8 @@ namespace nfsc::gpu
     }
 
     // GPU addresses are physical; any of the three physical views would do, so use the first.
+    uint32_t Register(uint32_t index) { return readRegister(index); }
+
     uint32_t TranslatePhysical(uint32_t address)
     {
         return (address & 0x1FFFFFFF) + 0xA0000000;
