@@ -294,6 +294,18 @@ namespace nfsc::gpu
                 case PM4_INTERRUPT:  // data: a mask of the CPUs to interrupt
                 {
                     uint32_t mask = count >= 1 ? arg(0) : 1;
+                    {
+                        uint32_t record = TranslatePhysical(gRegisters[SCRATCH_ADDR]);
+                        static std::atomic<int> warned{0};
+                        if (record && guest::load32(record + 16) == 0x0BADF00D && warned++ < 6)
+                        {
+                            char prev[200]; int n = 0;
+                            for (int i = 12; i >= 1; i--)
+                                n += snprintf(prev + n, sizeof prev - n, " %08X", loadBE(p - 4 * i));
+                            log("gpu: PM4_INTERRUPT (header 0x%08X at 0x%08X, depth %d) with no callback set; bin select %016llX mask %016llX; before:%s",
+                                header, p, depth, (unsigned long long)gBinSelect, (unsigned long long)gBinMask, prev);
+                        }
+                    }
                     static std::atomic<int> logged{0};
                     if (logged++ < 20) log("gpu: PM4_INTERRUPT mask 0x%X", mask);
                     uint64_t last = 0;
