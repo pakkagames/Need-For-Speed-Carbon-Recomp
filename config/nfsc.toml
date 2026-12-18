@@ -175,4 +175,7 @@ functions = [
     { address = 0x82A68330, size = 0xF4 },
     { address = 0x82A68428, size = 0x130 },
     { address = 0x82A69390, size = 0x150 },
+    # Found at run time / by scanning for code pointers that land inside other functions:
+    { address = 0x822FF518, size = 0xC },   # after a 6-word data table at 0x822FF500; called indirectly
+    { address = 0x82810278, size = 0x38 },  # follows sub_82810268's blr; referenced from 0x82AD5134 data
 ]
