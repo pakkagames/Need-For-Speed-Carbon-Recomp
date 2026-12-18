@@ -9,6 +9,13 @@ $ErrorActionPreference = "Stop"
 
 $tool = Get-Command extract-xiso -ErrorAction SilentlyContinue
 if (-not $tool) {
+    # PowerShell doesn't search the current folder, so look next to the repo and this script too.
+    foreach ($dir in @((Get-Location).Path, (Split-Path $PSScriptRoot -Parent), $PSScriptRoot)) {
+        $candidate = Join-Path $dir "extract-xiso.exe"
+        if (Test-Path $candidate) { $tool = Get-Command $candidate; break }
+    }
+}
+if (-not $tool) {
     Write-Error "extract-xiso was not found. Download the Windows build from https://github.com/XboxDev/extract-xiso/releases, put extract-xiso.exe on your PATH or in this folder, and run this again."
 }
 
