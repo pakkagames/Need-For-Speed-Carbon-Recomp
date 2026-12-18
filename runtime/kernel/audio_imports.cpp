@@ -40,10 +40,19 @@ namespace
         return (v & ~mask) | ((x << shift) & mask);
     }
 
-    // A 2 KB XMA packet decodes to roughly 12-24 KB of PCM; each packet here yields this many
-    // 256-byte blocks of silence before it counts as consumed.
-    constexpr uint32_t kBlocksPerPacket = 64;
-    struct XmaState { bool enabled = false; uint32_t packetsConsumed = 0, blocksFromPacket = 0; };
+    // Each 2 KB XMA packet's header gives the number of frames that start in it (top 6 bits of its
+    // first byte); a frame is 512 samples per channel, i.e. 1 KB (4 blocks) of 16-bit PCM per channel.
+    // The game counts samples from the same headers, so the silence produced here has to match.
+    struct XmaState { bool enabled = false; uint32_t packetsConsumed = 0, blocksFromPacket = 0; int32_t packetBlocks = -1; };
+
+    uint32_t packetBlocks(uint32_t c, uint32_t d1, bool second, uint32_t packet)
+    {
+        uint32_t input = guest::load32(c + (second ? 24 : 20));
+        if (!input) return 0;
+        uint8_t header = guest::base()[gpu::TranslatePhysical(input + packet * 2048)];
+        uint32_t channels = field(d1, 29, 1) ? 2 : 1;
+        return uint32_t(header >> 2) * 4 * channels;
+    }
     std::mutex gXmaLock;
     std::map<uint32_t, XmaState> gXma;  // by context address
 
@@ -73,21 +82,29 @@ namespace
                 d4 = withField(d4, 31, 1, current);
                 st.packetsConsumed = 0;
                 st.blocksFromPacket = 0;
+                st.packetBlocks = -1;
+            }
+            uint32_t packets = current ? field(d1, 0, 12) : field(d0, 0, 12);
+            if (st.packetBlocks < 0) st.packetBlocks = int32_t(packetBlocks(c, d1, current, st.packetsConsumed));
+            if (st.blocksFromPacket >= uint32_t(st.packetBlocks))
+            {
+                st.blocksFromPacket = 0;
+                st.packetBlocks = -1;
+                freeBlocks++;  // no block written this round
+                if (++st.packetsConsumed >= std::max<uint32_t>(packets, 1))
+                {
+                    d0 = withField(d0, current ? 21 : 20, 1, 0);  // buffer consumed
+                    current ^= 1;
+                    d4 = withField(d4, 31, 1, current);
+                    st.packetsConsumed = 0;
+                    guest::store32(c + 8, withField(guest::load32(c + 8), 0, 26, 32));  // read offset: past the next header
+                }
+                continue;
             }
             // One 256-byte block of silence.
             if (out) std::memset(guest::base() + gpu::TranslatePhysical(out + write * 256), 0, 256);
             write = (write + 1) % blocks;
-            if (++st.blocksFromPacket < kBlocksPerPacket) continue;
-            st.blocksFromPacket = 0;
-            uint32_t packets = current ? field(d1, 0, 12) : field(d0, 0, 12);
-            if (++st.packetsConsumed >= std::max<uint32_t>(packets, 1))
-            {
-                d0 = withField(d0, current ? 21 : 20, 1, 0);  // buffer consumed
-                current ^= 1;
-                d4 = withField(d4, 31, 1, current);
-                st.packetsConsumed = 0;
-                guest::store32(c + 8, withField(guest::load32(c + 8), 0, 26, 32));  // read offset: past the next buffer's header
-            }
+            st.blocksFromPacket++;
         }
         if (!freeBlocks) guest::store32(c + 4, withField(guest::load32(c + 4), 31, 1, 0));  // ring full
         d0 = withField(d0, 27, 5, write);
