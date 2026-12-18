@@ -48,6 +48,11 @@ namespace
 
     uint32_t alignUp(uint32_t x, uint32_t a) { return (x + a - 1) & ~(a - 1); }
 
+    // The virtual range uses 64 KB pages (as Xenia models the console's 0x40000000 heap): commits and
+    // decommits round the base down and the size up to whole pages, and report the rounded range back.
+    // The game's heap relies on that; with 4 KB rounding its idea of what's committed drifts from ours.
+    constexpr uint32_t kVirtualPage = 0x10000;
+
     // Physical views alias each other; track allocations by their 0xA0000000-view address.
     uint32_t canonical(uint32_t address)
     {
@@ -144,8 +149,8 @@ PPC_FUNC(__imp__NtAllocateVirtualMemory)
     {
         // Committing inside an allocation the game already got from us. Committed pages keep their
         // contents; decommitted ones were zeroed when they were decommitted.
-        uint32_t address = requested & ~0xFFFu;
-        uint32_t size = alignUp(wanted + (requested & 0xFFF), 0x1000);
+        uint32_t address = requested & ~(kVirtualPage - 1);
+        uint32_t size = alignUp(wanted, kVirtualPage);
         bool known;
         {
             std::lock_guard lock(gLock);
@@ -201,14 +206,14 @@ PPC_FUNC(__imp__NtFreeVirtualMemory)
         ctx.r3.u64 = STATUS_MEMORY_NOT_ALLOCATED;
         return;
     }
-    uint32_t start = address & ~0xFFFu;
+    uint32_t start = address & ~(kVirtualPage - 1);
     uint32_t end = it->first + it->second.size;
     if (size == 0 || (freeType & MEM_RELEASE))
     {
         if (freeType & MEM_RELEASE) start = it->first;
         size = end - start;
     }
-    size = std::min<uint32_t>(alignUp(size + (address & 0xFFF), 0x1000), end - start);
+    size = std::min<uint32_t>(alignUp(size, kVirtualPage), end - start);
     zero(start, size);
     if (debugMemory())
         nfsc::log("mem: %s 0x%08X + 0x%X", (freeType & MEM_RELEASE) ? "released" : "decommitted", start, size);
