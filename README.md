@@ -62,12 +62,15 @@ game. `.gitignore` keeps `private/`, `game/`, `ppc/` and any `.iso`, `.xex` or `
 - **Instruction tests: 32 pass.** `tests/` takes a real use of each new instruction from `default.xex`, runs it
   through the recompiler, and checks the output on random and edge-case inputs against reference code written
   from the PowerPC manual. `bdnzt` is reviewed by hand because it branches to a label; `dcbst` is a no-op.
-- **Runtime: builds and runs on a real Windows PC, and presents its first frame.** With the full game folder,
-  `nfsc.exe` (clang-cl 23.1.7, Visual Studio 2026) loads `default.xex`, opens all of its `NFS\ZZDATA*.BIN`
-  archives, runs 13 threads (audio engine included), sets up both GPU ring buffers, starts reading the
-  controller and the sign-in state, and presents frame 1. After that a GPU wait on a memory fence times out
-  (`0x16D10002`: wants 0, has 4) and the game stops making progress. That's the next thing to track down.
-  Nothing is drawn yet: there's no renderer.
+- **Runtime: builds and runs on a real Windows PC for the full test run without crashing.** With the full game
+  folder, `nfsc.exe` (clang-cl 23.1.7, Visual Studio 2026) loads `default.xex`, opens its `NFS\ZZDATA*.BIN`
+  archives, runs 14 threads (audio engine and render-driver callback included), drives both GPU ring buffers
+  and the vblank and command-processor interrupts, and presents 2 frames. Then the main thread waits in
+  Direct3D (`sub_826DC188`) for the device's pending-work counter (device + 10872) to reach 0. Meanwhile
+  D3D's worker thread replays a command buffer that re-queues itself (the list at `0xD6710100` submits two
+  indirect buffers, and the second fires the callback that starts the list again), and that counter keeps
+  dropping below zero. Finding why that loop never stops is the current work. Nothing is drawn: there's no
+  renderer yet.
 - **Builds on GitHub:** every push builds the tools and the runtime on Windows (clang-cl) and Linux, against
   stand-in game code, since the real game never goes to GitHub. Both currently pass.
 - **Runtime notes:**
@@ -83,6 +86,13 @@ game. `.gitignore` keeps `private/`, `game/`, `ppc/` and any `.iso`, `.xex` or `
   - The GPU register range (`0x7FC80000`) is plain memory that the command processor also writes. This game's
     Direct3D writes registers big-endian. `NFSC_GPU_DEBUG=1` logs register and ring-buffer activity.
   - `DbgPrint` output appears in the log as `game: ...`.
+  - Debug switches (environment variables, or lines in `run-env.txt` for the PC build script):
+    `NFSC_GPU_DEBUG` and `NFSC_MEM_DEBUG` (packets and allocations), `NFSC_WATCH=addr,...` (guest words in each
+    10 s report), `NFSC_DUMP=addr:words,...` (memory dumps), `NFSC_WATCH_CHANGE=addr` (who changes a word),
+    `NFSC_WRITE_TRAP=addr` (Windows: names the recompiled function that writes a word). The reports also give
+    every thread's guest call chain, long waits with their callers, and the first caller chain of each probed
+    function (`runtime/kernel/probes.cpp`).
+  - `scripts/nfsc-watch.ps1` rebuilds and reruns automatically whenever `nfsc-src.zip` changes.
   - Not done yet: APC callbacks, suspending a running thread, structured exceptions other than thread naming,
     I/O completion ports, GPU drawing.
 
