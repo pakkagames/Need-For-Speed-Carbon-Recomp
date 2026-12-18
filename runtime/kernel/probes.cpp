@@ -25,7 +25,13 @@
     X(82943548) /* sleep, alertable variant */ \
     X(826E3278) /* the game's vblank handler (called from its GPU interrupt callback) */ \
     X(8250ABE8) /* frame tick: sets the main loop's "go" flag via sub_824E9A80 */ \
-    X(824E9A80) /* sets the flag the main loop at 0x824E9768 waits for */
+    X(824E9A80) /* sets the flag the main loop at 0x824E9768 waits for */ \
+    X(826E04E8) /* D3D: suspend (sets device flag 4) */ \
+    X(826E0580) /* D3D: resume (clears device flag 4) */ \
+    X(826E3A28) /* D3D: worker's timeout path while suspended */ \
+    X(82706208) /* D3D: CP interrupt callback (wakes the worker) */ \
+    X(82705E70) /* D3D: worker handles an end-of-block marker (pending--) */ \
+    X(827063D0) /* D3D: inserts a callback block (pending++) */
 
 #define NFSC_DECLARE(a) extern "C" PPC_FUNC(__imp__sub_##a);
 NFSC_PROBES(NFSC_DECLARE)
