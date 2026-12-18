@@ -1,14 +1,22 @@
-// Kernel memory imports: virtual memory, physical memory and pool allocations.
+// Kernel memory imports: virtual memory, physical memory, pool allocations and memory queries.
 //
 // The guest's 4 GB address space is laid out like the console's:
-//   0x40000000-0x7EFFFFFF  virtual allocations (NtAllocateVirtualMemory), 64 KB granularity
+//   0x40000000-0x6FFFFFFF  virtual allocations (NtAllocateVirtualMemory), 64 KB granularity
 //   0xA0000000-0xBFFFFFFF  physical allocations (MmAllocatePhysicalMemory*), 64 KB pages; the same
 //                          memory also appears at 0xC0000000 and 0xE0000000 (see memory.cpp)
-// Allocations are a simple bump allocator for now. Frees succeed but don't reuse memory yet.
+// (0x70000000 and up holds thread stacks and kernel objects; see threads.cpp and objects.cpp.)
+//
+// Allocations come from a bump allocator and are never handed out twice, but every allocation is
+// tracked, so queries work and freed or decommitted memory reads as zeros again, like fresh pages
+// on the console. Heaps rely on that: they decommit pages and expect zeros when they commit them again.
 #include "guest.h"
 #include "../log.h"
 #include "../memory.h"
 
+#include <algorithm>
+#include <cstring>
+#include <iterator>
+#include <map>
 #include <mutex>
 
 namespace
@@ -16,27 +24,61 @@ namespace
     constexpr uint32_t STATUS_SUCCESS = 0x00000000;
     constexpr uint32_t STATUS_NO_MEMORY = 0xC0000017;
     constexpr uint32_t STATUS_INVALID_PARAMETER = 0xC000000D;
+    constexpr uint32_t STATUS_MEMORY_NOT_ALLOCATED = 0xC00000A0;
 
     constexpr uint32_t MEM_COMMIT = 0x00001000;
     constexpr uint32_t MEM_RESERVE = 0x00002000;
+    constexpr uint32_t MEM_DECOMMIT = 0x00004000;
+    constexpr uint32_t MEM_RELEASE = 0x00008000;
+    constexpr uint32_t MEM_FREE = 0x00010000;
+    constexpr uint32_t MEM_PRIVATE = 0x00020000;
+    constexpr uint32_t PAGE_NOACCESS = 0x01;
+    constexpr uint32_t PAGE_READWRITE = 0x04;
 
-    struct Region { uint32_t next; uint32_t end; };
+    struct Arena { uint32_t next; uint32_t end; };
+    struct Allocation { uint32_t size; uint32_t protect; };
+
     std::mutex gLock;
-    Region gVirtual{ 0x40000000, 0x7F000000 };
-    Region gPhysical{ 0xA0000000, 0xC0000000 };
+    Arena gVirtual{ 0x40000000, 0x70000000 };
+    Arena gPhysical{ 0xA0000000, 0xC0000000 };
+    std::map<uint32_t, Allocation> gAllocations;  // base -> allocation, both arenas
+    uint64_t gVirtualBytes = 0, gPhysicalBytes = 0;
 
     uint32_t alignUp(uint32_t x, uint32_t a) { return (x + a - 1) & ~(a - 1); }
 
-    uint32_t bump(Region& r, uint32_t size, uint32_t alignment)
+    // Physical views alias each other; track allocations by their 0xA0000000-view address.
+    uint32_t canonical(uint32_t address)
+    {
+        return address >= 0xA0000000 ? 0xA0000000 + (address & 0x1FFFFFFF) : address;
+    }
+
+    // The allocation containing `address`, if any. Caller holds gLock.
+    std::map<uint32_t, Allocation>::iterator find(uint32_t address)
+    {
+        address = canonical(address);
+        auto it = gAllocations.upper_bound(address);
+        if (it == gAllocations.begin()) return gAllocations.end();
+        --it;
+        return address < it->first + it->second.size ? it : gAllocations.end();
+    }
+
+    uint32_t allocate(Arena& arena, uint32_t size, uint32_t alignment, uint32_t protect, uint64_t& counter)
     {
         std::lock_guard lock(gLock);
-        uint32_t address = alignUp(r.next, alignment);
-        if (size == 0 || address + uint64_t(size) > r.end)
+        uint32_t address = alignUp(arena.next, alignment);
+        if (size == 0 || address + uint64_t(size) > arena.end)
             return 0;
-        r.next = address + size;
         if (!nfsc::CommitGuestMemory(nfsc::guest::base(), address, size))
             return 0;
+        arena.next = address + size;
+        gAllocations[address] = { size, protect };
+        counter += size;
         return address;
+    }
+
+    void zero(uint32_t address, uint32_t size)
+    {
+        std::memset(nfsc::guest::base() + address, 0, size);
     }
 }
 
@@ -48,6 +90,7 @@ PPC_FUNC(__imp__NtAllocateVirtualMemory)
     uint32_t baseAddressPtr = ctx.r3.u32;
     uint32_t regionSizePtr = ctx.r4.u32;
     uint32_t type = ctx.r5.u32;
+    uint32_t protect = ctx.r6.u32 ? ctx.r6.u32 : PAGE_READWRITE;
 
     uint32_t wanted = nfsc::guest::load32(regionSizePtr);
     uint32_t requested = nfsc::guest::load32(baseAddressPtr);
@@ -57,36 +100,190 @@ PPC_FUNC(__imp__NtAllocateVirtualMemory)
         return;
     }
 
-    uint32_t size = alignUp(wanted, 0x10000);
-    uint32_t address;
     if (requested != 0)
     {
-        // Committing (or re-reserving) at an address the game already got from us.
-        address = requested & ~0xFFFu;
-        size = alignUp(wanted + (requested & 0xFFF), 0x1000);
+        // Committing (or re-reserving) inside an allocation the game already got from us. Its pages
+        // stay as they are: committed memory keeps its contents, and decommitted pages were zeroed.
+        uint32_t address = requested & ~0xFFFu;
+        uint32_t size = alignUp(wanted + (requested & 0xFFF), 0x1000);
+        bool known;
+        {
+            std::lock_guard lock(gLock);
+            known = find(address) != gAllocations.end();
+        }
+        if (!known)
+            nfsc::log("NtAllocateVirtualMemory: 0x%08X isn't inside an allocation of ours (0x%X bytes, type 0x%X)",
+                      requested, wanted, type);
         nfsc::CommitGuestMemory(base, address, size);
-    }
-    else
-    {
-        address = bump(gVirtual, size, 0x10000);
-    }
-
-    if (address == 0)
-    {
-        nfsc::log("NtAllocateVirtualMemory: out of memory (0x%X bytes, type 0x%X)", wanted, type);
-        ctx.r3.u64 = STATUS_NO_MEMORY;
+        nfsc::guest::store32(baseAddressPtr, address);
+        nfsc::guest::store32(regionSizePtr, size);
+        ctx.r3.u64 = STATUS_SUCCESS;
         return;
     }
 
+    uint32_t size = alignUp(wanted, 0x10000);
+    uint32_t address = allocate(gVirtual, size, 0x10000, protect, gVirtualBytes);
+    if (address == 0)
+    {
+        nfsc::log("NtAllocateVirtualMemory: out of memory (0x%X bytes, type 0x%X; %llu MB allocated so far)", wanted, type,
+                  (unsigned long long)(gVirtualBytes >> 20));
+        ctx.r3.u64 = STATUS_NO_MEMORY;
+        return;
+    }
     nfsc::guest::store32(baseAddressPtr, address);
     nfsc::guest::store32(regionSizePtr, size);
     ctx.r3.u64 = STATUS_SUCCESS;
 }
 
 // NTSTATUS NtFreeVirtualMemory(void** BaseAddress, SIZE_T* RegionSize, ULONG FreeType, BOOL DebugMemory)
+// MEM_DECOMMIT zeroes the range (fresh pages read as zero when committed again). MEM_RELEASE with
+// a size of 0 frees the whole allocation; the address space isn't reused yet.
 PPC_FUNC(__imp__NtFreeVirtualMemory)
 {
-    ctx.r3.u64 = STATUS_SUCCESS;  // memory isn't reused yet
+    nfsc::guest::setBase(base);
+    uint32_t address = nfsc::guest::load32(ctx.r3.u32);
+    uint32_t size = ctx.r4.u32 ? nfsc::guest::load32(ctx.r4.u32) : 0;
+    uint32_t freeType = ctx.r5.u32;
+
+    std::lock_guard lock(gLock);
+    auto it = find(address);
+    if (it == gAllocations.end())
+    {
+        ctx.r3.u64 = STATUS_MEMORY_NOT_ALLOCATED;
+        return;
+    }
+    uint32_t start = address & ~0xFFFu;
+    uint32_t end = it->first + it->second.size;
+    if (size == 0 || (freeType & MEM_RELEASE))
+    {
+        if (freeType & MEM_RELEASE) start = it->first;
+        size = end - start;
+    }
+    size = std::min<uint32_t>(alignUp(size + (address & 0xFFF), 0x1000), end - start);
+    zero(start, size);
+    if ((freeType & MEM_RELEASE) && start == it->first)
+    {
+        gVirtualBytes -= it->second.size;
+        gAllocations.erase(it);
+    }
+    nfsc::guest::store32(ctx.r3.u32, start);
+    if (ctx.r4.u32) nfsc::guest::store32(ctx.r4.u32, size);
+    ctx.r3.u64 = STATUS_SUCCESS;
+}
+
+// NTSTATUS NtQueryVirtualMemory(void* BaseAddress, MEMORY_BASIC_INFORMATION* Info)
+// MEMORY_BASIC_INFORMATION: BaseAddress, AllocationBase, AllocationProtect, RegionSize, State, Protect, Type.
+PPC_FUNC(__imp__NtQueryVirtualMemory)
+{
+    nfsc::guest::setBase(base);
+    uint32_t address = ctx.r3.u32, info = ctx.r4.u32;
+    std::lock_guard lock(gLock);
+    auto it = find(address);
+    uint32_t page = address & ~0xFFFu;
+    if (it != gAllocations.end())
+    {
+        uint32_t end = it->first + it->second.size;
+        nfsc::guest::store32(info + 0x00, page);
+        nfsc::guest::store32(info + 0x04, it->first);
+        nfsc::guest::store32(info + 0x08, it->second.protect);
+        nfsc::guest::store32(info + 0x0C, end - page);
+        nfsc::guest::store32(info + 0x10, MEM_COMMIT);
+        nfsc::guest::store32(info + 0x14, it->second.protect);
+        nfsc::guest::store32(info + 0x18, MEM_PRIVATE);
+    }
+    else
+    {
+        auto next = gAllocations.upper_bound(canonical(page));
+        uint32_t end = next != gAllocations.end() ? next->first : (page < 0x70000000 ? 0x70000000 : page + 0x1000);
+        nfsc::guest::store32(info + 0x00, page);
+        nfsc::guest::store32(info + 0x04, 0);
+        nfsc::guest::store32(info + 0x08, 0);
+        nfsc::guest::store32(info + 0x0C, end > page ? end - page : 0x1000);
+        nfsc::guest::store32(info + 0x10, MEM_FREE);
+        nfsc::guest::store32(info + 0x14, PAGE_NOACCESS);
+        nfsc::guest::store32(info + 0x18, 0);
+    }
+    ctx.r3.u64 = STATUS_SUCCESS;
+}
+
+// NTSTATUS NtProtectVirtualMemory(void** BaseAddress, SIZE_T* RegionSize, ULONG NewProtect, ULONG* OldProtect, BOOL Debug)
+// Protection is recorded but not enforced: all guest memory stays read/write.
+PPC_FUNC(__imp__NtProtectVirtualMemory)
+{
+    nfsc::guest::setBase(base);
+    uint32_t address = nfsc::guest::load32(ctx.r3.u32);
+    std::lock_guard lock(gLock);
+    auto it = find(address);
+    uint32_t old = it != gAllocations.end() ? it->second.protect : PAGE_READWRITE;
+    if (it != gAllocations.end()) it->second.protect = ctx.r5.u32;
+    if (ctx.r6.u32) nfsc::guest::store32(ctx.r6.u32, old);
+    ctx.r3.u64 = STATUS_SUCCESS;
+}
+
+// ULONG MmQueryAddressProtect(void* Address): the page's protection, or 0 if it isn't allocated.
+PPC_FUNC(__imp__MmQueryAddressProtect)
+{
+    std::lock_guard lock(gLock);
+    uint32_t address = ctx.r3.u32;
+    auto it = find(address);
+    if (it != gAllocations.end()) { ctx.r3.u64 = it->second.protect; return; }
+    // The image, stacks and kernel objects aren't in the table but are ordinary read/write memory.
+    bool image = address >= PPC_IMAGE_BASE && address < PPC_IMAGE_BASE + PPC_IMAGE_SIZE;
+    ctx.r3.u64 = (image || (address >= 0x70000000 && address < 0x80000000)) ? PAGE_READWRITE : 0;
+}
+
+PPC_FUNC(__imp__MmSetAddressProtect)
+{
+    std::lock_guard lock(gLock);
+    auto it = find(ctx.r3.u32);
+    if (it != gAllocations.end()) it->second.protect = ctx.r5.u32;
+}
+
+// SIZE_T MmQueryAllocationSize(void* Address)
+PPC_FUNC(__imp__MmQueryAllocationSize)
+{
+    std::lock_guard lock(gLock);
+    auto it = find(ctx.r3.u32);
+    ctx.r3.u64 = it != gAllocations.end() ? it->second.size : 0;
+}
+
+// NTSTATUS MmQueryStatistics(MM_STATISTICS* Stats)
+// MM_STATISTICS (0x68 bytes): Length, TotalPhysicalPages, KernelPages, then title and system blocks of
+// 11 dwords each (available pages, total/reserved virtual bytes, physical, pool, stack, image, heap,
+// virtual, page-table and cache pages), then HighestPhysicalPage. Values follow Xenia's.
+PPC_FUNC(__imp__MmQueryStatistics)
+{
+    nfsc::guest::setBase(base);
+    uint32_t s = ctx.r3.u32;
+    uint32_t length = nfsc::guest::load32(s);
+    if (length < 0x68)
+    {
+        ctx.r3.u64 = STATUS_INVALID_PARAMETER;
+        return;
+    }
+    std::memset(base + s + 4, 0, 0x64);
+    uint64_t used;
+    {
+        std::lock_guard lock(gLock);
+        used = (gVirtualBytes + gPhysicalBytes) / 0x1000;
+    }
+    uint32_t available = used < 0x1C000 ? uint32_t(0x1C000 - used) : 0;  // ~448 MB for the title
+    nfsc::guest::store32(s + 0x04, 0x00020000);  // total physical pages: 512 MB of 4 KB pages
+    nfsc::guest::store32(s + 0x08, 0x00000300);  // kernel pages
+    uint32_t t = s + 0x0C;                       // title block
+    nfsc::guest::store32(t + 0x00, available);
+    nfsc::guest::store32(t + 0x04, 0x2FFE0000);  // total virtual memory bytes
+    nfsc::guest::store32(t + 0x08, 0x00160000);  // reserved virtual memory bytes
+    nfsc::guest::store32(t + 0x0C, 0x00001000);  // physical pages
+    nfsc::guest::store32(t + 0x10, 0x00000010);  // pool pages
+    nfsc::guest::store32(t + 0x14, 0x00000100);  // stack pages
+    nfsc::guest::store32(t + 0x18, 0x00000100);  // image pages
+    nfsc::guest::store32(t + 0x1C, 0x00000100);  // heap pages
+    nfsc::guest::store32(t + 0x20, 0x00000100);  // virtual pages
+    nfsc::guest::store32(t + 0x24, 0x00000100);  // page table pages
+    nfsc::guest::store32(t + 0x28, 0x00000100);  // cache pages
+    nfsc::guest::store32(s + 0x64, 0x0001FFFF);  // highest physical page
+    ctx.r3.u64 = STATUS_SUCCESS;
 }
 
 // void* MmAllocatePhysicalMemoryEx(ULONG Flags, SIZE_T Size, ULONG Protect, ULONG_PTR MinAddress,
@@ -96,7 +293,7 @@ PPC_FUNC(__imp__MmAllocatePhysicalMemoryEx)
     nfsc::guest::setBase(base);
     uint32_t size = alignUp(ctx.r4.u32, 0x1000);
     uint32_t alignment = ctx.r8.u32 > 0x10000 ? ctx.r8.u32 : 0x10000;
-    uint32_t address = bump(gPhysical, size, alignment);
+    uint32_t address = allocate(gPhysical, size, alignment, ctx.r5.u32 ? ctx.r5.u32 : PAGE_READWRITE, gPhysicalBytes);
     if (!address)
         nfsc::log("MmAllocatePhysicalMemoryEx: out of memory (0x%X bytes)", size);
     ctx.r3.u64 = address;
@@ -107,12 +304,21 @@ PPC_FUNC(__imp__MmAllocatePhysicalMemory)
 {
     nfsc::guest::setBase(base);
     uint32_t size = alignUp(ctx.r4.u32, 0x1000);
-    ctx.r3.u64 = bump(gPhysical, size, 0x10000);
+    ctx.r3.u64 = allocate(gPhysical, size, 0x10000, ctx.r5.u32 ? ctx.r5.u32 : PAGE_READWRITE, gPhysicalBytes);
 }
 
+// void MmFreePhysicalMemory(ULONG Type, void* Address)
 PPC_FUNC(__imp__MmFreePhysicalMemory)
 {
-    ctx.r3.u64 = 0;
+    nfsc::guest::setBase(base);
+    std::lock_guard lock(gLock);
+    auto it = find(ctx.r4.u32);
+    if (it != gAllocations.end())
+    {
+        zero(it->first, it->second.size);
+        gPhysicalBytes -= it->second.size;
+        gAllocations.erase(it);
+    }
 }
 
 // Physical memory is mapped at 0xA0000000, 0xC0000000 and 0xE0000000 (memory.cpp), so a physical
@@ -126,13 +332,13 @@ PPC_FUNC(__imp__MmGetPhysicalAddress)
 PPC_FUNC(__imp__ExAllocatePoolWithTag)
 {
     nfsc::guest::setBase(base);
-    ctx.r3.u64 = bump(gVirtual, alignUp(ctx.r3.u32 ? ctx.r3.u32 : 1, 0x10), 0x10);
+    ctx.r3.u64 = allocate(gVirtual, alignUp(ctx.r3.u32 ? ctx.r3.u32 : 1, 0x10), 0x10, PAGE_READWRITE, gVirtualBytes);
 }
 
 PPC_FUNC(__imp__ExAllocatePool)
 {
     nfsc::guest::setBase(base);
-    ctx.r3.u64 = bump(gVirtual, alignUp(ctx.r3.u32 ? ctx.r3.u32 : 1, 0x10), 0x10);
+    ctx.r3.u64 = allocate(gVirtual, alignUp(ctx.r3.u32 ? ctx.r3.u32 : 1, 0x10), 0x10, PAGE_READWRITE, gVirtualBytes);
 }
 
 PPC_FUNC(__imp__ExFreePool)
