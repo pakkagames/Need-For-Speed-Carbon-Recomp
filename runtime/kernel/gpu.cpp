@@ -304,6 +304,14 @@ namespace nfsc::gpu
                 }
                 uint32_t ringDwords = gRingDwords, ringBase = gRingBase;
                 uint32_t writePointer = readRegister(CP_RB_WPTR) % ringDwords;
+                static uint32_t lastWritePointer = 0xFFFFFFFF;
+                static int writeLogs = 0;
+                if (debug && writePointer != lastWritePointer && writeLogs < 60)
+                {
+                    writeLogs++;
+                    log("gpu debug: ring %u write pointer %u (read pointer %u)", generation, writePointer, readPointer);
+                }
+                lastWritePointer = writePointer;
                 if (writePointer == readPointer)
                 {
                     std::this_thread::sleep_for(std::chrono::microseconds(100));
@@ -432,6 +440,12 @@ namespace nfsc::gpu
 
     void InitialiseRingBuffer(uint32_t address, uint32_t sizeLog2)
     {
+        // A new ring starts empty, like on the hardware: read and write pointers go back to 0 (the old
+        // ring's write pointer would otherwise make the new, still-empty ring look full of packets).
+        writeRegister(CP_RB_WPTR, 0);
+        writeRegister(0x01C4, 0);  // CP_RB_RPTR
+        if (uint32_t wb = gReadPointerWriteBack)
+            guest::store32(TranslatePhysical(wb), 0);
         gRingBase = TranslatePhysical(address);
         gRingDwords = (1u << (sizeLog2 + 3)) / 4;
         gRingGeneration++;
@@ -443,6 +457,7 @@ namespace nfsc::gpu
     void EnableReadPointerWriteBack(uint32_t address, uint32_t blockLog2)
     {
         gReadPointerWriteBack = address;
+        guest::store32(TranslatePhysical(address), gReadPointerNow.load());
         log("gpu: read pointer written back to 0x%08X", TranslatePhysical(address));
     }
 
