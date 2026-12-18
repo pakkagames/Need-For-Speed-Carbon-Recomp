@@ -67,7 +67,12 @@ game. `.gitignore` keeps `private/`, `game/`, `ppc/` and any `.iso`, `.xex` or `
   (EA bumpers, the PSA, then the attract loop), takes Start from the controller, reads the (default) profile,
   picks the hard drive for saves and runs the front-end menus. A 150-second test runs without a crash at about
   27 frames a second, with Direct3D's fences, predicated tiling and GPU callbacks all in step. Nothing is drawn
-  on screen yet: there's no renderer, so the frames are counted, not shown.
+  on screen through the software renderer (below).
+- **Graphics: a software reference renderer draws the game on the CPU** (`runtime/render/`). It interprets the
+  game's own shader microcode (decoded with Xenia's shader front end, vendored in `third_party/xenia`) and
+  rasterizes into a model of the GPU's EDRAM, with resolves into guest memory. It already draws the intro
+  movies and the title screen correctly, in a window and as BMPs in `nfsc-data/frames`. It runs at a few
+  frames a second; `NFSC_RENDER=0` turns it off. A GPU backend (D3D12 or Vulkan) is the long-term plan.
 - **Controls** (keyboard, read globally on Windows): arrows = d-pad, Enter = Start, Esc/Backspace = Back,
   Space = A, Ctrl = B, X/Y = X/Y, Q/E = shoulders, W/S = accelerate/brake, A/D = steer.
   `NFSC_AUTO_INPUT="start@25,a@40"` scripts timed presses for test runs.
