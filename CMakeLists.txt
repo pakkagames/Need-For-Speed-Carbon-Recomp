@@ -10,6 +10,9 @@ cmake_minimum_required(VERSION 3.20)
 project(nfsc_recomp C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+# Use the static C/C++ runtime everywhere, matching XenonRecomp's own setting (mixing them fails to
+# link on Windows). It also means nfsc.exe doesn't need the Visual C++ redistributable.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 if (NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     message(FATAL_ERROR "The recompiled code needs clang (or clang-cl on Windows).")
