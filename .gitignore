@@ -15,3 +15,7 @@ build/
 out/
 *.exe
 *.pdb
+
+# Python cache
+__pycache__/
+*.pyc
