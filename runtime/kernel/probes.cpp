@@ -20,7 +20,10 @@
     X(826D2738) /* yield-or-sleep helper */ \
     X(8294ACC0) /* yield (NtYieldExecution) */ \
     X(82943510) /* sleep (KeDelayExecutionThread) */ \
-    X(82943548) /* sleep, alertable variant */
+    X(82943548) /* sleep, alertable variant */ \
+    X(826E3278) /* the game's vblank handler (called from its GPU interrupt callback) */ \
+    X(8250ABE8) /* frame tick: sets the main loop's "go" flag via sub_824E9A80 */ \
+    X(824E9A80) /* sets the flag the main loop at 0x824E9768 waits for */
 
 #define NFSC_DECLARE(a) extern "C" PPC_FUNC(__imp__sub_##a);
 NFSC_PROBES(NFSC_DECLARE)
@@ -48,8 +51,8 @@ namespace nfsc::probes
             gCallers.clear();
         }
         std::sort(top.begin(), top.end(), [](auto& a, auto& b) { return a.second > b.second; });
-        for (size_t i = 0; i < top.size() && i < 6; i++)
-            log("probe: 0x%08X called %llu times from 0x%08X in the last 10 s",
+        for (size_t i = 0; i < top.size() && i < 12; i++)
+            log("probe: sub_%08X called %llu times from 0x%08X in the last 10 s",
                 uint32_t(top[i].first >> 32), (unsigned long long)top[i].second, uint32_t(top[i].first));
     }
 }

@@ -20,6 +20,9 @@ def main():
     imports = sorted(set(re.findall(r"`([A-Za-z_][A-Za-z0-9_]*)`", open(sys.argv[1]).read())))
     imports = [n for n in imports if not n.endswith(".md") and n not in ("default", "xboxkrnl", "xam")]
     out = sys.argv[2]
+    # Game functions runtime/kernel/probes.cpp wraps; the stand-in must define them too.
+    probes = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "runtime", "kernel", "probes.cpp")
+    PROBED = ["sub_" + a for a in re.findall(r"^\s*X\(([0-9A-F]{8})\)", open(probes).read(), re.M)]
     os.makedirs(out, exist_ok=True)
     # XenonRecomp copies ppc_context.h next to its output; CMake also finds it in XenonUtils.
 
@@ -37,7 +40,9 @@ def main():
 
     with open(os.path.join(out, "ppc_recomp_shared.h"), "w") as f:
         f.write('#pragma once\n\n#include "ppc_config.h"\n#include "ppc_context.h"\n\n')
-        f.write("PPC_EXTERN_FUNC(sub_82110000);\nPPC_EXTERN_FUNC(sub_829246D0);\nPPC_EXTERN_FUNC(sub_826D2738);\nPPC_EXTERN_FUNC(sub_8294ACC0);\nPPC_EXTERN_FUNC(sub_82943510);\nPPC_EXTERN_FUNC(sub_82943548);\n")
+        f.write("PPC_EXTERN_FUNC(sub_82110000);\n")
+        for name in PROBED:
+            f.write(f"PPC_EXTERN_FUNC({name});\n")
         for n in imports:
             f.write(f"PPC_EXTERN_FUNC(__imp__{n});\n")
 
@@ -55,7 +60,7 @@ PPC_FUNC_IMPL(__imp__sub_82110000) {
 """)
 
         # Functions runtime/kernel/probes.cpp wraps must exist too.
-        for name in ("sub_829246D0", "sub_826D2738", "sub_8294ACC0", "sub_82943510", "sub_82943548"):
+        for name in PROBED:
             f.write(f"""
 __attribute__((alias("__imp__{name}"))) PPC_WEAK_FUNC({name});
 PPC_FUNC_IMPL(__imp__{name}) {{
