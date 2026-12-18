@@ -1,5 +1,5 @@
 diff --git a/XenonRecomp/recompiler.cpp b/XenonRecomp/recompiler.cpp
-index fa91527..f85b76d 100644
+index fa91527..e119d33 100644
 --- a/XenonRecomp/recompiler.cpp
 +++ b/XenonRecomp/recompiler.cpp
 @@ -1769,6 +1769,7 @@ bool Recompiler::Recompile(
@@ -18,7 +18,7 @@ index fa91527..f85b76d 100644
          println("\tsimde_mm_store_si128((simde__m128i*){}.u8, simde_mm_or_si128(simde_mm_andnot_si128(simde_mm_load_si128((simde__m128i*){}.u8), simde_mm_load_si128((simde__m128i*){}.u8)), simde_mm_and_si128(simde_mm_load_si128((simde__m128i*){}.u8), simde_mm_load_si128((simde__m128i*){}.u8))));", v(insn.operands[0]), v(insn.operands[3]), v(insn.operands[1]), v(insn.operands[3]), v(insn.operands[2]));
          break;
  
-@@ -2249,6 +2251,159 @@ bool Recompiler::Recompile(
+@@ -2249,6 +2251,178 @@ bool Recompiler::Recompile(
  
          break;
  
@@ -150,13 +150,13 @@ index fa91527..f85b76d 100644
 +        break;
 +
 +    case PPC_INST_MULHD:
-+        println("\t{}.s64 = int64_t((__int128({}.s64) * __int128({}.s64)) >> 64);", r(insn.operands[0]), r(insn.operands[1]), r(insn.operands[2]));
++        println("\t{}.s64 = int64_t((__int128_t({}.s64) * __int128_t({}.s64)) >> 64);", r(insn.operands[0]), r(insn.operands[1]), r(insn.operands[2]));
 +        if (strchr(insn.opcode->name, '.'))
 +            println("\t{}.compare<int32_t>({}.s32, 0, {});", cr(0), r(insn.operands[0]), xer());
 +        break;
 +
 +    case PPC_INST_MULHDU:
-+        println("\t{}.u64 = uint64_t((unsigned __int128({}.u64) * unsigned __int128({}.u64)) >> 64);", r(insn.operands[0]), r(insn.operands[1]), r(insn.operands[2]));
++        println("\t{}.u64 = uint64_t((__uint128_t({}.u64) * __uint128_t({}.u64)) >> 64);", r(insn.operands[0]), r(insn.operands[1]), r(insn.operands[2]));
 +        if (strchr(insn.opcode->name, '.'))
 +            println("\t{}.compare<int32_t>({}.s32, 0, {});", cr(0), r(insn.operands[0]), xer());
 +        break;
@@ -172,6 +172,25 @@ index fa91527..f85b76d 100644
 +    case PPC_INST_DCBST:
 +        // no op
 +        break;
++
++    case PPC_INST_CROR:
++    case PPC_INST_CRORC:
++    {
++        // Operands are condition-register bit numbers: field = bit / 4, then lt, gt, eq, so.
++        static const char* kBits[] = { "lt", "gt", "eq", "so" };
++        auto crb = [&](uint32_t b) { return fmt::format("{}.{}", cr(b / 4), kBits[b % 4]); };
++        bool complement = insn.opcode->id == PPC_INST_CRORC;
++        println("\t{} = {} | {}{};", crb(insn.operands[0]), crb(insn.operands[1]), complement ? "!" : "", crb(insn.operands[2]));
++        break;
++    }
++
++    case PPC_INST_BDNZT:
++    {
++        static const char* kBits[] = { "lt", "gt", "eq", "so" };
++        println("\t--{}.u64;", ctr());
++        println("\tif ({}.u32 != 0 && {}.{}) goto loc_{:X};", ctr(), cr(insn.operands[0] / 4), kBits[insn.operands[0] % 4], insn.operands[1]);
++        break;
++    }
 +
 +    // ---- end of nfsc-recomp additions ----
 +

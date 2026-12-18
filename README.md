@@ -19,6 +19,12 @@ game. `.gitignore` keeps `private/`, `game/`, `ppc/` and any `.iso`, `.xex` or `
 | `patches/xenonrecomp-nfsc.patch` | Adds 29 PowerPC instructions this game uses that XenonRecomp doesn't support yet |
 | `scripts/apply_patches.sh` | Applies the patches to the submodule (safe to run more than once) |
 | `scripts/fix_switch_functions.py` | Fixes function sizes so every jump table stays inside its function |
+| `runtime/` | The Windows runtime: guest memory, XEX loading, data imports, entry point |
+| `runtime/kernel/` | Real implementations of system imports (memory, TLS, timing so far) |
+| `runtime/gen_import_stubs.py` | Generates logging stubs for every import not yet in `runtime/kernel/` |
+| `CMakeLists.txt` | Builds the recompiled code and the runtime into `nfsc.exe` |
+| `tests/` | Instruction tests for the patch (32 pass) |
+| `docs/imports.md` | The 355 system imports the game calls, grouped by area |
 | `private/` | Your `default.xex` (not committed) |
 | `ppc/` | The generated C++ (not committed) |
 
@@ -34,29 +40,43 @@ game. `.gitignore` keeps `private/`, `game/`, `ppc/` and any `.iso`, `.xex` or `
    build `scripts/find_addresses.cpp` against XenonUtils and run it on `default.xex`, then run
    `XenonAnalyse private/default.xex config/nfsc_switch_tables.toml`.
 5. **Recompile:** `XenonRecomp config/nfsc.toml tools/XenonRecomp/XenonUtils/ppc_context.h`. The C++ goes to `ppc/`.
+6. **Build the game.** From a Visual Studio developer prompt, with clang-cl:
+   `cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl`
+   then `ninja -C build nfsc`. It's a lot of generated code, so expect the first build to take a while.
+7. **Run it:** `build\nfsc.exe private\default.xex`. It logs every system function it reaches that isn't implemented yet.
+8. **Tests (optional):** `cmake -S tests -B build/tests -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++`
+   then `ninja -C build/tests run_insn_tests`.
 
 ## Current status
 
-- The recompile runs and writes 429 C++ files (188 MB) to `ppc/`. The files sampled so far compile with clang.
-- **Instructions: 6 of about 7,000 left untranslated.** `patches/xenonrecomp-nfsc.patch` adds the vector
-  (VMX/AltiVec) and integer instructions the game uses that XenonRecomp lacked: `vslh`, `vsrah`, `vsubshs`,
-  `vspltish`, `vmaxsh`, `vsel128`, `vandc`, the halfword compares and packs, `vctuxs`, `eqv`, `mulhd`, `stfsu`
-  and others. The files that use them compile. What's left is `cror`, `crorc` and `bdnzt`, two of each.
-  The new instructions are only compile-tested so far; they haven't been checked against real hardware results.
-- **Jump tables: fixed.** 143 tables pointed outside their function because the analyser got the function sizes
-  wrong. `nfsc.toml` now has 140 corrected sizes, made by `scripts/fix_switch_functions.py`, and the recompile
-  reports no jump-table errors. One function, `0x82B301F8` (hand-written vector code in an `.embsec` section),
-  is left at its original size, because growing it makes XenonRecomp hang. Its tables are within range anyway.
-  If you change the config, re-run the recompile and then the script until it adds nothing new.
+- **Recompile: complete.** All instructions translate (`patches/xenonrecomp-nfsc.patch` adds 32 that XenonRecomp
+  lacked), all 753 jump tables resolve, and all 423 generated C++ files compile with clang.
+- **Instruction tests: 32 pass.** `tests/` takes a real use of each new instruction from `default.xex`, runs it
+  through the recompiler, and checks the output on random and edge-case inputs against reference code written
+  from the PowerPC manual. `bdnzt` is reviewed by hand because it branches to a label; `dcbst` is a no-op.
+- **Runtime: starts the game.** It links into one executable, loads `default.xex`, resolves the 14 kernel
+  variables the game imports, and runs the game's startup code: the C runtime, memory setup, TLS and timing.
+  It then reaches `ExCreateThread` and waits for a thread that doesn't exist yet. That's the next thing to build.
+- **Runtime notes:**
+  - `ctx.fpscr.csr` must start from the host's float mode. At zero, the first vector instruction unmasks every
+    float exception.
+  - Recompiled `mftb` reads the host timestamp counter, so `KeQueryPerformanceFrequency` reports the host's rate
+    (measured at startup), not the console's 50 MHz.
+  - Memory is a bump allocator: frees succeed but nothing is reused yet.
+  - Critical sections don't block yet, which is only safe while there's one thread.
 
 ## What's still missing
 
-The steps above only translate the CPU code. To get a game that actually runs on Windows you also need a
-runtime, which is most of the work. Taking Unleashed Recompiled as an example, that means:
+Most of the runtime. `docs/imports.md` has the full list. Roughly in the order the game needs them:
 
-- reimplementing the Xbox 360 kernel and XAM imports the game calls (files, threads, memory, input, saves)
-- a Xenos GPU layer that turns the game's D3D9-style calls and shaders into D3D12 or Vulkan
-- XMA audio decoding
-- fixes for each game: functions the analyser misses, jump tables, timing
+- **Threads and sync:** `ExCreateThread`, events, semaphores, waits. This is the current blocker.
+- **Files:** `NtCreateFile`, `NtReadFile` and friends, mapped onto the extracted `game/` folder.
+- **Graphics:** a Xenos GPU layer that turns the game's command buffers and shaders into D3D12 or Vulkan.
+  This is the biggest single piece.
+- **Audio:** XMA decoding and the XAudio render driver.
+- **Input, profiles and saves:** XInput, and stand-ins for the signed-in profile and save storage.
+- **Per-game fixes** found along the way (functions the analyser misses, timing and so on).
+
+Xbox Live and networking (97 imports) can stay as stubs that report "offline".
 
 Expect months of work, not one build.

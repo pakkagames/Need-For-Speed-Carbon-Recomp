@@ -1,0 +1,57 @@
+# NFS Carbon recomp: builds the recompiled game code and the runtime into one executable.
+#
+# Before configuring: apply the patches, build the tools, and run the recompile, so ppc/ has its C++
+# (see README.md). Then, with clang 18 or newer:
+#   cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+#   ninja -C build nfsc
+# On Windows, use clang-cl (-DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl) from a
+# Visual Studio developer prompt. MSVC itself can't build the recompiled code.
+cmake_minimum_required(VERSION 3.20)
+project(nfsc_recomp C CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+if (NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    message(FATAL_ERROR "The recompiled code needs clang (or clang-cl on Windows).")
+endif()
+
+set(XR ${CMAKE_CURRENT_SOURCE_DIR}/tools/XenonRecomp)
+set(PPC_DIR ${CMAKE_CURRENT_SOURCE_DIR}/ppc)
+
+if (NOT EXISTS ${PPC_DIR}/ppc_recomp_shared.h)
+    message(FATAL_ERROR "ppc/ is empty. Run the recompile first (README.md, step 5).")
+endif()
+
+# XenonUtils provides the XEX loader the runtime uses to load default.xex.
+# Pulling in the whole XenonRecomp tree also makes the XenonRecomp and XenonAnalyse targets available.
+add_subdirectory(${XR} xenonrecomp EXCLUDE_FROM_ALL)
+
+# The recompiled game code. Generated files can be huge, so they get their own library.
+file(GLOB PPC_SOURCES CONFIGURE_DEPENDS ${PPC_DIR}/ppc_recomp.*.cpp ${PPC_DIR}/ppc_func_mapping.cpp)
+add_library(nfsc_ppc STATIC ${PPC_SOURCES})
+target_include_directories(nfsc_ppc PUBLIC ${PPC_DIR} ${XR}/XenonUtils ${XR}/thirdparty/simde)
+target_compile_options(nfsc_ppc PRIVATE -w)
+if (NOT WIN32)
+    target_compile_definitions(nfsc_ppc PRIVATE XENON_RECOMP_USE_ALIAS)
+endif()
+# Optimising this much generated code is slow; -O1 is a reasonable trade-off while things are in progress.
+target_compile_options(nfsc_ppc PRIVATE $<$<CONFIG:Release>:-O1>)
+
+# Stubs for every system import the game calls, generated from the recompile output.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(STUBS ${CMAKE_CURRENT_BINARY_DIR}/import_stubs.cpp)
+add_custom_command(OUTPUT ${STUBS}
+    COMMAND Python3::Interpreter -I ${CMAKE_CURRENT_SOURCE_DIR}/runtime/gen_import_stubs.py ${PPC_DIR}/ppc_recomp_shared.h ${STUBS}
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/runtime/gen_import_stubs.py ${PPC_DIR}/ppc_recomp_shared.h
+    COMMENT "Generating import stubs")
+
+file(GLOB KERNEL_SOURCES CONFIGURE_DEPENDS runtime/kernel/*.cpp)
+add_custom_command(OUTPUT ${STUBS} APPEND DEPENDS ${KERNEL_SOURCES})
+add_executable(nfsc
+    runtime/main.cpp
+    runtime/memory.cpp
+    runtime/imports.cpp
+    ${KERNEL_SOURCES}
+    ${STUBS})
+target_include_directories(nfsc PRIVATE runtime)
+target_link_libraries(nfsc PRIVATE nfsc_ppc XenonUtils)
