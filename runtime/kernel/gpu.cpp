@@ -245,8 +245,16 @@ namespace nfsc::gpu
                     break;
                 }
                 case PM4_WAIT_REG_MEM:
-                    waitFor(arg(0), arg(1), arg(2), arg(3));
+                {
+                    auto start = std::chrono::steady_clock::now();
+                    bool ok = waitFor(arg(0), arg(1), arg(2), arg(3));
+                    static std::atomic<int> logged{0};
+                    if (logged++ < 40)
+                        log("gpu: WAIT_REG_MEM info 0x%X addr 0x%08X ref 0x%X mask 0x%X wait %u: %s after %lld us", arg(0),
+                            arg(1), arg(2), arg(3), arg(4), ok ? "met" : "gave up",
+                            (long long)std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count());
                     break;
+                }
                 case PM4_COND_WRITE:  // checks once (no waiting), writes if the condition holds
                 {
                     uint32_t info = arg(0);
@@ -261,6 +269,8 @@ namespace nfsc::gpu
                 case PM4_INTERRUPT:  // data: a mask of the CPUs to interrupt
                 {
                     uint32_t mask = count >= 1 ? arg(0) : 1;
+                    static std::atomic<int> logged{0};
+                    if (logged++ < 20) log("gpu: PM4_INTERRUPT mask 0x%X", mask);
                     for (uint32_t cpu = 0; cpu < 6; cpu++)
                         if (mask & (1u << cpu))
                             raiseInterrupt(1, cpu);
