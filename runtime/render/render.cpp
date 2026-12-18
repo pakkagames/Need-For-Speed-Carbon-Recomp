@@ -666,10 +666,12 @@ namespace nfsc::render
 
     namespace
     {
-        // Frame skipping: draw a whole frame, then skip whole frames until NFSC_RENDER_INTERVAL_MS
-        // (default 250) has passed since that frame began, so the game runs at full speed in between.
+        // Frame skipping: after a drawn frame, skip whole frames for NFSC_RENDER_INTERVAL_MS (default 250)
+        // or three times as long as that frame took to draw, whichever is longer, so the game gets at
+        // least three quarters of the time at full speed.
         std::atomic<bool> gDrawingThisFrame{true};
         std::chrono::steady_clock::time_point gFrameStart = std::chrono::steady_clock::now();
+        std::chrono::steady_clock::time_point gNextDraw = gFrameStart;
         std::atomic<uint64_t> gFramesDrawn{0}, gFramesSkipped{0};
 
         int intervalMs()
@@ -678,10 +680,13 @@ namespace nfsc::render
             return ms;
         }
 
-        void nextFrame()
+        void nextFrame(bool drewThisFrame)
         {
             auto now = std::chrono::steady_clock::now();
-            bool draw = now - gFrameStart >= std::chrono::milliseconds(intervalMs());
+            if (drewThisFrame)
+                gNextDraw = now + std::max<std::chrono::steady_clock::duration>(std::chrono::milliseconds(intervalMs()),
+                                                                                  3 * (now - gFrameStart));
+            bool draw = now >= gNextDraw;
             if (draw) gFrameStart = now;
             gDrawingThisFrame = draw;
             (draw ? gFramesDrawn : gFramesSkipped)++;
@@ -861,7 +866,7 @@ namespace nfsc::render
     {
         if (!Enabled()) return;
         bool drewThisFrame = gDrawingThisFrame;
-        nextFrame();
+        nextFrame(drewThisFrame);
         if (!drewThisFrame) return;
         auto it = gResolved.find(frontBufferAddress & 0x1FFFFFFF);
         static int warned = 0;

@@ -50,9 +50,11 @@ namespace
         }
     };
 
-    // NFSC_AUTO_INPUT="start@20,a@30,down@31": press a button for 0.2 s at each time (seconds after start).
-    struct Press { uint16_t button; double at; };
-    std::vector<Press> autoPresses()
+    // NFSC_AUTO_INPUT="start@20,a@30,down@31": press a button at each time (seconds after start). A press
+    // is held for at least 0.2 s and until the game has read the controller 4 times during it, so a game
+    // slowed down by the software renderer still sees it.
+    struct Press { uint16_t button; double at; int reads = 0; bool done = false; };
+    std::vector<Press>& autoPresses()
     {
         static std::vector<Press> presses = [] {
             std::vector<Press> out;
@@ -90,8 +92,16 @@ namespace
     {
         Pad pad;
         double now = secondsSinceStart();
-        for (auto& p : autoPresses())
-            if (now >= p.at && now < p.at + 0.2) pad.buttons |= p.button;
+        static std::mutex pressLock;
+        {
+            std::lock_guard lock(pressLock);
+            for (auto& p : autoPresses())
+            {
+                if (p.done || now < p.at) continue;
+                pad.buttons |= p.button;
+                if (++p.reads >= 4 && now >= p.at + 0.2) p.done = true;
+            }
+        }
 #if defined(_WIN32)
         // Keyboard: arrows = d-pad, Enter = Start, Esc/Backspace = Back, Space = A, Ctrl = B, X = X, Y = Y,
         // Q/E = shoulder buttons, W/S = accelerate/brake (triggers), A/D = steer (left stick).
