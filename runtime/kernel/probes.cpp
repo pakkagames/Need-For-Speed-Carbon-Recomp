@@ -135,3 +135,25 @@ namespace
         __imp__sub_##a(ctx, base);         \
     }
 NFSC_PROBES(NFSC_WRAP)
+
+// Workaround: when a career starts, the game asks a sound to stop and then waits in sub_8225E220
+// until the sound leaves the active list. With the silent XMA stand-in the mixer never reports the
+// voice as finished, so the wait never ends. After about two seconds of polling from that loop the
+// sound is reported as stopped; the game's own sound update removes it from the list afterwards.
+extern "C" PPC_FUNC(__imp__sub_826A7AC0);
+PPC_FUNC(sub_826A7AC0)
+{
+    static thread_local uint32_t lastHandle = 0, polls = 0;
+    uint32_t handle = ctx.r3.u32;
+    bool fromStopWait = ctx.lr == 0x8225E278;
+    __imp__sub_826A7AC0(ctx, base);
+    if (!fromStopWait) return;
+    if (handle != lastHandle) { lastHandle = handle; polls = 0; }
+    if (ctx.r3.u8 != 0) { polls = 0; return; }
+    if (++polls >= 2000)
+    {
+        nfsc::log("sound: handle 0x%08X still playing after %u stop polls; treating it as stopped", handle, polls);
+        polls = 0;
+        ctx.r3.u64 = 1;
+    }
+}
