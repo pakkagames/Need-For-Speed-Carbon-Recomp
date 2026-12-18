@@ -175,6 +175,9 @@ try {
     $env:NFSC_DATA_DIR = Join-Path $Root "nfsc-data"
     $env:NFSC_GPU_DEBUG = "1"
     $env:NFSC_MEM_DEBUG = "1"
+    # The disc image, if it sits next to this script: files missing from the extracted folder are read from it.
+    $iso = Get-ChildItem -Path $Root -Filter *.iso -File -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($iso) { $env:NFSC_ISO = $iso.FullName }
     # Extra settings for this run, from the source zip (KEY=VALUE per line).
     $runEnv = Join-Path $Root "nfsc-src\run-env.txt"
     if (Test-Path $runEnv) {

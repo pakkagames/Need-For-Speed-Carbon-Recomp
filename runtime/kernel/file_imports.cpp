@@ -8,6 +8,7 @@
 // Folders: the game folder is the one holding default.xex, unless NFSC_GAME_DIR says otherwise;
 // the data folder is "nfsc-data" next to it, unless NFSC_DATA_DIR says otherwise.
 #include "files.h"
+#include "iso.h"
 #include "objects.h"
 #include "guest.h"
 #include "../log.h"
@@ -228,6 +229,21 @@ namespace
         }
         bool found;
         fs::path host = findCaseInsensitive(root, parts, found);
+        if (!device->dataFolder)
+        {
+            // Files the extracted game folder lacks, or has empty, come from the disc image.
+            std::error_code ec;
+            bool empty = found && fs::is_regular_file(host, ec) && fs::file_size(host, ec) == 0;
+            if (!found || empty)
+            {
+                fs::path cache = gDataDir / "iso-cache";
+                for (auto& part : parts) cache /= part;
+                if (fs::exists(cache, ec) && fs::file_size(cache, ec) > 0) return { cache, false, true };
+                static std::mutex extractLock;
+                std::lock_guard lock(extractLock);
+                if (iso::ExtractTo(parts, cache)) return { cache, false, true };
+            }
+        }
         return { host, device->dataFolder != nullptr, true };
     }
 
