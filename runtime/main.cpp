@@ -1,13 +1,18 @@
 // NFS Carbon recomp runtime: entry point.
 //
 // Sets up guest memory the way the recompiled code expects, loads default.xex into it, fills the
-// indirect-call table, and calls the game's entry point. All 355 system imports are stubs for now
-// (see gen_import_stubs.py), so this gets as far as the game's first real dependency on the kernel.
+// indirect-call table, resolves the kernel variables the game imports, and calls the game's entry
+// point on a main guest thread. System imports are implemented in kernel/ or stubbed by
+// gen_import_stubs.py.
 //
 // Usage: nfsc <path to default.xex>
+// The game folder is the one holding default.xex (or NFSC_GAME_DIR); see kernel/file_imports.cpp.
 #include "memory.h"
 #include "log.h"
 #include "imports.h"
+#include "kernel/guest.h"
+#include "kernel/threads.h"
+#include "kernel/files.h"
 
 #include <ppc_config.h>
 #include <ppc_context.h>
@@ -20,22 +25,14 @@
 
 namespace
 {
-    // Guest addresses used for the main thread. The Xbox 360 puts thread stacks high in user
-    // space; these are only placeholders until the runtime has a real thread manager.
-    constexpr uint32_t kStackBase = 0x70000000;
-    constexpr uint32_t kStackSize = 0x00100000;  // 1 MB
-    constexpr uint32_t kPcrAddress = 0x7FFF0000;  // processor control region (KPCR), pointed to by r13
-    constexpr uint32_t kPcrSize = 0x00010000;
-    // Inside that 64 KB block: the main thread's kernel thread object and its TLS area.
-    constexpr uint32_t kThreadAddress = kPcrAddress + 0x1000;  // KTHREAD
-    constexpr uint32_t kTlsAddress = kPcrAddress + 0x2000;
-
-    void store32(uint8_t* base, uint32_t address, uint32_t value)
-    {
-        *reinterpret_cast<uint32_t*>(base + address) = __builtin_bswap32(value);
-    }
-    constexpr uint32_t kKernelDataAddress = 0x7FFC0000;  // storage for imported kernel/XAM variables
+    // The XEX asks for a default stack size; 1 MB covers it for this game.
+    constexpr uint32_t kMainStackSize = 0x00100000;
+    constexpr uint32_t kKernelDataAddress = 0x7F800000;  // storage for imported kernel/XAM variables
     constexpr uint32_t kKernelDataSize = 0x00020000;
+    // The console maps the GPU's registers here. Until there's a GPU layer, this is plain memory:
+    // register reads return whatever was last written (initially 0).
+    constexpr uint32_t kGpuRegistersAddress = 0x7FC80000;
+    constexpr uint32_t kGpuRegistersSize = 0x00380000;
 }
 
 int main(int argc, char** argv)
@@ -68,6 +65,8 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "couldn't reserve guest memory\n");
         return 1;
     }
+    nfsc::guest::setBase(base);
+    nfsc::files::Initialise(argv[1]);
 
     // The image goes at its own address. The indirect-call table sits right after it: one host
     // function pointer for every 4-byte instruction slot in the code range (see PPC_LOOKUP_FUNC).
@@ -82,28 +81,18 @@ int main(int argc, char** argv)
     }
     nfsc::log("indirect-call table: %zu functions", mapped);
 
+    nfsc::CommitGuestMemory(base, kGpuRegistersAddress, kGpuRegistersSize);
     nfsc::CommitGuestMemory(base, kKernelDataAddress, kKernelDataSize);
     size_t variables = nfsc::ResolveDataImports(xex.data(), base, kKernelDataAddress, kKernelDataSize);
     nfsc::log("data imports: %zu kernel/XAM variables", variables);
 
-    nfsc::CommitGuestMemory(base, kStackBase, kStackSize);
-    nfsc::CommitGuestMemory(base, kPcrAddress, kPcrSize);
-
-    // KPCR fields the game's code reads (offsets from the Xbox 360 kernel's layout):
-    //   0x000 TLS data pointer, 0x100 current thread (KTHREAD*), 0x10C current processor number.
-    // KTHREAD 0x05C/0x060 hold the stack base and limit. Everything else starts at zero.
-    store32(base, kPcrAddress + 0x000, kTlsAddress);
-    store32(base, kPcrAddress + 0x100, kThreadAddress);
-    base[kPcrAddress + 0x10C] = 0;
-    store32(base, kThreadAddress + 0x05C, kStackBase + kStackSize);
-    store32(base, kThreadAddress + 0x060, kStackBase);
-
-    PPCContext ctx{};
-    // csr must start from the host's float mode. With it at zero, the first VMX instruction would
-    // unmask every float exception (found by tests/insn_tests).
-    ctx.fpscr.csr = ctx.fpscr.getcsr();
-    ctx.r1.u64 = kStackBase + kStackSize - 0x100;
-    ctx.r13.u64 = kPcrAddress;
+    // The main thread gets its stack, KPCR and KTHREAD the same way as threads the game creates.
+    // (PPCContext is 64-byte aligned and large, so it lives on the heap.)
+    auto* ctx = new PPCContext();
+    nfsc::kernel::GuestThread mainThread = nfsc::kernel::SetupThread(*ctx, kMainStackSize);
+    nfsc::kernel::BindCurrentThread(mainThread);
+    nfsc::log("main thread %u: stack 0x%08X-0x%08X, KPCR 0x%08X", mainThread.id, mainThread.stackBase,
+              mainThread.stackBase + mainThread.stackSize, mainThread.pcr);
 
     PPCFunc* entry = PPC_LOOKUP_FUNC(base, image.entry_point);
     if (!entry)
@@ -113,7 +102,7 @@ int main(int argc, char** argv)
     }
 
     nfsc::log("calling entry point 0x%08zX", image.entry_point);
-    entry(ctx, base);
-    nfsc::log("entry point returned (r3 = 0x%08X)", ctx.r3.u32);
+    entry(*ctx, base);
+    nfsc::log("entry point returned (r3 = 0x%08X)", ctx->r3.u32);
     return 0;
 }

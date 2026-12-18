@@ -1,0 +1,269 @@
+// Guest threads: ExCreateThread and friends.
+//
+// Every guest thread gets its own host thread, guest stack, KPCR and KTHREAD. The KTHREAD doubles
+// as the thread's dispatcher object: its signal state goes to 1 when the thread exits, so waiting
+// on a thread handle works like on the console.
+#include "threads.h"
+#include "objects.h"
+#include "guest.h"
+#include "../log.h"
+#include "../memory.h"
+
+#include <atomic>
+#include <cstdlib>
+#include <memory>
+#include <mutex>
+#include <thread>
+#include <unordered_map>
+
+namespace nfsc::kernel
+{
+    namespace
+    {
+        // Thread stacks and control blocks come from fixed regions, like the console's.
+        constexpr uint32_t kStackRegion = 0x70000000, kStackRegionEnd = 0x7E000000;
+        constexpr uint32_t kPcrRegion = 0x7E000000, kPcrRegionEnd = 0x7F000000;
+        constexpr uint32_t kPcrBlockSize = 0x3000;  // KPCR at +0, KTHREAD at +0x1000, TLS at +0x2000
+        constexpr uint32_t kDefaultStackSize = 0x40000;  // 256 KB
+
+        std::mutex gLock;
+        uint32_t gNextStack = kStackRegion;
+        uint32_t gNextPcr = kPcrRegion;
+        std::atomic<uint32_t> gNextThreadId{1};
+
+        std::unordered_map<uint32_t, uint32_t> gThreadsById;  // id -> KTHREAD
+
+        thread_local GuestThread tCurrent;
+
+        struct ThreadExit { uint32_t code; };
+
+        void store32(uint32_t address, uint32_t value) { guest::store32(address, value); }
+    }
+
+    GuestThread SetupThread(PPCContext& ctx, uint32_t stackSize)
+    {
+        GuestThread t;
+        stackSize = (std::max(stackSize, kDefaultStackSize) + 0xFFFF) & ~0xFFFFu;
+        {
+            std::lock_guard lock(gLock);
+            if (gNextStack + stackSize > kStackRegionEnd || gNextPcr + kPcrBlockSize > kPcrRegionEnd)
+            {
+                log("out of space for thread stacks");
+                std::abort();
+            }
+            // Leave a 64 KB gap below each stack, so an overflow hits unmapped memory.
+            t.stackBase = gNextStack + 0x10000;
+            t.stackSize = stackSize;
+            gNextStack = t.stackBase + stackSize;
+            t.pcr = gNextPcr;
+            gNextPcr += 0x10000;
+        }
+        CommitGuestMemory(guest::base(), t.stackBase, t.stackSize);
+        CommitGuestMemory(guest::base(), t.pcr, kPcrBlockSize);
+        std::memset(guest::base() + t.pcr, 0, kPcrBlockSize);
+
+        t.kthread = t.pcr + 0x1000;
+        t.id = gNextThreadId.fetch_add(1);
+        uint32_t tls = t.pcr + 0x2000;
+
+        // KPCR: 0x000 TLS data, 0x100 current thread, 0x10C processor number.
+        store32(t.pcr + 0x000, tls);
+        store32(t.pcr + 0x100, t.kthread);
+        guest::base()[t.pcr + 0x10C] = uint8_t(t.id % 6);  // six hardware threads on the console
+
+        // KTHREAD: a thread dispatcher object (not signalled until it exits), stack bounds, thread id.
+        InitialiseHeader(t.kthread, Thread, 0);
+        store32(t.kthread + 0x05C, t.stackBase + t.stackSize);
+        store32(t.kthread + 0x060, t.stackBase);
+        store32(t.kthread + 0x14C, t.id);
+
+        {
+            std::lock_guard lock(gLock);
+            gThreadsById[t.id] = t.kthread;
+        }
+
+        ctx = PPCContext{};
+        ctx.fpscr.csr = ctx.fpscr.getcsr();  // see main.cpp: csr must start from the host's float mode
+        ctx.r1.u64 = t.stackBase + t.stackSize - 0x100;
+        ctx.r13.u64 = t.pcr;
+        return t;
+    }
+
+    void BindCurrentThread(const GuestThread& thread) { tCurrent = thread; }
+    uint32_t CurrentThreadObject() { return tCurrent.kthread; }
+    uint32_t CurrentThreadId() { return tCurrent.id; }
+
+    [[noreturn]] void ExitCurrentThread(uint32_t exitCode)
+    {
+        throw ThreadExit{ exitCode };
+    }
+
+    uint32_t LookupThreadById(uint32_t id)
+    {
+        std::lock_guard lock(gLock);
+        auto it = gThreadsById.find(id);
+        return it == gThreadsById.end() ? 0 : it->second;
+    }
+
+    // Runs a guest function on a new host thread until it returns or calls ExTerminateThread.
+    void StartThread(GuestThread thread, std::unique_ptr<PPCContext> ctx, PPCFunc* entry, bool suspended,
+                     std::shared_ptr<std::atomic<bool>> resume)
+    {
+        uint8_t* base = guest::base();
+        std::thread([thread, ctx = std::move(ctx), entry, base, suspended, resume]() mutable {
+            BindCurrentThread(thread);
+            if (suspended)
+                while (!resume->load())
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            ctx->fpscr.csr = ctx->fpscr.getcsr();
+            uint32_t code = 0;
+            try
+            {
+                entry(*ctx, base);
+                code = ctx->r3.u32;
+            }
+            catch (const ThreadExit& e)
+            {
+                code = e.code;
+            }
+            log("thread %u exited (code 0x%X)", thread.id, code);
+            Signal(thread.kthread);
+        }).detach();
+    }
+}
+
+using namespace nfsc;
+using namespace nfsc::kernel;
+
+namespace
+{
+    std::mutex gSuspendLock;
+    std::unordered_map<uint32_t, std::shared_ptr<std::atomic<bool>>> gSuspended;  // KTHREAD -> resume flag
+
+    void resumeThread(uint32_t kthread)
+    {
+        std::lock_guard lock(gSuspendLock);
+        auto it = gSuspended.find(kthread);
+        if (it != gSuspended.end())
+        {
+            it->second->store(true);
+            gSuspended.erase(it);
+        }
+    }
+}
+
+// NTSTATUS ExCreateThread(HANDLE* Handle, DWORD StackSize, DWORD* ThreadId, void* XapiThreadStartup,
+//                         void* StartAddress, void* StartContext, DWORD CreationFlags)
+// With XapiThreadStartup set, the thread runs XapiThreadStartup(StartAddress, StartContext), which
+// is how the game's runtime library wraps thread entry points. Otherwise StartAddress(StartContext).
+PPC_FUNC(__imp__ExCreateThread)
+{
+    guest::setBase(base);
+    uint32_t handlePtr = ctx.r3.u32, stackSize = ctx.r4.u32, idPtr = ctx.r5.u32;
+    uint32_t xapiStartup = ctx.r6.u32, start = ctx.r7.u32, startContext = ctx.r8.u32, flags = ctx.r9.u32;
+    bool suspended = flags & 1;  // CREATE_SUSPENDED
+
+    auto child = std::make_unique<PPCContext>();
+    GuestThread t = SetupThread(*child, stackSize);
+    uint32_t entryAddress = xapiStartup ? xapiStartup : start;
+    if (xapiStartup)
+    {
+        child->r3.u64 = start;
+        child->r4.u64 = startContext;
+    }
+    else
+    {
+        child->r3.u64 = startContext;
+    }
+
+    PPCFunc* entry = PPC_LOOKUP_FUNC(base, entryAddress);
+    if (!entry)
+    {
+        log("ExCreateThread: no recompiled function at 0x%08X", entryAddress);
+        ctx.r3.u64 = STATUS_INVALID_PARAMETER;
+        return;
+    }
+
+    t.handle = CreateHandle(t.kthread);
+    if (handlePtr) guest::store32(handlePtr, t.handle);
+    if (idPtr) guest::store32(idPtr, t.id);
+
+    auto resume = std::make_shared<std::atomic<bool>>(!suspended);
+    if (suspended)
+    {
+        std::lock_guard lock(gSuspendLock);
+        gSuspended[t.kthread] = resume;
+    }
+    log("thread %u created: entry 0x%08X (start 0x%08X, context 0x%08X)%s", t.id, entryAddress, start, startContext,
+        suspended ? ", suspended" : "");
+    StartThread(t, std::move(child), entry, suspended, resume);
+    ctx.r3.u64 = STATUS_SUCCESS;
+}
+
+// void ExTerminateThread(NTSTATUS ExitStatus)
+PPC_FUNC(__imp__ExTerminateThread)
+{
+    ExitCurrentThread(ctx.r3.u32);
+}
+
+// NTSTATUS NtResumeThread(HANDLE Thread, DWORD* SuspendCount)
+PPC_FUNC(__imp__NtResumeThread)
+{
+    guest::setBase(base);
+    auto object = ResolveHandle(ctx.r3.u32);
+    if (!object) { ctx.r3.u64 = STATUS_INVALID_HANDLE; return; }
+    if (ctx.r4.u32) guest::store32(ctx.r4.u32, 1);
+    resumeThread(*object);
+    ctx.r3.u64 = STATUS_SUCCESS;
+}
+
+// ULONG KeResumeThread(KTHREAD* Thread)
+PPC_FUNC(__imp__KeResumeThread)
+{
+    resumeThread(ctx.r3.u32);
+    ctx.r3.u64 = 1;
+}
+
+// Suspending a running thread isn't supported yet; report success so the game carries on.
+PPC_FUNC(__imp__NtSuspendThread)
+{
+    guest::setBase(base);
+    log("NtSuspendThread: not supported, ignored");
+    if (ctx.r4.u32) guest::store32(ctx.r4.u32, 0);
+    ctx.r3.u64 = STATUS_SUCCESS;
+}
+
+// NTSTATUS KeDelayExecutionThread(MODE WaitMode, BOOLEAN Alertable, LARGE_INTEGER* Interval)
+PPC_FUNC(__imp__KeDelayExecutionThread)
+{
+    guest::setBase(base);
+    auto interval = ReadTimeout(ctx.r5.u32);
+    int64_t ticks = interval ? (*interval < 0 ? -*interval : 0) : 0;
+    if (ticks == 0)
+        std::this_thread::yield();
+    else
+        std::this_thread::sleep_for(std::chrono::nanoseconds(ticks * 100));
+    ctx.r3.u64 = STATUS_SUCCESS;
+}
+
+PPC_FUNC(__imp__NtYieldExecution)
+{
+    std::this_thread::yield();
+    ctx.r3.u64 = STATUS_SUCCESS;
+}
+
+// Priorities and affinity: accepted and ignored; the host scheduler decides.
+PPC_FUNC(__imp__KeSetBasePriorityThread) { ctx.r3.u64 = 0; }
+PPC_FUNC(__imp__KeQueryBasePriorityThread) { ctx.r3.u64 = 0; }
+PPC_FUNC(__imp__KeSetAffinityThread) { ctx.r3.u64 = 0; }
+PPC_FUNC(__imp__KeSetDisableBoostThread) { ctx.r3.u64 = 0; }
+
+// NTSTATUS ObLookupThreadByThreadId(DWORD ThreadId, KTHREAD** Thread)
+PPC_FUNC(__imp__ObLookupThreadByThreadId)
+{
+    guest::setBase(base);
+    uint32_t kthread = LookupThreadById(ctx.r3.u32);
+    if (!kthread) { ctx.r3.u64 = STATUS_INVALID_PARAMETER; return; }
+    guest::store32(ctx.r4.u32, kthread);
+    ctx.r3.u64 = STATUS_SUCCESS;
+}

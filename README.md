@@ -20,7 +20,7 @@ game. `.gitignore` keeps `private/`, `game/`, `ppc/` and any `.iso`, `.xex` or `
 | `scripts/apply_patches.sh` | Applies the patches to the submodule (safe to run more than once) |
 | `scripts/fix_switch_functions.py` | Fixes function sizes so every jump table stays inside its function |
 | `runtime/` | The Windows runtime: guest memory, XEX loading, data imports, entry point |
-| `runtime/kernel/` | Real implementations of system imports (memory, TLS, timing so far) |
+| `runtime/kernel/` | Real implementations of system imports: memory, threads, sync, files, timing, silent audio |
 | `runtime/gen_import_stubs.py` | Generates logging stubs for every import not yet in `runtime/kernel/` |
 | `CMakeLists.txt` | Builds the recompiled code and the runtime into `nfsc.exe` |
 | `tests/` | Instruction tests for the patch (32 pass) |
@@ -43,7 +43,10 @@ game. `.gitignore` keeps `private/`, `game/`, `ppc/` and any `.iso`, `.xex` or `
 6. **Build the game.** From a Visual Studio developer prompt, with clang-cl:
    `cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl`
    then `ninja -C build nfsc`. It's a lot of generated code, so expect the first build to take a while.
-7. **Run it:** `build\nfsc.exe private\default.xex`. It logs every system function it reaches that isn't implemented yet.
+7. **Run it:** `build\nfsc.exe "<extracted game folder>\default.xex"`. Point it at the `default.xex` inside the
+   extracted game folder, because that's where it reads `NFS\` and `Movies\` from (or set `NFSC_GAME_DIR`).
+   Anything the game writes goes to `nfsc-data\` next to the game folder (or `NFSC_DATA_DIR`). It logs every
+   system function it reaches that isn't implemented yet.
 8. **Tests (optional):** `cmake -S tests -B build/tests -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++`
    then `ninja -C build/tests run_insn_tests`.
 
@@ -54,25 +57,29 @@ game. `.gitignore` keeps `private/`, `game/`, `ppc/` and any `.iso`, `.xex` or `
 - **Instruction tests: 32 pass.** `tests/` takes a real use of each new instruction from `default.xex`, runs it
   through the recompiler, and checks the output on random and edge-case inputs against reference code written
   from the PowerPC manual. `bdnzt` is reviewed by hand because it branches to a label; `dcbst` is a no-op.
-- **Runtime: starts the game.** It links into one executable, loads `default.xex`, resolves the 14 kernel
-  variables the game imports, and runs the game's startup code: the C runtime, memory setup, TLS and timing.
-  It then reaches `ExCreateThread` and waits for a thread that doesn't exist yet. That's the next thing to build.
+- **Runtime: reaches graphics initialisation.** It loads `default.xex`, resolves the 14 kernel variables the
+  game imports, and runs the game with real threads (11 at last count, including its audio engine), events,
+  semaphores, waits, timers, critical sections and file access. It reads `NFS\\ZDIR.BIN` and opens the
+  `ZZDATA` archives, sets up (silent) audio, and starts initialising the GPU. It then waits, almost certainly
+  for GPU interrupts or command-buffer progress that only a real GPU layer can provide. That's the next thing to build.
 - **Runtime notes:**
   - `ctx.fpscr.csr` must start from the host's float mode. At zero, the first vector instruction unmasks every
     float exception.
   - Recompiled `mftb` reads the host timestamp counter, so `KeQueryPerformanceFrequency` reports the host's rate
     (measured at startup), not the console's 50 MHz.
   - Memory is a bump allocator: frees succeed but nothing is reused yet.
-  - Critical sections don't block yet, which is only safe while there's one thread.
+  - Dispatcher objects (events, semaphores, threads, timers) keep their state in the game's own memory, in the
+    DISPATCHER_HEADER, so objects the game initialises itself work too. One global lock serialises all waits.
+  - The GPU register range (`0x7FC80000`) is plain memory for now; register reads return the last value written.
+  - Not done yet: APC callbacks, suspending a running thread, structured exceptions other than thread naming,
+    guest `printf`-style functions (`_vsnprintf`, `DbgPrint`), I/O completion ports.
 
 ## What's still missing
 
 Most of the runtime. `docs/imports.md` has the full list. Roughly in the order the game needs them:
 
-- **Threads and sync:** `ExCreateThread`, events, semaphores, waits. This is the current blocker.
-- **Files:** `NtCreateFile`, `NtReadFile` and friends, mapped onto the extracted `game/` folder.
-- **Graphics:** a Xenos GPU layer that turns the game's command buffers and shaders into D3D12 or Vulkan.
-  This is the biggest single piece.
+- **Graphics:** the `Vd*` video functions, GPU interrupts and vblank, and a Xenos GPU layer that turns the
+  game's command buffers and shaders into D3D12 or Vulkan. This is the current blocker and the biggest single piece.
 - **Audio:** XMA decoding and the XAudio render driver.
 - **Input, profiles and saves:** XInput, and stand-ins for the signed-in profile and save storage.
 - **Per-game fixes** found along the way (functions the analyser misses, timing and so on).

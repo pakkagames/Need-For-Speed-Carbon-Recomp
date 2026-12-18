@@ -1,8 +1,6 @@
-// Kernel thread imports: thread-local storage, critical sections, process info.
+// Kernel imports: thread-local storage and process info.
 //
-// Single-threaded for now: the game only has its main thread until ExCreateThread is implemented,
-// so critical sections don't need to block yet. TLS is per host thread, which already matches
-// what the game expects once real threads exist.
+// TLS is per host thread, and every guest thread runs on its own host thread (threads.cpp).
 #include "guest.h"
 #include "../log.h"
 
@@ -62,29 +60,4 @@ PPC_FUNC(__imp__KeTlsGetValue)
     ctx.r3.u64 = slot < kTlsSlots ? tTls[slot] : 0;
 }
 
-// Critical sections live in guest memory (RTL_CRITICAL_SECTION, 0x1C bytes). With one thread
-// they only need to exist; blocking comes with real threads.
-PPC_FUNC(__imp__RtlInitializeCriticalSection)
-{
-    std::memset(base + ctx.r3.u32, 0, 0x1C);
-}
-
-PPC_FUNC(__imp__RtlInitializeCriticalSectionAndSpinCount)
-{
-    std::memset(base + ctx.r3.u32, 0, 0x1C);
-    ctx.r3.u64 = 0;  // STATUS_SUCCESS
-}
-
-PPC_FUNC(__imp__RtlEnterCriticalSection)
-{
-}
-
-PPC_FUNC(__imp__RtlLeaveCriticalSection)
-{
-}
-
-// BOOL RtlTryEnterCriticalSection(RTL_CRITICAL_SECTION*)
-PPC_FUNC(__imp__RtlTryEnterCriticalSection)
-{
-    ctx.r3.u64 = 1;
-}
+// Critical sections and spin locks are in sync_imports.cpp.
