@@ -59,7 +59,6 @@ namespace
     void xmaDecodeStep(uint32_t c, XmaState& st)
     {
         uint32_t d0 = guest::load32(c), d1 = guest::load32(c + 4), d4 = guest::load32(c + 16);
-        if (!field(d1, 31, 1)) return;  // output buffer not valid
         uint32_t blocks = field(d0, 22, 5);
         if (!blocks) blocks = 32;
         uint32_t write = field(d0, 27, 5) % blocks, read = guest::load32(c + 36) & 31;
@@ -70,6 +69,11 @@ namespace
         // the buffer valid again after moving the read offset.
         uint32_t freeBlocks = (read + blocks - write) % blocks;
         if (!freeBlocks) freeBlocks = blocks;
+        // The stand-in's block counts are only estimates, so a voice can end with its output ring
+        // full and input left over, which the game's mixer never drains. With the ring full, input
+        // keeps being consumed at a few times real time (output discarded) so streams still finish.
+        bool discarding = false;
+        if (!field(d1, 31, 1)) { discarding = true; freeBlocks = 4; }
         for (; freeBlocks; freeBlocks--)
         {
             uint32_t current = field(d4, 31, 1);
@@ -101,12 +105,13 @@ namespace
                 }
                 continue;
             }
+            st.blocksFromPacket++;
+            if (discarding) continue;
             // One 256-byte block of silence.
             if (out) std::memset(guest::base() + gpu::TranslatePhysical(out + write * 256), 0, 256);
             write = (write + 1) % blocks;
-            st.blocksFromPacket++;
         }
-        if (!freeBlocks) guest::store32(c + 4, withField(guest::load32(c + 4), 31, 1, 0));  // ring full
+        if (!freeBlocks && !discarding) guest::store32(c + 4, withField(guest::load32(c + 4), 31, 1, 0));  // ring full
         d0 = withField(d0, 27, 5, write);
         guest::store32(c, d0);
         guest::store32(c + 16, d4);
