@@ -55,10 +55,14 @@ namespace
         if (!blocks) blocks = 32;
         uint32_t write = field(d0, 27, 5) % blocks, read = guest::load32(c + 36) & 31;
         uint32_t out = guest::load32(c + 28);
-        for (int guard = 0; guard < 32; guard++)
+        // Like the hardware (and Xenia), the decoder fills the output ring completely: write == read
+        // with the buffer valid means empty, and once the ring is full the decoder clears the valid
+        // bit. The game's mixer reads "write == its position and not valid" as a full buffer, and sets
+        // the buffer valid again after moving the read offset.
+        uint32_t freeBlocks = (read + blocks - write) % blocks;
+        if (!freeBlocks) freeBlocks = blocks;
+        for (; freeBlocks; freeBlocks--)
         {
-            uint32_t freeBlocks = (read + blocks - write - 1) % blocks;
-            if (!freeBlocks) break;
             uint32_t current = field(d4, 31, 1);
             bool valid0 = field(d0, 20, 1), valid1 = field(d0, 21, 1);
             bool currentValid = current ? valid1 : valid0;
@@ -85,6 +89,7 @@ namespace
                 guest::store32(c + 8, withField(guest::load32(c + 8), 0, 26, 32));  // read offset: past the next buffer's header
             }
         }
+        if (!freeBlocks) guest::store32(c + 4, withField(guest::load32(c + 4), 31, 1, 0));  // ring full
         d0 = withField(d0, 27, 5, write);
         guest::store32(c, d0);
         guest::store32(c + 16, d4);
