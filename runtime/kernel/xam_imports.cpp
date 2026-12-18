@@ -1,13 +1,24 @@
 // XAM imports: controller input, sign-in, notifications, launch data.
 //
-// One controller is presented as connected on port 0, with nothing pressed. No user is signed in.
+// One controller is presented as connected on port 0. Its buttons come from the keyboard (Windows) and
+// from NFSC_AUTO_INPUT, a test script of timed presses. No user is signed in.
 // Notification listeners are real (waitable) objects, but no notifications are ever posted.
 #include "guest.h"
 #include "objects.h"
 #include "../log.h"
 
 #include <atomic>
+#include <chrono>
+#include <cstdlib>
 #include <cstring>
+#include <mutex>
+#include <string>
+#include <vector>
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
 
 using namespace nfsc;
 
@@ -18,7 +29,110 @@ namespace
     constexpr uint32_t kErrorNotFound = 0x490;
     constexpr uint32_t kErrorEmpty = 0x10D2;
 
-    std::atomic<uint32_t> gPacketNumber{1};
+
+    // XINPUT_GAMEPAD button bits.
+    enum : uint16_t
+    {
+        kUp = 0x0001, kDown = 0x0002, kLeft = 0x0004, kRight = 0x0008, kStart = 0x0010, kBack = 0x0020,
+        kLB = 0x0100, kRB = 0x0200, kA = 0x1000, kB = 0x2000, kX = 0x4000, kY = 0x8000,
+    };
+
+    struct Pad
+    {
+        uint16_t buttons = 0;
+        uint8_t leftTrigger = 0, rightTrigger = 0;
+        int16_t lx = 0, ly = 0;
+        bool operator==(const Pad& o) const
+        {
+            return buttons == o.buttons && leftTrigger == o.leftTrigger && rightTrigger == o.rightTrigger && lx == o.lx && ly == o.ly;
+        }
+    };
+
+    // NFSC_AUTO_INPUT="start@20,a@30,down@31": press a button for 0.2 s at each time (seconds after start).
+    struct Press { uint16_t button; double at; };
+    std::vector<Press> autoPresses()
+    {
+        static std::vector<Press> presses = [] {
+            std::vector<Press> out;
+            const char* text = std::getenv("NFSC_AUTO_INPUT");
+            if (!text) return out;
+            struct { const char* name; uint16_t bit; } names[] = {
+                {"up", kUp}, {"down", kDown}, {"left", kLeft}, {"right", kRight}, {"start", kStart}, {"back", kBack},
+                {"lb", kLB}, {"rb", kRB}, {"a", kA}, {"b", kB}, {"x", kX}, {"y", kY} };
+            std::string all = text;
+            size_t pos = 0;
+            while (pos < all.size())
+            {
+                size_t comma = all.find(',', pos);
+                std::string item = all.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
+                size_t at = item.find('@');
+                if (at != std::string::npos)
+                    for (auto& n : names)
+                        if (item.substr(0, at) == n.name) out.push_back({ n.bit, std::atof(item.c_str() + at + 1) });
+                if (comma == std::string::npos) break;
+                pos = comma + 1;
+            }
+            log("input: %zu scripted presses", out.size());
+            return out;
+        }();
+        return presses;
+    }
+
+    double secondsSinceStart()
+    {
+        static auto start = std::chrono::steady_clock::now();
+        return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    }
+
+    Pad readPad()
+    {
+        Pad pad;
+        double now = secondsSinceStart();
+        for (auto& p : autoPresses())
+            if (now >= p.at && now < p.at + 0.2) pad.buttons |= p.button;
+#if defined(_WIN32)
+        // Keyboard: arrows = d-pad, Enter = Start, Esc/Backspace = Back, Space = A, Ctrl = B, X = X, Y = Y,
+        // Q/E = shoulder buttons, W/S = accelerate/brake (triggers), A/D = steer (left stick).
+        auto down = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
+        if (down(VK_UP)) pad.buttons |= kUp;
+        if (down(VK_DOWN)) pad.buttons |= kDown;
+        if (down(VK_LEFT)) pad.buttons |= kLeft;
+        if (down(VK_RIGHT)) pad.buttons |= kRight;
+        if (down(VK_RETURN)) pad.buttons |= kStart;
+        if (down(VK_ESCAPE) || down(VK_BACK)) pad.buttons |= kBack;
+        if (down(VK_SPACE)) pad.buttons |= kA;
+        if (down(VK_CONTROL)) pad.buttons |= kB;
+        if (down('X')) pad.buttons |= kX;
+        if (down('Y')) pad.buttons |= kY;
+        if (down('Q')) pad.buttons |= kLB;
+        if (down('E')) pad.buttons |= kRB;
+        if (down('W')) pad.rightTrigger = 255;
+        if (down('S')) pad.leftTrigger = 255;
+        if (down('A')) pad.lx = -32767;
+        if (down('D')) pad.lx = 32767;
+#endif
+        return pad;
+    }
+
+    // The current state, with a packet number that changes whenever the state does.
+    std::mutex gPadLock;
+    Pad gLastPad;
+    uint32_t gPacket = 1;
+    uint16_t gKeystrokeButtons = 0;  // buttons already reported as pressed through keystrokes
+
+    Pad currentPad(uint32_t* packet)
+    {
+        Pad pad = readPad();
+        std::lock_guard lock(gPadLock);
+        if (!(pad == gLastPad))
+        {
+            gLastPad = pad;
+            gPacket++;
+            if (pad.buttons) log("input: buttons 0x%04X", pad.buttons);
+        }
+        if (packet) *packet = gPacket;
+        return pad;
+    }
 
     void zero(uint32_t address, uint32_t size) { std::memset(guest::ptr<uint8_t>(address), 0, size); }
     bool padConnected(uint32_t user) { return user == 0 || user == 0xFF; }
@@ -50,8 +164,16 @@ PPC_FUNC(__imp__XamInputGetState)
     if (!padConnected(user)) { ctx.r3.u64 = kErrorDeviceNotConnected; return; }
     if (out)
     {
+        uint32_t packet;
+        Pad pad = currentPad(&packet);
         zero(out, 16);
-        guest::store32(out, gPacketNumber.load());
+        guest::store32(out, packet);
+        auto store16 = [](uint32_t a, uint16_t v) { *guest::ptr<uint16_t>(a) = __builtin_bswap16(v); };
+        store16(out + 4, pad.buttons);
+        *guest::ptr<uint8_t>(out + 6) = pad.leftTrigger;
+        *guest::ptr<uint8_t>(out + 7) = pad.rightTrigger;
+        store16(out + 8, uint16_t(pad.lx));
+        store16(out + 10, uint16_t(pad.ly));
     }
     ctx.r3.u64 = kErrorSuccess;
 }
@@ -61,15 +183,47 @@ PPC_FUNC(__imp__XamInputSetState)
     ctx.r3.u64 = padConnected(ctx.r3.u32) ? kErrorSuccess : kErrorDeviceNotConnected;
 }
 
-// XamInputGetKeystrokeEx(user*, flags, XINPUT_KEYSTROKE* out): nothing is ever pressed.
-PPC_FUNC(__imp__XamInputGetKeystrokeEx)
+namespace
 {
-    ctx.r3.u64 = kErrorEmpty;
+    // Reports one button change as an XINPUT_KEYSTROKE: VirtualKey, Unicode, Flags, UserIndex, HidCode.
+    uint32_t keystroke(uint32_t out)
+    {
+        static const struct { uint16_t bit, vk; } keys[] = {
+            {kA, 0x5800}, {kB, 0x5801}, {kX, 0x5802}, {kY, 0x5803}, {kRB, 0x5804}, {kLB, 0x5805},
+            {kUp, 0x5810}, {kDown, 0x5811}, {kLeft, 0x5812}, {kRight, 0x5813}, {kStart, 0x5814}, {kBack, 0x5815} };
+        uint16_t buttons = currentPad(nullptr).buttons;
+        std::lock_guard lock(gPadLock);
+        for (auto& k : keys)
+        {
+            bool now = buttons & k.bit, before = gKeystrokeButtons & k.bit;
+            if (now == before) continue;
+            gKeystrokeButtons ^= k.bit;
+            if (out)
+            {
+                zero(out, 8);
+                *guest::ptr<uint16_t>(out) = __builtin_bswap16(k.vk);
+                *guest::ptr<uint16_t>(out + 4) = __builtin_bswap16(now ? 1 : 2);  // XINPUT_KEYSTROKE_KEYDOWN / KEYUP
+            }
+            return kErrorSuccess;
+        }
+        return kErrorEmpty;
+    }
 }
 
+// XamInputGetKeystrokeEx(user*, flags, XINPUT_KEYSTROKE* out)
+PPC_FUNC(__imp__XamInputGetKeystrokeEx)
+{
+    uint32_t user = ctx.r3.u32 ? guest::load32(ctx.r3.u32) : 0;
+    if (!padConnected(user)) { ctx.r3.u64 = kErrorDeviceNotConnected; return; }
+    uint32_t r = keystroke(ctx.r5.u32);
+    if (r == kErrorSuccess && ctx.r3.u32) guest::store32(ctx.r3.u32, 0);
+    ctx.r3.u64 = r;
+}
+
+// XamInputGetKeystroke(user, flags, XINPUT_KEYSTROKE* out)
 PPC_FUNC(__imp__XamInputGetKeystroke)
 {
-    ctx.r3.u64 = kErrorEmpty;
+    ctx.r3.u64 = padConnected(ctx.r3.u32) ? keystroke(ctx.r5.u32) : kErrorDeviceNotConnected;
 }
 
 // XamUserGetSigninState(user): 0 = not signed in.
