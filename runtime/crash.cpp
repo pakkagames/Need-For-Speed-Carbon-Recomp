@@ -11,6 +11,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <atomic>
+#include <chrono>
+#include <thread>
 
 #if defined(_WIN32)
 #   define WIN32_LEAN_AND_MEAN
@@ -104,6 +107,57 @@ namespace nfsc
             std::fflush(stderr);
             return EXCEPTION_EXECUTE_HANDLER;  // let the process end
         }
+        // ---- NFSC_WRITE_TRAP=address: finds which code writes a guest word. ----
+        // The host page holding it is made read-only; each write fault there is let through by
+        // single-stepping the writing instruction with the page writable, and writes that hit the
+        // word itself are logged with the writing function's name.
+        uintptr_t gTrapAddress = 0, gTrapPage = 0;
+        std::atomic<int> gTrapReports{0};
+        thread_local bool tTrapRearm = false;
+
+        void protectTrapPage(bool readOnly)
+        {
+            DWORD old;
+            VirtualProtect(reinterpret_cast<void*>(gTrapPage), 0x1000, readOnly ? PAGE_READONLY : PAGE_READWRITE, &old);
+        }
+
+        LONG WINAPI onTrap(EXCEPTION_POINTERS* info)
+        {
+            auto* record = info->ExceptionRecord;
+            if (record->ExceptionCode == EXCEPTION_SINGLE_STEP && tTrapRearm)
+            {
+                tTrapRearm = false;
+                if (gTrapReports.load() < 25) protectTrapPage(true);
+                return EXCEPTION_CONTINUE_EXECUTION;
+            }
+            if (record->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || record->NumberParameters < 2 ||
+                record->ExceptionInformation[0] != 1)
+                return EXCEPTION_CONTINUE_SEARCH;
+            uintptr_t target = record->ExceptionInformation[1];
+            if ((target & ~uintptr_t(0xFFF)) != gTrapPage)
+                return EXCEPTION_CONTINUE_SEARCH;
+            if (target + 8 > gTrapAddress && target < gTrapAddress + 4 && gTrapReports++ < 25)
+            {
+                HANDLE process = GetCurrentProcess();
+                static bool symbols = (SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS), SymInitialize(process, nullptr, TRUE));
+                (void)symbols;
+                alignas(SYMBOL_INFO) char buffer[sizeof(SYMBOL_INFO) + 256];
+                auto* symbol = reinterpret_cast<SYMBOL_INFO*>(buffer);
+                symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
+                symbol->MaxNameLen = 255;
+                DWORD64 displacement = 0;
+                const char* name = SymFromAddr(process, info->ContextRecord->Rip, &displacement, symbol) ? symbol->Name : "?";
+                PPCContext* ctx = kernel::CurrentContext();
+                log("write-trap: thread %u writes guest 0x%08llX from %s+0x%llX (guest lr 0x%08X, old value 0x%08X)",
+                    kernel::CurrentThreadId(), (unsigned long long)(target - uintptr_t(gGuestBase)), name,
+                    (unsigned long long)displacement, ctx ? uint32_t(ctx->lr) : 0,
+                    _byteswap_ulong(*reinterpret_cast<uint32_t*>(gTrapAddress)));
+            }
+            protectTrapPage(false);
+            tTrapRearm = true;
+            info->ContextRecord->EFlags |= 0x100;  // trap flag: fault again after this one instruction
+            return EXCEPTION_CONTINUE_EXECUTION;
+        }
 #else
         void onSignal(int signal, siginfo_t* info, void*)
         {
@@ -121,6 +175,19 @@ namespace nfsc
         gGuestBase = guestBase;
 #if defined(_WIN32)
         SetUnhandledExceptionFilter(onException);
+        if (const char* trap = std::getenv("NFSC_WRITE_TRAP"))
+        {
+            uint32_t guest = uint32_t(std::strtoul(trap, nullptr, 16));
+            gTrapAddress = uintptr_t(guestBase) + guest;
+            gTrapPage = gTrapAddress & ~uintptr_t(0xFFF);
+            AddVectoredExceptionHandler(1, onTrap);
+            // Arm it once the game has had time to allocate the memory.
+            std::thread([] {
+                std::this_thread::sleep_for(std::chrono::seconds(15));
+                log("write-trap: armed on guest 0x%08llX", (unsigned long long)(gTrapAddress - uintptr_t(gGuestBase)));
+                protectTrapPage(true);
+            }).detach();
+        }
 #else
         struct sigaction action{};
         action.sa_sigaction = onSignal;
