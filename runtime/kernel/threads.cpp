@@ -250,6 +250,12 @@ PPC_FUNC(__imp__ExCreateThread)
 
     auto child = std::make_unique<PPCContext>();
     GuestThread t = SetupThread(*child, stackSize);
+    // The top byte of the creation flags is a processor affinity mask (as Xenia reads it).
+    if (uint32_t mask = flags >> 24)
+    {
+        uint8_t cpu = uint8_t(__builtin_ctz(mask));
+        if (cpu < 6) guest::base()[t.pcr + 0x10C] = cpu;
+    }
     uint32_t entryAddress = xapiStartup ? xapiStartup : start;
     if (xapiStartup)
     {
@@ -342,7 +348,33 @@ PPC_FUNC(__imp__NtYieldExecution)
 // Priorities and affinity: accepted and ignored; the host scheduler decides.
 PPC_FUNC(__imp__KeSetBasePriorityThread) { ctx.r3.u64 = 0; }
 PPC_FUNC(__imp__KeQueryBasePriorityThread) { ctx.r3.u64 = 0; }
-PPC_FUNC(__imp__KeSetAffinityThread) { ctx.r3.u64 = 0; }
+// KeSetAffinityThread(KTHREAD* thread, KAFFINITY affinity, KAFFINITY* previous): moves the thread "onto"
+// the lowest CPU in the mask by changing the processor number in its KPCR. The host scheduler still
+// decides where it runs, but code that reads the processor number (KPCR + 0x10C) sees the right CPU:
+// XAudio's workers meet at a barrier where each sets the byte for its own CPU.
+PPC_FUNC(__imp__KeSetAffinityThread)
+{
+    uint32_t kthread = ctx.r3.u32, affinity = ctx.r4.u32, previousPtr = ctx.r5.u32;
+    uint32_t pcr = kthread - 0x1000;
+    if (kthread < 0x7E000000 + 0x1000 || kthread >= 0x7F000000)
+    {
+        ctx.r3.u64 = 0xC0000008;  // STATUS_INVALID_HANDLE
+        return;
+    }
+    uint8_t& processor = guest::base()[pcr + 0x10C];
+    if (previousPtr) guest::store32(previousPtr, 1u << processor);
+    if (affinity)
+    {
+        uint8_t cpu = uint8_t(__builtin_ctz(affinity));
+        if (cpu < 6)
+        {
+            static int logged = 0;
+            if (logged++ < 20) log("thread %u: affinity 0x%X, now on CPU %u", guest::load32(kthread + 0x14C), affinity, cpu);
+            processor = cpu;
+        }
+    }
+    ctx.r3.u64 = 0;
+}
 PPC_FUNC(__imp__KeSetDisableBoostThread) { ctx.r3.u64 = 0; }
 
 // NTSTATUS ObLookupThreadByThreadId(DWORD ThreadId, KTHREAD** Thread)

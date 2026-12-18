@@ -445,7 +445,8 @@ namespace nfsc::render
         }
 
         // ---- Fixed-function state for a draw ----
-        struct Vertex { Float4 position; Float4 interpolators[16]; float sx, sy, sz, invW; bool valid; };
+        // A vertex in clip space (c*: divide by cw for normalized device coordinates), and on screen.
+        struct Vertex { Float4 position; Float4 interpolators[16]; float cx, cy, cz, cw; float sx, sy, sz, invW; bool valid; };
 
         float blendFactor(xn::BlendFactor f, const float* src, const float* dst, const float* constant, int c)
         {
@@ -598,7 +599,27 @@ namespace nfsc::render
             bool perspective;
             uint32_t interpolatorCount;
             bool cullFront, cullBack, frontCcw;
+            float xs, xo, ys, yo, zs, zo, addX, addY;  // viewport and window offset
         };
+
+        void project(const DrawState& d, Vertex& v)
+        {
+            v.invW = v.cw != 0.0f ? 1.0f / v.cw : 0.0f;
+            v.sx = v.cx * v.invW * d.xs + d.xo + d.addX;
+            v.sy = v.cy * v.invW * d.ys + d.yo + d.addY;
+            v.sz = v.cz * v.invW * d.zs + d.zo;
+        }
+
+        Vertex lerpVertex(const Vertex& a, const Vertex& b, float t)
+        {
+            Vertex v = a;
+            v.cx = a.cx + (b.cx - a.cx) * t; v.cy = a.cy + (b.cy - a.cy) * t;
+            v.cz = a.cz + (b.cz - a.cz) * t; v.cw = a.cw + (b.cw - a.cw) * t;
+            for (int k = 0; k < 16; k++)
+                for (int n = 0; n < 4; n++)
+                    v.interpolators[k][n] = a.interpolators[k][n] + (b.interpolators[k][n] - a.interpolators[k][n]) * t;
+            return v;
+        }
 
         bool shadePixel(const DrawState& d, Env& env, const Program& ps, int x, int y, const Vertex* v[3], const float* bary, float z)
         {
@@ -643,9 +664,8 @@ namespace nfsc::render
             return true;
         }
 
-        void rasterize(const DrawState& d, Env& env, const Program& ps, const Vertex& a, const Vertex& b, const Vertex& c)
+        void rasterizeProjected(const DrawState& d, Env& env, const Program& ps, const Vertex& a, const Vertex& b, const Vertex& c)
         {
-            if (!a.valid || !b.valid || !c.valid) return;
             float area = (b.sx - a.sx) * (c.sy - a.sy) - (b.sy - a.sy) * (c.sx - a.sx);
             if (area == 0 || !std::isfinite(area)) return;
             // Screen y points down, so a clockwise triangle on screen has positive area here.
@@ -683,6 +703,36 @@ namespace nfsc::render
         }
 
         // indexAddress is a guest address (the command processor has translated it already).
+        // Clips a triangle against the near W plane (w > epsilon), then projects and rasterizes the pieces.
+        void rasterize(const DrawState& d, Env& env, const Program& ps, const Vertex& a, const Vertex& b, const Vertex& c)
+        {
+            if (!a.valid || !b.valid || !c.valid) return;
+            constexpr float kNear = 1e-5f;
+            if (a.cw > kNear && b.cw > kNear && c.cw > kNear)
+            {
+                rasterizeProjected(d, env, ps, a, b, c);
+                return;
+            }
+            Vertex in[3] = { a, b, c };
+            Vertex out[4];
+            int n = 0;
+            for (int i = 0; i < 3; i++)
+            {
+                const Vertex& p = in[i];
+                const Vertex& q = in[(i + 1) % 3];
+                bool pIn = p.cw > kNear, qIn = q.cw > kNear;
+                if (pIn) out[n++] = p;
+                if (pIn != qIn && n < 4)
+                {
+                    float t = (kNear - p.cw) / (q.cw - p.cw);
+                    out[n++] = lerpVertex(p, q, t);
+                }
+            }
+            if (n < 3) return;
+            for (int i = 0; i < n; i++) project(d, out[i]);
+            for (int i = 1; i + 1 < n; i++) rasterizeProjected(d, env, ps, out[0], out[i], out[i + 1]);
+        }
+
         uint32_t readIndex(uint32_t indexAddress, uint32_t endian, bool is32, uint32_t i)
         {
             if (is32) return loadGpu(guest::base() + indexAddress + i * 4, endian);
@@ -812,14 +862,14 @@ namespace nfsc::render
         d.cullFront = sc.cull_front; d.cullBack = sc.cull_back; d.frontCcw = !sc.face;
         d.interpolatorCount = std::min<uint32_t>(16, ps->registerCount ? ps->registerCount : 16);
         auto vte = regAs<reg::PA_CL_VTE_CNTL>(XE_GPU_REG_PA_CL_VTE_CNTL);
-        float xs = vte.vport_x_scale_ena ? regf(XE_GPU_REG_PA_CL_VPORT_XSCALE) : 1.0f;
-        float xo = vte.vport_x_offset_ena ? regf(XE_GPU_REG_PA_CL_VPORT_XOFFSET) : 0.0f;
-        float ys = vte.vport_y_scale_ena ? regf(XE_GPU_REG_PA_CL_VPORT_YSCALE) : 1.0f;
-        float yo = vte.vport_y_offset_ena ? regf(XE_GPU_REG_PA_CL_VPORT_YOFFSET) : 0.0f;
-        float zs = vte.vport_z_scale_ena ? regf(XE_GPU_REG_PA_CL_VPORT_ZSCALE) : 1.0f;
-        float zo = vte.vport_z_offset_ena ? regf(XE_GPU_REG_PA_CL_VPORT_ZOFFSET) : 0.0f;
-        float addX = sc.vtx_window_offset_enable ? float(windowOffset.window_x_offset) : 0.0f;
-        float addY = sc.vtx_window_offset_enable ? float(windowOffset.window_y_offset) : 0.0f;
+        d.xs = vte.vport_x_scale_ena ? regf(XE_GPU_REG_PA_CL_VPORT_XSCALE) : 1.0f;
+        d.xo = vte.vport_x_offset_ena ? regf(XE_GPU_REG_PA_CL_VPORT_XOFFSET) : 0.0f;
+        d.ys = vte.vport_y_scale_ena ? regf(XE_GPU_REG_PA_CL_VPORT_YSCALE) : 1.0f;
+        d.yo = vte.vport_y_offset_ena ? regf(XE_GPU_REG_PA_CL_VPORT_YOFFSET) : 0.0f;
+        d.zs = vte.vport_z_scale_ena ? regf(XE_GPU_REG_PA_CL_VPORT_ZSCALE) : 1.0f;
+        d.zo = vte.vport_z_offset_ena ? regf(XE_GPU_REG_PA_CL_VPORT_ZOFFSET) : 0.0f;
+        d.addX = sc.vtx_window_offset_enable ? float(windowOffset.window_x_offset) : 0.0f;
+        d.addY = sc.vtx_window_offset_enable ? float(windowOffset.window_y_offset) : 0.0f;
 
         // Vertices, run through the vertex shader once each (cached by index).
         bool is32 = initiator.index_size == xn::IndexFormat::kInt32;
@@ -841,17 +891,16 @@ namespace nfsc::render
             Vertex v{};
             v.position = s.position;
             for (int k = 0; k < 16; k++) v.interpolators[k] = s.interpolators[k];
+            // PA_CL_VTE_CNTL, as Xenia reads it: vtx_w0_fmt = the shader wrote W itself (else 1/W);
+            // vtx_xy_fmt / vtx_z_fmt = the shader already divided XY / Z by W.
             float x = v.position[0], y = v.position[1], z = v.position[2], w = v.position[3];
-            float invW = 1.0f;
-            if (vte.vtx_w0_fmt) invW = w;  // w holds 1/w already
-            else if (w != 0.0f) invW = 1.0f / w;
-            v.valid = std::isfinite(x) && std::isfinite(y) && (vte.vtx_w0_fmt || w > 0.0f || (vte.vtx_xy_fmt && vte.vtx_z_fmt));
-            if (!vte.vtx_xy_fmt) { x *= invW; y *= invW; }
-            if (!vte.vtx_z_fmt) z *= invW;
-            v.sx = x * xs + xo + addX;
-            v.sy = y * ys + yo + addY;
-            v.sz = z * zs + zo;
-            v.invW = invW;
+            float realW = vte.vtx_w0_fmt ? w : (w != 0.0f ? 1.0f / w : 0.0f);
+            v.cw = realW;
+            v.cx = vte.vtx_xy_fmt ? x * realW : x;
+            v.cy = vte.vtx_xy_fmt ? y * realW : y;
+            v.cz = vte.vtx_z_fmt ? z * realW : z;
+            v.valid = std::isfinite(v.cx) && std::isfinite(v.cy) && std::isfinite(v.cz) && std::isfinite(v.cw);
+            project(d, v);
             return cache.emplace(index, v).first->second;
         };
 
@@ -894,7 +943,8 @@ namespace nfsc::render
                 // Three corners of a rectangle; the fourth is v1 + v2 - v0 (parallelogram rule).
                 Vertex a = vertex(i), b = vertex(i + 1), c = vertex(i + 2);
                 Vertex e = c;
-                e.sx = b.sx + c.sx - a.sx; e.sy = b.sy + c.sy - a.sy; e.sz = b.sz + c.sz - a.sz;
+                e.cx = b.cx + c.cx - a.cx; e.cy = b.cy + c.cy - a.cy; e.cz = b.cz + c.cz - a.cz; e.cw = b.cw + c.cw - a.cw;
+                project(d, e);
                 for (int k = 0; k < 16; k++) for (int n = 0; n < 4; n++)
                     e.interpolators[k][n] = b.interpolators[k][n] + c.interpolators[k][n] - a.interpolators[k][n];
                 DrawState noCull = d; noCull.cullFront = noCull.cullBack = false;
