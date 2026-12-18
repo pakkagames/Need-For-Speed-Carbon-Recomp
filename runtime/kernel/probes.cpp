@@ -10,6 +10,7 @@
 #include "../log.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -33,10 +34,39 @@ namespace
     std::mutex gLock;
     std::unordered_map<uint64_t, uint64_t> gCallers;  // (helper << 32 | return address) -> calls
 
-    void hit(uint32_t helper, uint32_t returnAddress)
+    // Logs the guest call chain by walking the stack back-chain: [sp] is the caller's sp, and each
+    // function saves its return address at (caller's sp - 8) before allocating its frame.
+    void backtrace(uint32_t helper, uint32_t returnAddress, uint32_t sp, uint8_t* base)
     {
-        std::lock_guard lock(gLock);
-        gCallers[(uint64_t(helper) << 32) | returnAddress]++;
+        char text[512];
+        int n = snprintf(text, sizeof(text), "probe: first call of sub_%08X from 0x%08X, chain:", helper, returnAddress);
+        for (int depth = 0; depth < 24 && n < int(sizeof(text)) - 12; depth++)
+        {
+            if (sp < 0x70000000 || sp >= 0x7E000000) break;
+            uint32_t next = PPC_LOAD_U32(sp);
+            if (next <= sp || next >= 0x7E000000) break;
+            uint32_t ret = PPC_LOAD_U32(next - 8);
+            n += snprintf(text + n, sizeof(text) - n, " %08X", ret);
+            sp = next;
+        }
+        nfsc::log("%s", text);
+    }
+
+    void hit(uint32_t helper, uint32_t returnAddress, uint32_t sp, uint8_t* base)
+    {
+        bool first;
+        {
+            std::lock_guard lock(gLock);
+            first = gCallers[(uint64_t(helper) << 32) | returnAddress]++ == 0;
+        }
+        static std::unordered_map<uint64_t, bool> seen;
+        static std::mutex seenLock;
+        if (first)
+        {
+            std::lock_guard lock(seenLock);
+            if (seen.emplace((uint64_t(helper) << 32) | returnAddress, true).second)
+                backtrace(helper, returnAddress, sp, base);
+        }
     }
 }
 
@@ -60,7 +90,7 @@ namespace nfsc::probes
 #define NFSC_WRAP(a)                       \
     PPC_FUNC(sub_##a)                      \
     {                                      \
-        hit(0x##a, ctx.lr);                \
+        hit(0x##a, ctx.lr, ctx.r1.u32, base);              \
         __imp__sub_##a(ctx, base);         \
     }
 NFSC_PROBES(NFSC_WRAP)
