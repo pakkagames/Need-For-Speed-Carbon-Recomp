@@ -18,8 +18,10 @@ namespace nfsc::kernel
     // Sets up stack, KPCR and KTHREAD for a new guest thread and initialises `ctx` for it.
     GuestThread SetupThread(PPCContext& ctx, uint32_t stackSize);
 
-    // Registers the calling host thread as `thread` (TLS, current-thread lookups).
-    void BindCurrentThread(const GuestThread& thread);
+    // Registers the calling host thread as `thread` (TLS, current-thread lookups). `ctx` is the
+    // thread's guest register state, reported by the crash handler.
+    void BindCurrentThread(const GuestThread& thread, PPCContext* ctx = nullptr);
+    PPCContext* CurrentContext();
 
     // The KTHREAD of the calling thread.
     uint32_t CurrentThreadObject();

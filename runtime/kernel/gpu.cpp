@@ -377,7 +377,7 @@ namespace nfsc::gpu
             // Interrupt callbacks are guest code, so they need a guest thread of their own.
             static PPCContext ctx;
             kernel::GuestThread thread = kernel::SetupThread(ctx, 0x10000);
-            kernel::BindCurrentThread(thread);
+            kernel::BindCurrentThread(thread, &ctx);
             uint8_t* base = guest::base();
             for (;;)
             {

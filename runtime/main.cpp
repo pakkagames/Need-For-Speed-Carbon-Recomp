@@ -93,7 +93,7 @@ int main(int argc, char** argv)
     // (PPCContext is 64-byte aligned and large, so it lives on the heap.)
     auto* ctx = new PPCContext();
     nfsc::kernel::GuestThread mainThread = nfsc::kernel::SetupThread(*ctx, kMainStackSize);
-    nfsc::kernel::BindCurrentThread(mainThread);
+    nfsc::kernel::BindCurrentThread(mainThread, ctx);
     nfsc::log("main thread %u: stack 0x%08X-0x%08X, KPCR 0x%08X", mainThread.id, mainThread.stackBase,
               mainThread.stackBase + mainThread.stackSize, mainThread.pcr);
 

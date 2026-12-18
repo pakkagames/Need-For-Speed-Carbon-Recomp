@@ -35,6 +35,7 @@ namespace nfsc::kernel
         std::unordered_map<uint32_t, uint32_t> gThreadsById;  // id -> KTHREAD
 
         thread_local GuestThread tCurrent;
+        thread_local PPCContext* tContext = nullptr;
 
         struct ThreadExit { uint32_t code; };
 
@@ -90,7 +91,8 @@ namespace nfsc::kernel
         return t;
     }
 
-    void BindCurrentThread(const GuestThread& thread) { tCurrent = thread; }
+    void BindCurrentThread(const GuestThread& thread, PPCContext* ctx) { tCurrent = thread; tContext = ctx; }
+    PPCContext* CurrentContext() { return tContext; }
     uint32_t CurrentThreadObject() { return tCurrent.kthread; }
     uint32_t CurrentThreadId() { return tCurrent.id; }
 
@@ -137,7 +139,7 @@ namespace nfsc::kernel
     {
         uint8_t* base = guest::base();
         std::thread([thread, ctx = std::move(ctx), entry, base, suspended, resume]() mutable {
-            BindCurrentThread(thread);
+            BindCurrentThread(thread, ctx.get());
             if (suspended)
                 while (!resume->load())
                     std::this_thread::sleep_for(std::chrono::milliseconds(1));

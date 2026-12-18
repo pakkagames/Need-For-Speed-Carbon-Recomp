@@ -6,6 +6,7 @@
 // Elsewhere: a signal handler logs the signal and the faulting address.
 #include "crash.h"
 #include "log.h"
+#include "kernel/threads.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -28,6 +29,20 @@ namespace nfsc
     namespace
     {
         uint8_t* gGuestBase = nullptr;
+
+        // The crashing thread's guest registers: lr is the return address of the last guest call.
+        void logGuestRegisters()
+        {
+            PPCContext* c = kernel::CurrentContext();
+            if (!c) { log("crash: (not a guest thread)"); return; }
+            log("crash: guest thread %u: lr 0x%08X ctr 0x%08X", kernel::CurrentThreadId(), uint32_t(c->lr), c->ctr.u32);
+            const PPCRegister* r[32] = { &c->r0, &c->r1, &c->r2, &c->r3, &c->r4, &c->r5, &c->r6, &c->r7, &c->r8, &c->r9,
+                &c->r10, &c->r11, &c->r12, &c->r13, &c->r14, &c->r15, &c->r16, &c->r17, &c->r18, &c->r19, &c->r20,
+                &c->r21, &c->r22, &c->r23, &c->r24, &c->r25, &c->r26, &c->r27, &c->r28, &c->r29, &c->r30, &c->r31 };
+            for (int i = 0; i < 32; i += 4)
+                log("crash:   r%-2d %08X  r%-2d %08X  r%-2d %08X  r%-2d %08X", i, r[i]->u32, i + 1, r[i + 1]->u32,
+                    i + 2, r[i + 2]->u32, i + 3, r[i + 3]->u32);
+        }
 
         void describeAddress(const char* what, uint64_t address)
         {
@@ -68,6 +83,7 @@ namespace nfsc
                 describeAddress("target", record->ExceptionInformation[1]);
             }
 
+            logGuestRegisters();
             HANDLE process = GetCurrentProcess();
             SymSetOptions(SYMOPT_UNDNAME | SYMOPT_DEFERRED_LOADS);
             SymInitialize(process, nullptr, TRUE);
@@ -93,6 +109,7 @@ namespace nfsc
         {
             log("crash: signal %d (%s)", signal, strsignal(signal));
             describeAddress("faulting address", uint64_t(info->si_addr));
+            logGuestRegisters();
             std::fflush(stderr);
             _exit(128 + signal);
         }
