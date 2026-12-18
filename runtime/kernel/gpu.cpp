@@ -26,6 +26,8 @@
 
 using namespace nfsc;
 
+namespace nfsc::probes { void Report(); }
+
 namespace nfsc::gpu
 {
     namespace
@@ -410,6 +412,7 @@ namespace nfsc::gpu
                 log("status: type-3 opcodes seen:%s", ops.c_str());
                 kernel::DumpWaits(2.0);
                 kernel::ReportActivity();
+                probes::Report();
             }
         }
     }
