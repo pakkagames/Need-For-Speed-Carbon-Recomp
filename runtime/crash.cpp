@@ -5,6 +5,7 @@
 // backtrace, and for access violations the guest address that was touched.
 // Elsewhere: a signal handler logs the signal and the faulting address.
 #include "crash.h"
+#include <ppc_config.h>
 #include "log.h"
 #include "kernel/threads.h"
 
@@ -53,7 +54,18 @@ namespace nfsc
                 log("crash: %s 0x%016llX = guest address 0x%08llX", what, (unsigned long long)address,
                     (unsigned long long)(address - uint64_t(gGuestBase)));
             else
-                log("crash: %s 0x%016llX (not guest memory)", what, (unsigned long long)address);
+            {
+                log("crash: %s 0x%016llX (not guest memory; guest base 0x%016llX)", what, (unsigned long long)address,
+                    (unsigned long long)uint64_t(gGuestBase));
+                // The recompiler's indirect-call table sits after the image at 8 bytes per 4-byte instruction,
+                // so a call to a non-code address reads far outside guest memory. Work out that address.
+                uint64_t offset = address - uint64_t(gGuestBase);
+                uint64_t table = uint64_t(PPC_IMAGE_BASE) + PPC_IMAGE_SIZE;
+                int64_t delta = int64_t(offset - table);
+                if ((delta & 1) == 0)
+                    log("crash: if this is an indirect call, its target was guest address 0x%08X",
+                        uint32_t(delta / 2 + int64_t(PPC_CODE_BASE)));
+            }
         }
 
 #if defined(_WIN32)
