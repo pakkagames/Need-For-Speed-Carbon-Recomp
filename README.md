@@ -62,11 +62,14 @@ game. `.gitignore` keeps `private/`, `game/`, `ppc/` and any `.iso`, `.xex` or `
 - **Instruction tests: 32 pass.** `tests/` takes a real use of each new instruction from `default.xex`, runs it
   through the recompiler, and checks the output on random and edge-case inputs against reference code written
   from the PowerPC manual. `bdnzt` is reviewed by hand because it branches to a label; `dcbst` is a no-op.
-- **Runtime: reaches graphics initialisation.** It loads `default.xex`, resolves the 14 kernel variables the
-  game imports, and runs the game with real threads (11 at last count, including its audio engine), events,
-  semaphores, waits, timers, critical sections and file access. It reads `NFS\\ZDIR.BIN` and opens the
-  `ZZDATA` archives, sets up (silent) audio, and starts initialising the GPU. It then waits, almost certainly
-  for GPU interrupts or command-buffer progress that only a real GPU layer can provide. That's the next thing to build.
+- **Runtime: gets through GPU set-up, then needs the game's data archives.** It runs the game with real threads,
+  sync, timers, files and (silent) audio. The GPU layer has no renderer yet, but the game's Direct3D sets up both
+  of its ring buffers and the command processor runs its packets: it writes fences back to memory, moves the
+  read pointer, raises interrupts and sends a 60 Hz vblank. The game then reads `NFS\ZDIR.BIN`, opens
+  `NFS\ZZDATA0.BIN` and asks for `D:\fx\standard.fx.o`, which it looks up in those archives. In testing without
+  the archives, that's where it stops. With the full game folder it should get further.
+- **Builds on GitHub:** every push builds the tools and the runtime on Windows (clang-cl) and Linux, against
+  stand-in game code, since the real game never goes to GitHub. Both currently pass.
 - **Runtime notes:**
   - `ctx.fpscr.csr` must start from the host's float mode. At zero, the first vector instruction unmasks every
     float exception.
@@ -75,16 +78,21 @@ game. `.gitignore` keeps `private/`, `game/`, `ppc/` and any `.iso`, `.xex` or `
   - Memory is a bump allocator: frees succeed but nothing is reused yet.
   - Dispatcher objects (events, semaphores, threads, timers) keep their state in the game's own memory, in the
     DISPATCHER_HEADER, so objects the game initialises itself work too. One global lock serialises all waits.
-  - The GPU register range (`0x7FC80000`) is plain memory for now; register reads return the last value written.
+  - Physical memory is one 512 MB block mapped at `0xA0000000`, `0xC0000000` and `0xE0000000`, as on the
+    console; the game and its GPU commands use all three. `MmGetPhysicalAddress` returns the low 29 bits.
+  - The GPU register range (`0x7FC80000`) is plain memory that the command processor also writes. This game's
+    Direct3D writes registers big-endian. `NFSC_GPU_DEBUG=1` logs register and ring-buffer activity.
+  - `DbgPrint` output appears in the log as `game: ...`.
   - Not done yet: APC callbacks, suspending a running thread, structured exceptions other than thread naming,
-    guest `printf`-style functions (`_vsnprintf`, `DbgPrint`), I/O completion ports.
+    I/O completion ports, GPU drawing.
 
 ## What's still missing
 
 Most of the runtime. `docs/imports.md` has the full list. Roughly in the order the game needs them:
 
-- **Graphics:** the `Vd*` video functions, GPU interrupts and vblank, and a Xenos GPU layer that turns the
-  game's command buffers and shaders into D3D12 or Vulkan. This is the current blocker and the biggest single piece.
+- **Testing with the full game data** on a PC, to find the next problems in loading.
+- **Graphics:** turning the game's draw packets, shaders and textures into D3D12 or Vulkan. The command
+  processor already walks the packets, so this is where rendering gets added. It's the biggest single piece.
 - **Audio:** XMA decoding and the XAudio render driver.
 - **Input, profiles and saves:** XInput, and stand-ins for the signed-in profile and save storage.
 - **Per-game fixes** found along the way (functions the analyser misses, timing and so on).
