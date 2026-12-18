@@ -4,8 +4,8 @@
 // (__imp__sub_XXXXXXXX), so defining sub_XXXXXXXX here replaces it everywhere, indirect calls included.
 // The wrappers only count calls by return address (ctx.lr) and then run the original.
 //
-// sub_829246D0 and sub_826D2738 are the game's "yield or sleep" helpers (they call NtYieldExecution
-// or KeDelayExecutionThread); counting their callers shows which polling loop a busy thread is in.
+// The ones wrapped are the game's yield and sleep functions; counting their callers shows which
+// polling loop a busy thread is in.
 #include "guest.h"
 #include "../log.h"
 
@@ -14,8 +14,16 @@
 #include <unordered_map>
 #include <vector>
 
-extern "C" PPC_FUNC(__imp__sub_829246D0);
-extern "C" PPC_FUNC(__imp__sub_826D2738);
+// Functions wrapped here, as (address, name).
+#define NFSC_PROBES(X) \
+    X(829246D0) /* yield-or-sleep helper */ \
+    X(826D2738) /* yield-or-sleep helper */ \
+    X(8294ACC0) /* yield (NtYieldExecution) */ \
+    X(82943510) /* sleep (KeDelayExecutionThread) */ \
+    X(82943548) /* sleep, alertable variant */
+
+#define NFSC_DECLARE(a) extern "C" PPC_FUNC(__imp__sub_##a);
+NFSC_PROBES(NFSC_DECLARE)
 
 namespace
 {
@@ -41,19 +49,15 @@ namespace nfsc::probes
         }
         std::sort(top.begin(), top.end(), [](auto& a, auto& b) { return a.second > b.second; });
         for (size_t i = 0; i < top.size() && i < 6; i++)
-            log("probe: yield helper 0x%08X called %llu times from 0x%08X in the last 10 s",
+            log("probe: 0x%08X called %llu times from 0x%08X in the last 10 s",
                 uint32_t(top[i].first >> 32), (unsigned long long)top[i].second, uint32_t(top[i].first));
     }
 }
 
-PPC_FUNC(sub_829246D0)
-{
-    hit(0x829246D0, ctx.lr);
-    __imp__sub_829246D0(ctx, base);
-}
-
-PPC_FUNC(sub_826D2738)
-{
-    hit(0x826D2738, ctx.lr);
-    __imp__sub_826D2738(ctx, base);
-}
+#define NFSC_WRAP(a)                       \
+    PPC_FUNC(sub_##a)                      \
+    {                                      \
+        hit(0x##a, ctx.lr);                \
+        __imp__sub_##a(ctx, base);         \
+    }
+NFSC_PROBES(NFSC_WRAP)

@@ -37,7 +37,7 @@ def main():
 
     with open(os.path.join(out, "ppc_recomp_shared.h"), "w") as f:
         f.write('#pragma once\n\n#include "ppc_config.h"\n#include "ppc_context.h"\n\n')
-        f.write("PPC_EXTERN_FUNC(sub_82110000);\nPPC_EXTERN_FUNC(sub_829246D0);\nPPC_EXTERN_FUNC(sub_826D2738);\n")
+        f.write("PPC_EXTERN_FUNC(sub_82110000);\nPPC_EXTERN_FUNC(sub_829246D0);\nPPC_EXTERN_FUNC(sub_826D2738);\nPPC_EXTERN_FUNC(sub_8294ACC0);\nPPC_EXTERN_FUNC(sub_82943510);\nPPC_EXTERN_FUNC(sub_82943548);\n")
         for n in imports:
             f.write(f"PPC_EXTERN_FUNC(__imp__{n});\n")
 
@@ -55,7 +55,7 @@ PPC_FUNC_IMPL(__imp__sub_82110000) {
 """)
 
         # Functions runtime/kernel/probes.cpp wraps must exist too.
-        for name in ("sub_829246D0", "sub_826D2738"):
+        for name in ("sub_829246D0", "sub_826D2738", "sub_8294ACC0", "sub_82943510", "sub_82943548"):
             f.write(f"""
 __attribute__((alias("__imp__{name}"))) PPC_WEAK_FUNC({name});
 PPC_FUNC_IMPL(__imp__{name}) {{
