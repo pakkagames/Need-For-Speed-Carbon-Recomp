@@ -136,9 +136,29 @@ try {
     # ---- 4. Recompile ----
     Step "4/6 Recompiling default.xex"
     $recomp = Get-ChildItem -Path $toolsBuild -Recurse -Filter XenonRecomp.exe | Select-Object -First 1
+    # Recompile into a clean folder so files left over from an older split can't be linked twice, but
+    # put back the old copy of every file whose content didn't change, so ninja doesn't rebuild it.
+    $ppc = Join-Path $Repo "ppc"
+    $ppcOld = Join-Path $Repo "ppc-previous"
+    if (Test-Path $ppcOld) { Remove-Item $ppcOld -Recurse -Force }
+    if (Test-Path $ppc) { Move-Item $ppc $ppcOld }
+    New-Item -ItemType Directory -Force -Path $ppc | Out-Null
     Push-Location $Repo
     Run $recomp.FullName @("config\nfsc.toml", "tools\XenonRecomp\XenonUtils\ppc_context.h")
     Pop-Location
+    $kept = 0
+    if (Test-Path $ppcOld) {
+        foreach ($f in Get-ChildItem $ppc -File) {
+            $o = Join-Path $ppcOld $f.Name
+            if ((Test-Path $o) -and ((Get-FileHash $o).Hash -eq (Get-FileHash $f.FullName).Hash)) {
+                Copy-Item $o $f.FullName -Force   # keeps the old timestamp
+                (Get-Item $f.FullName).LastWriteTime = (Get-Item $o).LastWriteTime
+                $kept++
+            }
+        }
+        Remove-Item $ppcOld -Recurse -Force
+    }
+    Add-Content $Log "unchanged generated files kept: $kept"
     $count = (Get-ChildItem (Join-Path $Repo "ppc") -Filter "ppc_recomp.*.cpp").Count
     Add-Content $Log "recompiled into $count C++ files"
 
