@@ -151,15 +151,19 @@ namespace nfsc::gpu
         // The game's handler acknowledges an interrupt by clearing the bit for the CPU it runs on
         // (it reads the processor number from its KPCR), so each interrupt has to arrive "on" the
         // CPU it was sent to. Vblank goes to CPU 2, as in Xenia.
-        void raiseInterrupt(uint32_t source, uint32_t cpu)
+        // Queues an interrupt; returns its ticket (interrupts are delivered in order, so it has been
+        // handled once gInterruptsDone reaches the ticket).
+        uint64_t raiseInterrupt(uint32_t source, uint32_t cpu)
         {
-            if (!gCallback) return;
-            gInterruptsQueued++;
+            if (!gCallback) return 0;
+            uint64_t ticket;
             {
                 std::lock_guard lock(gInterruptLock);
+                ticket = ++gInterruptsQueued;
                 gInterrupts.push_back({ source, cpu });
             }
             gInterruptReady.notify_one();
+            return ticket;
         }
 
         bool compare(uint32_t function, uint32_t value, uint32_t reference)
@@ -292,9 +296,15 @@ namespace nfsc::gpu
                     uint32_t mask = count >= 1 ? arg(0) : 1;
                     static std::atomic<int> logged{0};
                     if (logged++ < 20) log("gpu: PM4_INTERRUPT mask 0x%X", mask);
+                    uint64_t last = 0;
                     for (uint32_t cpu = 0; cpu < 6; cpu++)
                         if (mask & (1u << cpu))
-                            raiseInterrupt(1, cpu);
+                            last = raiseInterrupt(1, cpu);
+                    // The command processor runs the CPU's callback before it goes on (as Xenia does): the
+                    // callback reads a record that the very next packets reset.
+                    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+                    while (last && gInterruptsDone.load() < last && std::chrono::steady_clock::now() < deadline)
+                        std::this_thread::yield();
                     break;
                 }
                 default:
