@@ -11,9 +11,13 @@
 #include "guest.h"
 #include "threads.h"
 #include "objects.h"
+#include "files.h"
 #include "../log.h"
 
 #include <atomic>
+#include <unordered_set>
+#include <fstream>
+#include <filesystem>
 #include <chrono>
 #include <cstdlib>
 #include <condition_variable>
@@ -46,6 +50,10 @@ namespace nfsc::gpu
             PM4_WAIT_REG_MEM = 0x3C,
             PM4_MEM_WRITE = 0x3D,
             PM4_INDIRECT_BUFFER_PFD = 0x37,
+            PM4_IM_LOAD = 0x27,              // shader microcode by address
+            PM4_IM_LOAD_IMMEDIATE = 0x2B,    // shader microcode inline
+            PM4_DRAW_INDX = 0x22,
+            PM4_DRAW_INDX_2 = 0x36,
             PM4_INDIRECT_BUFFER = 0x3F,
             PM4_COND_WRITE = 0x45,
             PM4_EVENT_WRITE = 0x46,
@@ -209,6 +217,36 @@ namespace nfsc::gpu
 
         void executeBuffer(uint32_t address, uint32_t dwords, int depth);
 
+        // ---- Shader capture: every distinct microcode program the game uploads is written once to
+        // nfsc-data/shaders/<vs|ps>_<hash>.bin (big-endian dwords, as the GPU reads them), for the
+        // shader translator to work from.
+        std::atomic<uint64_t> gDraws{0}, gShaderLoads{0};
+        std::mutex gShaderLock;
+        std::unordered_set<uint64_t> gShadersSeen;
+
+        void captureShader(uint32_t type, uint32_t address, uint32_t dwords)
+        {
+            gShaderLoads++;
+            if (!dwords || dwords > 0x10000) return;
+            const uint8_t* code = guest::base() + address;
+            uint64_t hash = 0xCBF29CE484222325ull;  // FNV-1a
+            for (uint32_t i = 0; i < dwords * 4; i++) hash = (hash ^ code[i]) * 0x100000001B3ull;
+            hash ^= type;
+            {
+                std::lock_guard lock(gShaderLock);
+                if (!gShadersSeen.insert(hash).second) return;
+            }
+            std::filesystem::path dir = files::DataDir() / "shaders";
+            std::error_code ec;
+            std::filesystem::create_directories(dir, ec);
+            char name[64];
+            std::snprintf(name, sizeof name, "%s_%016llX.bin", type == 1 ? "ps" : "vs", (unsigned long long)hash);
+            std::ofstream out(dir / name, std::ios::binary);
+            out.write(reinterpret_cast<const char*>(code), dwords * 4);
+            if (gShadersSeen.size() <= 5 || gShadersSeen.size() % 50 == 0)
+                log("gpu: captured %zu shaders so far (latest %s, %u dwords)", gShadersSeen.size(), name, dwords);
+        }
+
         // A packet's size in dwords, from its header alone.
         uint32_t packetSize(uint32_t header)
         {
@@ -267,6 +305,16 @@ namespace nfsc::gpu
                 case PM4_INDIRECT_BUFFER_PFD:
                     if (depth < 4)
                         executeBuffer(TranslatePhysical(arg(0) & ~3u), arg(1) & 0xFFFFF, depth + 1);
+                    break;
+                case PM4_IM_LOAD:  // address | type, (start << 16) | size in dwords
+                    captureShader(arg(0) & 3, TranslatePhysical(arg(0) & ~3u), arg(1) & 0xFFFF);
+                    break;
+                case PM4_IM_LOAD_IMMEDIATE:  // type, (start << 16) | size, then the microcode
+                    captureShader(arg(0) & 3, p + 12, arg(1) & 0xFFFF);
+                    break;
+                case PM4_DRAW_INDX:
+                case PM4_DRAW_INDX_2:
+                    gDraws++;
                     break;
                 case PM4_MEM_WRITE:
                     for (uint32_t i = 1; i < count; i++)
@@ -539,12 +587,13 @@ namespace nfsc::gpu
                 std::string ops;
                 for (uint32_t i = 0; i < 128; i++)
                     if (uint64_t n = gOpcodeCounts[i]) { char b[32]; std::snprintf(b, sizeof b, " %02X:%llu", i, (unsigned long long)n); ops += b; }
-                log("status: gpu %llu packets, read %u / write %u, %llu frames, %llu vblanks, interrupts %llu queued / %llu started / %llu done, %llu GPU waits timed out, %llu predicated packets skipped",
+                log("status: gpu %llu packets, read %u / write %u, %llu frames, %llu vblanks, interrupts %llu queued / %llu started / %llu done, %llu GPU waits timed out, %llu predicated packets skipped, %llu draws, %llu shader loads, %zu distinct shaders",
                     (unsigned long long)gPackets.load(), gReadPointerNow.load(), gRingDwords ? readRegister(CP_RB_WPTR) % gRingDwords : 0,
                     (unsigned long long)gFrames.load(), (unsigned long long)gVblanks.load(),
                     (unsigned long long)gInterruptsQueued.load(), (unsigned long long)gInterruptsStarted.load(),
                     (unsigned long long)gInterruptsDone.load(), (unsigned long long)gWaitTimeouts.load(),
-                    (unsigned long long)gPredicatedSkips.load());
+                    (unsigned long long)gPredicatedSkips.load(), (unsigned long long)gDraws.load(),
+                    (unsigned long long)gShaderLoads.load(), gShadersSeen.size());
                 log("status: type-3 opcodes seen:%s", ops.c_str());
                 kernel::DumpWaits(2.0);
                 kernel::ReportActivity();
