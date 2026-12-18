@@ -36,7 +36,11 @@
     X(827063D0) /* D3D: inserts a callback block (pending++) */ \
     X(826DBA88) /* D3D: kick off the command buffer */ \
     X(826DB3D0) /* D3D: write an indirect-buffer call into the ring */ \
-    X(826B5468) /* audio mixer: a voice ran short of decoded data */
+    X(826B5468) /* audio mixer: a voice ran short of decoded data */ \
+    X(826A5558) /* sound list update (indirect; calls sub_826A7D38) */ \
+    X(826A7938) /* sound: stop request on a handle */ \
+    X(826A7BB0) /* sound list operation (indirect) */ \
+    X(826A7D38) /* sound list operation */
 
 #define NFSC_DECLARE(a) extern "C" PPC_FUNC(__imp__sub_##a);
 NFSC_PROBES(NFSC_DECLARE)
