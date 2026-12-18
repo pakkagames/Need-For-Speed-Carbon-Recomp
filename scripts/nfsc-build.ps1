@@ -1,0 +1,186 @@
+param([switch]$NoPause)
+# Start from the system's own environment, so repeated runs from the watcher don't keep growing PATH
+# (the Visual Studio setup below appends to it each run).
+$env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
+foreach ($name in "INCLUDE", "LIB", "LIBPATH", "EXTERNAL_INCLUDE") { Remove-Item "env:$name" -ErrorAction SilentlyContinue }
+# NFS Carbon recomp: set up, build and test on this PC.
+#
+# Steps (each logged to nfsc-build.log; nfsc-build-status.txt shows the current step):
+#   1. Download LLVM (portable, from LLVM's official GitHub releases) into tools\llvm, if not there yet
+#   2. Unpack the project source (nfsc-src.zip, the repo's files) into nfsc-src\ and clone the public
+#      XenonRecomp into it at the commit the repo pins
+#   3. Apply the XenonRecomp patch and build the recompiler tools
+#   4. Recompile default.xex into ppc\
+#   5. Build nfsc.exe
+#   6. Run nfsc.exe on the extracted game for 90 seconds, logging to nfsc-run.log
+# Nothing is installed system-wide; everything stays inside this folder.
+
+$ErrorActionPreference = "Stop"
+$ProgressPreference = "SilentlyContinue"
+$Root = Split-Path -Parent $MyInvocation.MyCommand.Path
+$Log = Join-Path $Root "nfsc-build.log"
+$Status = Join-Path $Root "nfsc-build-status.txt"
+$Tools = Join-Path $Root "tools"
+$Repo = Join-Path $Root "nfsc-src"
+$SourceZip = Join-Path $Root "nfsc-src.zip"
+$XenonRecompCommit = "ddd128bcca99fe8bfbb99bea583c972351fa6ace"
+# Never let git or its credential manager wait for a sign-in; everything cloned here is public.
+$env:GIT_TERMINAL_PROMPT = "0"
+$env:GCM_INTERACTIVE = "never"
+$GameDir = Join-Path $Root "nfsc-recomp\Need for Speed - Carbon (USA) (En,Es)"
+$Xex = Join-Path $GameDir "default.xex"
+Start-Transcript -Path (Join-Path $Root "nfsc-build-transcript.log") -Force | Out-Null
+
+"" | Set-Content $Log
+function Step($text) {
+    $line = "$(Get-Date -Format 'HH:mm:ss') $text"
+    Add-Content $Status $line
+    Add-Content $Log "`r`n===== $line"
+    Write-Host "`n===== $line" -ForegroundColor Cyan
+}
+function Run($exe, [string[]]$arguments) {
+    Add-Content $Log "> $exe $($arguments -join ' ')"
+    # Programs like git print progress on stderr; in Windows PowerShell that must not count as a failure.
+    $ErrorActionPreference = "Continue"
+    & $exe @arguments 2>&1 | ForEach-Object { $line = "$_"; Add-Content $Log $line; Write-Host $line }
+    $code = $LASTEXITCODE
+    $ErrorActionPreference = "Stop"
+    if ($code -ne 0) { throw "$exe failed with exit code $code" }
+}
+
+"" | Set-Content $Status
+
+try {
+    # Stop an earlier run of this script that is still waiting, and the git clone it was stuck on.
+    # Matched by command line only: this script's own path, and the old clone's target folder.
+    Add-Content $Log "Looking for an earlier run to stop"
+    $procs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue
+    foreach ($p in $procs) {
+        $cmd = "$($p.CommandLine)"
+        $oldRun = ($p.ProcessId -ne $PID) -and ($p.Name -like "powershell*") -and ($cmd -like "*nfsc-build.ps1*")
+        $oldClone = ($p.Name -like "git*") -and ($cmd -like "*Need-For-Speed-Carbon-Recomp*")
+        if ($oldRun -or $oldClone) {
+            Add-Content $Log "Stopping $($p.Name) ($($p.ProcessId))"
+            Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    if (-not (Test-Path $Xex)) { throw "default.xex not found at $Xex" }
+
+    # ---- 1. LLVM ----
+    $clang = Get-ChildItem -Path (Join-Path $Tools "llvm") -Recurse -Filter clang-cl.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $clang) {
+        Step "1/6 Downloading LLVM"
+        New-Item -ItemType Directory -Force -Path (Join-Path $Tools "llvm") | Out-Null
+        # Take the newest stable release that has an x64 Windows package (not every release has one).
+        # Newer releases call it LLVM-<version>-Windows-X64.tar.xz; older ones clang+llvm-<version>-x86_64-pc-windows-msvc.tar.xz.
+        $releases = Invoke-RestMethod "https://api.github.com/repos/llvm/llvm-project/releases?per_page=40" -Headers @{ "User-Agent" = "nfsc-build" }
+        $release = $null; $asset = $null
+        foreach ($r in $releases) {
+            if ($r.prerelease -or $r.draft) { continue }
+            $a = $r.assets | Where-Object { $_.name -like "LLVM-*-Windows-X64.tar.xz" -or $_.name -like "clang+llvm-*-x86_64-pc-windows-msvc.tar.xz" } | Select-Object -First 1
+            if ($a) { $release = $r; $asset = $a; break }
+            Add-Content $Log "LLVM $($r.tag_name) has no x64 Windows package, trying an older release"
+        }
+        if (-not $asset) { throw "No recent LLVM release has an x64 Windows package" }
+        Add-Content $Log "LLVM release $($release.tag_name): $($asset.name), $([math]::Round($asset.size / 1MB)) MB"
+        $archive = Join-Path $Tools $asset.name
+        Run "curl.exe" @("-L", "--fail", "-o", $archive, $asset.browser_download_url)
+        Step "1/6 Unpacking LLVM"
+        Run "tar.exe" @("-xf", $archive, "-C", (Join-Path $Tools "llvm"))
+        Remove-Item $archive
+        $clang = Get-ChildItem -Path (Join-Path $Tools "llvm") -Recurse -Filter clang-cl.exe | Select-Object -First 1
+    } else {
+        Step "1/6 LLVM already present"
+    }
+    $clangCl = $clang.FullName
+    $versionText = (& $clangCl --version | Select-Object -First 1)
+    Add-Content $Log "clang-cl: $clangCl ($versionText)"
+    $major = [int]([regex]::Match($versionText, "version (\d+)").Groups[1].Value)
+    # Visual Studio 2026's C++ library wants Clang 22 or newer.
+    $extraFlags = if ($major -lt 22) { "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH" } else { "" }
+
+    # ---- Visual Studio environment (headers, libraries, CMake, Ninja) ----
+    $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+    $vs = & $vswhere -latest -products * -property installationPath
+    $vcvars = Join-Path $vs "VC\Auxiliary\Build\vcvars64.bat"
+    cmd /c "`"$vcvars`" > nul && set" | ForEach-Object {
+        if ($_ -match "^([^=]+)=(.*)$") { Set-Item -Path "env:$($matches[1])" -Value $matches[2] }
+    }
+    $env:PATH = "$(Join-Path $vs 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin');$(Join-Path $vs 'Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja');$(Split-Path $clangCl);$env:PATH"
+    Add-Content $Log "Visual Studio: $vs"
+
+    # ---- 2. Source ----
+    Step "2/6 Unpacking the project source"
+    if (-not (Test-Path $SourceZip)) { throw "nfsc-src.zip not found next to this script" }
+    Expand-Archive -Path $SourceZip -DestinationPath $Repo -Force
+    $xr = Join-Path $Repo "tools\XenonRecomp"
+    if (-not (Test-Path (Join-Path $xr ".git"))) {
+        if (Test-Path $xr) { Remove-Item $xr -Recurse -Force }  # the empty submodule folder from the zip
+        Step "2/6 Cloning XenonRecomp (public)"
+        Run "git" @("clone", "https://github.com/hedge-dev/XenonRecomp", $xr)
+    }
+    Run "git" @("-C", $xr, "checkout", "--force", $XenonRecompCommit)
+    Run "git" @("-C", $xr, "submodule", "update", "--init", "--recursive")
+    New-Item -ItemType Directory -Force -Path (Join-Path $Repo "private") | Out-Null
+    Copy-Item $Xex (Join-Path $Repo "private\default.xex") -Force
+
+    # ---- 3. Recompiler tools ----
+    Step "3/6 Building the recompiler tools"
+    Run "C:\Program Files\Git\bin\sh.exe" @((Join-Path $Repo "scripts/apply_patches.sh"))
+    $toolsBuild = Join-Path $Repo "build-tools"
+    Run "cmake" @("-S", (Join-Path $Repo "tools\XenonRecomp"), "-B", $toolsBuild, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
+                  "-DCMAKE_C_COMPILER=$clangCl", "-DCMAKE_CXX_COMPILER=$clangCl", "-DCMAKE_C_FLAGS=$extraFlags", "-DCMAKE_CXX_FLAGS=$extraFlags")
+    Run "ninja" @("-C", $toolsBuild, "XenonRecomp", "XenonAnalyse")
+
+    # ---- 4. Recompile ----
+    Step "4/6 Recompiling default.xex"
+    $recomp = Get-ChildItem -Path $toolsBuild -Recurse -Filter XenonRecomp.exe | Select-Object -First 1
+    Push-Location $Repo
+    Run $recomp.FullName @("config\nfsc.toml", "tools\XenonRecomp\XenonUtils\ppc_context.h")
+    Pop-Location
+    $count = (Get-ChildItem (Join-Path $Repo "ppc") -Filter "ppc_recomp.*.cpp").Count
+    Add-Content $Log "recompiled into $count C++ files"
+
+    # ---- 5. nfsc.exe ----
+    Step "5/6 Building nfsc.exe (the long step)"
+    $build = Join-Path $Repo "build"
+    Run "cmake" @("-S", $Repo, "-B", $build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
+                  "-DCMAKE_C_COMPILER=$clangCl", "-DCMAKE_CXX_COMPILER=$clangCl", "-DCMAKE_C_FLAGS=$extraFlags", "-DCMAKE_CXX_FLAGS=$extraFlags")
+    Run "ninja" @("-C", $build, "nfsc")
+
+    # ---- 6. Run ----
+    Step "6/6 Running nfsc.exe for 90 seconds"
+    $env:NFSC_GAME_DIR = $GameDir
+    $env:NFSC_DATA_DIR = Join-Path $Root "nfsc-data"
+    $env:NFSC_GPU_DEBUG = "1"
+    $env:NFSC_MEM_DEBUG = "1"
+    # Extra settings for this run, from the source zip (KEY=VALUE per line).
+    $runEnv = Join-Path $Root "nfsc-src\run-env.txt"
+    if (Test-Path $runEnv) {
+        foreach ($line in Get-Content $runEnv) {
+            if ($line -match '^\s*([A-Za-z_][A-Za-z0-9_]*)=(.*)$') { Set-Item "env:$($Matches[1])" $Matches[2].Trim() }
+        }
+    }
+    $runLog = Join-Path $Root "nfsc-run.log"
+    $runErr = Join-Path $Root "nfsc-run-stderr.log"
+    $p = Start-Process -FilePath (Join-Path $build "nfsc.exe") -ArgumentList "`"$Xex`"" -RedirectStandardOutput $runLog `
+                       -RedirectStandardError $runErr -PassThru -NoNewWindow
+    $null = $p.Handle  # keep the handle open, so the exit code can still be read after the process ends
+    if (-not $p.WaitForExit(90000)) {
+        Stop-Process -Id $p.Id -Force
+        Add-Content $Log "nfsc.exe was still running after 90 seconds and was stopped"
+    } else {
+        $p.WaitForExit()
+        Add-Content $Log ("nfsc.exe exited with code 0x{0:X8} after {1:N0} seconds" -f $p.ExitCode, ($p.ExitTime - $p.StartTime).TotalSeconds)
+    }
+    Step "DONE"
+} catch {
+    Step "FAILED: $($_.Exception.Message)"
+    Add-Content $Log ($_ | Out-String)
+}
+Stop-Transcript | Out-Null
+if (-not $NoPause) {
+    Write-Host "`nFinished. See nfsc-build.log. This window closes in 30 seconds."
+    Start-Sleep -Seconds 30
+}

@@ -113,6 +113,8 @@ namespace nfsc::kernel
         if (!text) return;
         uint32_t address = uint32_t(std::strtoul(text, nullptr, 16));
         std::thread([address] {
+            // The word is usually in memory the game allocates during startup: wait for that first.
+            std::this_thread::sleep_for(std::chrono::seconds(15));
             uint32_t last = guest::load32(address);
             for (int reports = 0; reports < 20;)
             {
