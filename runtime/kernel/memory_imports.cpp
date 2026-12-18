@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <cstdlib>
 #include <iterator>
 #include <map>
 #include <mutex>
@@ -25,6 +26,7 @@ namespace
     constexpr uint32_t STATUS_NO_MEMORY = 0xC0000017;
     constexpr uint32_t STATUS_INVALID_PARAMETER = 0xC000000D;
     constexpr uint32_t STATUS_MEMORY_NOT_ALLOCATED = 0xC00000A0;
+    constexpr uint32_t STATUS_CONFLICTING_ADDRESSES = 0xC0000018;
 
     constexpr uint32_t MEM_COMMIT = 0x00001000;
     constexpr uint32_t MEM_RESERVE = 0x00002000;
@@ -76,6 +78,17 @@ namespace
         return address;
     }
 
+    // Whether [address, address + size) overlaps any allocation. Caller holds gLock.
+    bool overlaps(uint32_t address, uint32_t size)
+    {
+        auto it = gAllocations.lower_bound(address + size);
+        if (it == gAllocations.begin()) return false;
+        --it;
+        return it->first + it->second.size > address;
+    }
+
+    bool debugMemory() { static bool on = std::getenv("NFSC_MEM_DEBUG") != nullptr; return on; }
+
     void zero(uint32_t address, uint32_t size)
     {
         std::memset(nfsc::guest::base() + address, 0, size);
@@ -100,21 +113,55 @@ PPC_FUNC(__imp__NtAllocateVirtualMemory)
         return;
     }
 
+    if (requested != 0 && (type & MEM_RESERVE))
+    {
+        // Reserving at a chosen address (heaps do this to grow in place): only if it's free, like the
+        // real kernel. Handing out memory another allocation owns would let two users share it.
+        uint32_t address = requested & ~0xFFFFu;
+        uint32_t size = alignUp(wanted + (requested - address), 0x10000);
+        std::lock_guard lock(gLock);
+        bool inArena = address >= 0x40000000 && address + uint64_t(size) <= gVirtual.end;
+        if (!inArena || overlaps(address, size))
+        {
+            if (debugMemory())
+                nfsc::log("mem: reserve at 0x%08X + 0x%X refused (%s)", address, size, inArena ? "in use" : "outside the arena");
+            ctx.r3.u64 = STATUS_CONFLICTING_ADDRESSES;
+            return;
+        }
+        nfsc::CommitGuestMemory(base, address, size);
+        gAllocations[address] = { size, protect };
+        gVirtualBytes += size;
+        gVirtual.next = std::max(gVirtual.next, address + size);
+        if (debugMemory())
+            nfsc::log("mem: reserved at 0x%08X + 0x%X (type 0x%X)", address, size, type);
+        nfsc::guest::store32(baseAddressPtr, address);
+        nfsc::guest::store32(regionSizePtr, size);
+        ctx.r3.u64 = STATUS_SUCCESS;
+        return;
+    }
+
     if (requested != 0)
     {
-        // Committing (or re-reserving) inside an allocation the game already got from us. Its pages
-        // stay as they are: committed memory keeps its contents, and decommitted pages were zeroed.
+        // Committing inside an allocation the game already got from us. Committed pages keep their
+        // contents; decommitted ones were zeroed when they were decommitted.
         uint32_t address = requested & ~0xFFFu;
         uint32_t size = alignUp(wanted + (requested & 0xFFF), 0x1000);
         bool known;
         {
             std::lock_guard lock(gLock);
-            known = find(address) != gAllocations.end();
+            auto it = find(address);
+            known = it != gAllocations.end() && address + uint64_t(size) <= it->first + uint64_t(it->second.size);
         }
         if (!known)
-            nfsc::log("NtAllocateVirtualMemory: 0x%08X isn't inside an allocation of ours (0x%X bytes, type 0x%X)",
+        {
+            nfsc::log("NtAllocateVirtualMemory: commit at 0x%08X + 0x%X isn't inside one allocation of ours (type 0x%X)",
                       requested, wanted, type);
+            ctx.r3.u64 = STATUS_CONFLICTING_ADDRESSES;
+            return;
+        }
         nfsc::CommitGuestMemory(base, address, size);
+        if (debugMemory())
+            nfsc::log("mem: commit at 0x%08X + 0x%X (type 0x%X)", address, size, type);
         nfsc::guest::store32(baseAddressPtr, address);
         nfsc::guest::store32(regionSizePtr, size);
         ctx.r3.u64 = STATUS_SUCCESS;
@@ -130,6 +177,8 @@ PPC_FUNC(__imp__NtAllocateVirtualMemory)
         ctx.r3.u64 = STATUS_NO_MEMORY;
         return;
     }
+    if (debugMemory())
+        nfsc::log("mem: allocated 0x%08X + 0x%X (type 0x%X)", address, size, type);
     nfsc::guest::store32(baseAddressPtr, address);
     nfsc::guest::store32(regionSizePtr, size);
     ctx.r3.u64 = STATUS_SUCCESS;
@@ -161,6 +210,8 @@ PPC_FUNC(__imp__NtFreeVirtualMemory)
     }
     size = std::min<uint32_t>(alignUp(size + (address & 0xFFF), 0x1000), end - start);
     zero(start, size);
+    if (debugMemory())
+        nfsc::log("mem: %s 0x%08X + 0x%X", (freeType & MEM_RELEASE) ? "released" : "decommitted", start, size);
     if ((freeType & MEM_RELEASE) && start == it->first)
     {
         gVirtualBytes -= it->second.size;
