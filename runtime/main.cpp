@@ -10,6 +10,7 @@
 #include "memory.h"
 #include "log.h"
 #include "imports.h"
+#include "crash.h"
 #include "kernel/guest.h"
 #include "kernel/threads.h"
 #include "kernel/files.h"
@@ -67,6 +68,7 @@ int main(int argc, char** argv)
         return 1;
     }
     nfsc::guest::setBase(base);
+    nfsc::InstallCrashHandler(base);
     nfsc::files::Initialise(argv[1]);
 
     // The image goes at its own address. The indirect-call table sits right after it: one host
