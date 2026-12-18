@@ -4,6 +4,7 @@
 #include "../log.h"
 #include "../memory.h"
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cstring>

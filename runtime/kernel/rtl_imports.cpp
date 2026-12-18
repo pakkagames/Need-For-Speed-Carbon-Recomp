@@ -2,6 +2,7 @@
 #include "guest.h"
 #include "../log.h"
 
+#include <algorithm>
 #include <cstring>
 #include <ctime>
 

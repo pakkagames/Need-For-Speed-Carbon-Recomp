@@ -10,6 +10,7 @@
 #include "guest.h"
 #include "../log.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstring>
 #include <functional>
