@@ -58,6 +58,9 @@ namespace nfsc::kernel
     // Returns STATUS_WAIT_0 + index of the object that satisfied the wait (0 for wait-all) or STATUS_TIMEOUT.
     uint32_t Wait(const uint32_t* addresses, uint32_t count, bool waitAll, std::optional<int64_t> timeout100ns);
 
+    // Logs every guest thread that has been waiting at least this long, and on what.
+    void DumpWaits(double minimumSeconds);
+
     // Reads an NT LARGE_INTEGER* timeout argument (0 = no pointer = infinite).
     std::optional<int64_t> ReadTimeout(uint32_t largeIntegerAddress);
 }

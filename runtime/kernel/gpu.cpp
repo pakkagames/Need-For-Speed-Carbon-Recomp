@@ -10,6 +10,7 @@
 #include "gpu.h"
 #include "guest.h"
 #include "threads.h"
+#include "objects.h"
 #include "../log.h"
 
 #include <atomic>
@@ -20,6 +21,8 @@
 #include <deque>
 #include <mutex>
 #include <thread>
+#include <string>
+#include <cstdio>
 
 using namespace nfsc;
 
@@ -57,6 +60,11 @@ namespace nfsc::gpu
         std::atomic<uint32_t> gReadPointerWriteBack{0};
         std::atomic<bool> gRunning{false};
         std::atomic<uint64_t> gFrames{0};
+        // Counters for the status report.
+        std::atomic<uint64_t> gPackets{0}, gVblanks{0}, gInterruptsQueued{0}, gInterruptsStarted{0}, gInterruptsDone{0};
+        std::atomic<uint64_t> gWaitTimeouts{0};
+        std::atomic<uint32_t> gReadPointerNow{0};
+        std::atomic<uint64_t> gOpcodeCounts[128];
         uint32_t gRegisters[kRegisterCount];
 
         // Interrupts are delivered on one guest thread, in order, like on the console.
@@ -126,6 +134,7 @@ namespace nfsc::gpu
         void raiseInterrupt(uint32_t source)
         {
             if (!gCallback) return;
+            gInterruptsQueued++;
             {
                 std::lock_guard lock(gInterruptLock);
                 gInterrupts.push_back(source);
@@ -161,10 +170,13 @@ namespace nfsc::gpu
                 if (compare(info, value, reference)) return true;
                 if (std::chrono::steady_clock::now() > deadline)
                 {
+                    gWaitTimeouts++;
                     static std::atomic<int> warned{0};
-                    if (warned++ < 5)
-                        log("gpu: gave up waiting on %s 0x%08X (want 0x%X, have 0x%X)", memory ? "memory" : "register",
-                            address, reference, value);
+                    if (warned++ < 10)
+                        log("gpu: gave up waiting on %s 0x%08X (function %u, want 0x%X under mask 0x%X, have 0x%X; "
+                            "CPU address 0x%08X, read pointer %u)", memory ? "memory" : "register", address, info & 7,
+                            reference, mask, value, memory ? TranslatePhysical(address & ~3u) : kRegisterBase + address * 4,
+                            gReadPointerNow.load());
                     return false;
                 }
                 std::this_thread::yield();
@@ -198,6 +210,7 @@ namespace nfsc::gpu
             {
                 uint32_t opcode = (header >> 8) & 0x7F;
                 uint32_t count = ((header >> 16) & 0x3FFF) + 1;
+                gOpcodeCounts[opcode]++;
                 auto arg = [&](uint32_t i) { return loadBE(p + 4 + i * 4); };
                 switch (opcode)
                 {
@@ -297,7 +310,9 @@ namespace nfsc::gpu
                     // A packet never wraps in the ring; Direct3D pads with no-ops instead.
                     uint32_t size = executePacket(gRingBase + readPointer * 4, 0);
                     readPointer = (readPointer + size) % gRingDwords;
+                    gReadPointerNow = readPointer;
                     packets++;
+                    gPackets++;
                 }
                 if (uint32_t wb = gReadPointerWriteBack)
                     guest::store32(TranslatePhysical(wb), readPointer);
@@ -327,7 +342,9 @@ namespace nfsc::gpu
                 if (!callback) continue;
                 ctx.r3.u64 = source;
                 ctx.r4.u64 = gCallbackData;
+                gInterruptsStarted++;
                 callback(ctx, base);
+                gInterruptsDone++;
             }
         }
 
@@ -339,9 +356,38 @@ namespace nfsc::gpu
             {
                 next += std::chrono::microseconds(16667);  // 60 Hz
                 std::this_thread::sleep_until(next);
+                gVblanks++;
                 raiseInterrupt(0);
             }
         }
+    }
+
+    namespace
+    {
+        // Every 10 seconds: what the GPU has done, and which guest threads are stuck waiting.
+        void statusThread()
+        {
+            for (;;)
+            {
+                std::this_thread::sleep_for(std::chrono::seconds(10));
+                std::string ops;
+                for (uint32_t i = 0; i < 128; i++)
+                    if (uint64_t n = gOpcodeCounts[i]) { char b[32]; std::snprintf(b, sizeof b, " %02X:%llu", i, (unsigned long long)n); ops += b; }
+                log("status: gpu %llu packets, read %u / write %u, %llu frames, %llu vblanks, interrupts %llu queued / %llu started / %llu done, %llu GPU waits timed out",
+                    (unsigned long long)gPackets.load(), gReadPointerNow.load(), gRingDwords ? readRegister(CP_RB_WPTR) % gRingDwords : 0,
+                    (unsigned long long)gFrames.load(), (unsigned long long)gVblanks.load(),
+                    (unsigned long long)gInterruptsQueued.load(), (unsigned long long)gInterruptsStarted.load(),
+                    (unsigned long long)gInterruptsDone.load(), (unsigned long long)gWaitTimeouts.load());
+                log("status: type-3 opcodes seen:%s", ops.c_str());
+                kernel::DumpWaits(2.0);
+            }
+        }
+    }
+
+    void StartStatusReports()
+    {
+        static std::once_flag started;
+        std::call_once(started, [] { std::thread(statusThread).detach(); });
     }
 
     // GPU addresses are physical; any of the three physical views would do, so use the first.

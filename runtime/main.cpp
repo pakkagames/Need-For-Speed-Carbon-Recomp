@@ -13,6 +13,7 @@
 #include "kernel/guest.h"
 #include "kernel/threads.h"
 #include "kernel/files.h"
+#include "kernel/gpu.h"
 
 #include <ppc_config.h>
 #include <ppc_context.h>
@@ -101,6 +102,7 @@ int main(int argc, char** argv)
         return 1;
     }
 
+    nfsc::gpu::StartStatusReports();
     nfsc::log("calling entry point 0x%08zX", image.entry_point);
     entry(*ctx, base);
     nfsc::log("entry point returned (r3 = 0x%08X)", ctx->r3.u32);

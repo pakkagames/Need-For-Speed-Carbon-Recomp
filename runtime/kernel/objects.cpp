@@ -10,6 +10,9 @@
 #include <cstring>
 #include <mutex>
 #include <unordered_map>
+#include <string>
+#include <vector>
+#include <cstdio>
 
 namespace nfsc::kernel
 {
@@ -147,6 +150,55 @@ namespace nfsc::kernel
         return previous;
     }
 
+    namespace
+    {
+        // Who is waiting on what, for DumpWaits(). Guarded by gDispatchLock.
+        struct Waiter
+        {
+            uint32_t thread;
+            std::vector<uint32_t> objects;
+            bool all;
+            std::chrono::steady_clock::time_point since;
+        };
+        std::unordered_map<uint64_t, Waiter> gWaiters;
+        uint64_t gNextWaiter = 1;
+
+        const char* typeName(uint8_t t)
+        {
+            switch (t)
+            {
+            case EventNotification: return "manual event";
+            case EventSynchronization: return "auto event";
+            case Mutant: return "mutant";
+            case Semaphore: return "semaphore";
+            case Thread: return "thread";
+            case TimerNotification: return "timer";
+            case TimerSynchronization: return "auto timer";
+            default: return "object";
+            }
+        }
+    }
+
+    void DumpWaits(double minimumSeconds)
+    {
+        std::lock_guard lock(gDispatchLock);
+        auto now = std::chrono::steady_clock::now();
+        for (auto& [id, w] : gWaiters)
+        {
+            double seconds = std::chrono::duration<double>(now - w.since).count();
+            if (seconds < minimumSeconds) continue;
+            std::string what;
+            for (uint32_t o : w.objects)
+            {
+                char buf[96];
+                std::snprintf(buf, sizeof buf, "%s%s 0x%08X (state %d)", what.empty() ? "" : (w.all ? " and " : " or "),
+                              typeName(typeOf(o)), o, loadState(o));
+                what += buf;
+            }
+            log("waits: thread %u has waited %.0f s for %s", w.thread, seconds, what.c_str());
+        }
+    }
+
     uint32_t Wait(const uint32_t* addresses, uint32_t count, bool waitAll, std::optional<int64_t> timeout100ns)
     {
         using clock = std::chrono::steady_clock;
@@ -158,6 +210,9 @@ namespace nfsc::kernel
         }
 
         std::unique_lock lock(gDispatchLock);
+        uint64_t waiterId = gNextWaiter++;
+        gWaiters[waiterId] = Waiter{ CurrentThreadId(), std::vector<uint32_t>(addresses, addresses + count), waitAll, clock::now() };
+        struct Unregister { uint64_t id; ~Unregister() { gWaiters.erase(id); } } unregister{ waiterId };
         for (;;)
         {
             if (waitAll)
