@@ -86,12 +86,29 @@ namespace
 
     void xmaThread()
     {
+        auto lastReport = std::chrono::steady_clock::now();
         for (;;)
         {
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
             std::lock_guard lock(gXmaLock);
             for (auto& [c, st] : gXma)
                 if (st.enabled) xmaDecodeStep(c, st);
+            if (std::chrono::steady_clock::now() - lastReport > std::chrono::seconds(10))
+            {
+                lastReport = std::chrono::steady_clock::now();
+                int shown = 0;
+                for (auto& [c, st] : gXma)
+                {
+                    if (shown++ >= 8) break;
+                    uint32_t d0 = guest::load32(c), d1 = guest::load32(c + 4);
+                    log("xma: context 0x%08X %s: in0 %s (%u packets @0x%08X), in1 %s (%u), out %s %u blocks @0x%08X, write %u read %u",
+                        c, st.enabled ? "enabled" : "disabled", field(d0, 20, 1) ? "valid" : "empty", field(d0, 0, 12),
+                        guest::load32(c + 20), field(d0, 21, 1) ? "valid" : "empty", field(d1, 0, 12),
+                        field(d1, 31, 1) ? "valid" : "not valid", field(d0, 22, 5), guest::load32(c + 28),
+                        field(d0, 27, 5), guest::load32(c + 36) & 31);
+                }
+                log("xma: %zu contexts", gXma.size());
+            }
         }
     }
 
@@ -111,6 +128,8 @@ namespace
 // DWORD XMACreateContext(XMA_CONTEXT** Context)
 PPC_FUNC(__imp__XMACreateContext)
 {
+    static int logged = 0;
+    if (logged++ < 4) log("xma: XMACreateContext called");
     guest::setBase(base);
     uint32_t context = kernel::AllocateObject(kXmaContextSize);
     std::memset(base + context, 0, kXmaContextSize);
