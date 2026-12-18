@@ -346,29 +346,6 @@ PPC_FUNC(__imp__XamLoaderGetLaunchData) { ctx.r3.u64 = kErrorNotFound; }
 // XamGetSystemVersion: a late 2.0 dashboard.
 PPC_FUNC(__imp__XamGetSystemVersion) { ctx.r3.u64 = 0x20096B00; }
 
-// ---- Saves and other content: the hard drive (device 1) holds no content yet. ----
-
-// XamContentCreateEnumerator(user, device, contentType, flags, itemsPerCall, DWORD* bufferSize, HANDLE* out)
-PPC_FUNC(__imp__XamContentCreateEnumerator)
-{
-    uint32_t items = ctx.r7.u32, sizePtr = ctx.r8.u32, out = ctx.r9.u32;
-    if (sizePtr) guest::store32(sizePtr, std::max<uint32_t>(items, 1) * 0x134);  // XCONTENT_DATA is 0x134 bytes
-    uint32_t object = kernel::AllocateObject(0x20);
-    kernel::InitialiseHeader(object, kernel::EventNotification, 1);
-    if (out) guest::store32(out, kernel::CreateHandle(object));
-    static int logged = 0;
-    if (logged++ < 4) log("xam: content enumerator for user %u, device %u, type 0x%X", ctx.r3.u32, ctx.r4.u32, ctx.r5.u32);
-    ctx.r3.u64 = kErrorSuccess;
-}
-
-// XamEnumerate(handle, flags, buffer, size, DWORD* itemsReturned, XOVERLAPPED*): nothing to list.
-PPC_FUNC(__imp__XamEnumerate)
-{
-    constexpr uint32_t kErrorNoMoreFiles = 0x12;
-    if (ctx.r7.u32) guest::store32(ctx.r7.u32, 0);
-    ctx.r3.u64 = completeOverlapped(ctx.r8.u32, kErrorNoMoreFiles);
-}
-
 // XamShowDeviceSelectorUI(user, contentType, flags, totalRequested (64-bit), DWORD* deviceId, XOVERLAPPED*):
 // picks the hard drive without showing anything.
 PPC_FUNC(__imp__XamShowDeviceSelectorUI)

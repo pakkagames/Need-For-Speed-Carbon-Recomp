@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <map>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -66,6 +67,9 @@ namespace
     std::unordered_map<std::string, std::string> gLinks;      // lower-case link name -> target
 
     fs::path gGameDir, gDataDir;
+    // Devices mounted at run time (content packages such as saves): lower-case "name:" -> host folder.
+    std::mutex gMountLock;
+    std::map<std::string, fs::path> gMounts;
 
     std::string lower(std::string s)
     {
@@ -168,6 +172,27 @@ namespace
             { "cache:", "cache" }, { "z:", "cache" }, { "update:", "update" }, { "title:", "title" },
             { "user:", "user" }, { "save:", "save" },
         };
+        {
+            std::lock_guard lock(gMountLock);
+            for (auto& [prefix, folder] : gMounts)
+                if (l.rfind(prefix, 0) == 0 && (l.size() == prefix.size() || l[prefix.size()] == '\\'))
+                {
+                    std::string rest = path.substr(prefix.size());
+                    std::vector<std::string> parts;
+                    size_t start = 0;
+                    while (start <= rest.size())
+                    {
+                        size_t end = rest.find('\\', start);
+                        if (end == std::string::npos) end = rest.size();
+                        std::string part = rest.substr(start, end - start);
+                        if (part == "..") { if (!parts.empty()) parts.pop_back(); }
+                        else if (!part.empty() && part != ".") parts.push_back(part);
+                        start = end + 1;
+                    }
+                    bool found;
+                    return { findCaseInsensitive(folder, parts, found), true, true };
+                }
+        }
         const Device* device = nullptr;
         for (auto& d : kDevices)
         {
@@ -337,6 +362,25 @@ namespace
 
 namespace nfsc::files
 {
+    std::filesystem::path DataDir() { return gDataDir; }
+
+    void Mount(const std::string& name, const std::filesystem::path& folder)
+    {
+        std::string key = lower(name);
+        if (key.empty() || key.back() != ':') key += ':';
+        std::lock_guard lock(gMountLock);
+        gMounts[key] = folder;
+        log("files: mounted %s at %s", key.c_str(), folder.string().c_str());
+    }
+
+    bool Unmount(const std::string& name)
+    {
+        std::string key = lower(name);
+        if (key.empty() || key.back() != ':') key += ':';
+        std::lock_guard lock(gMountLock);
+        return gMounts.erase(key) != 0;
+    }
+
     void Initialise(const std::string& xexPath)
     {
         const char* game = std::getenv("NFSC_GAME_DIR");
