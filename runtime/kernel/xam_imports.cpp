@@ -282,33 +282,39 @@ PPC_FUNC(__imp__XamUserCheckPrivilege)
     ctx.r3.u64 = ctx.r3.u32 == 0 ? kErrorSuccess : kErrorNoSuchUser;
 }
 
-// XamUserReadProfileSettings(title, user, count, const DWORD* ids, DWORD* resultsSize,
-//                            XUSER_READ_PROFILE_SETTING_RESULT* results, XOVERLAPPED*)
-// The result is {count, pointer to settings}, then XUSER_PROFILE_SETTING entries of 40 bytes: source,
-// user index (at +8), setting id (+16), XUSER_DATA (+24: type byte, value at +32). Every setting comes
-// back as "no value", so the game falls back to its defaults (a fresh profile).
+// XamUserReadProfileSettings(title, user, xuidCount, const XUID* xuids, settingCount, const DWORD* ids,
+//                            DWORD* resultsSize, XUSER_READ_PROFILE_SETTING_RESULT* results, XOVERLAPPED*)
+// The 9th argument is on the stack. The result is {count, pointer to settings}, then
+// XUSER_PROFILE_SETTING entries of 40 bytes: source, user index or XUID (+8), setting id (+16),
+// XUSER_DATA (+24: type byte, value at +32). One entry per setting per player (xuidCount players, or the
+// signed-in user when it's 0). Every setting comes back as "no value", so the game uses its defaults.
 PPC_FUNC(__imp__XamUserReadProfileSettings)
 {
-    uint32_t user = ctx.r4.u32, count = ctx.r5.u32, ids = ctx.r6.u32, sizePtr = ctx.r7.u32,
-             results = ctx.r8.u32, overlapped = ctx.r9.u32;
-    uint32_t needed = 8 + count * 40;
+    uint32_t user = ctx.r4.u32, xuidCount = ctx.r5.u32, xuids = ctx.r6.u32, count = ctx.r7.u32,
+             ids = ctx.r8.u32, sizePtr = ctx.r9.u32, results = ctx.r10.u32;
+    uint32_t overlapped = guest::load32(ctx.r1.u32 + 0x54);
+    uint32_t players = xuidCount ? xuidCount : 1;
+    uint32_t entries = count * players;
+    uint32_t needed = 8 + entries * 40;
     static int logged = 0;
-    if (logged++ < 4) log("xam: XamUserReadProfileSettings user %u, %u settings, buffer %u bytes", user,
-                          count, sizePtr ? guest::load32(sizePtr) : 0);
+    if (logged++ < 4) log("xam: XamUserReadProfileSettings user %u, %u players, %u settings, buffer %u bytes", user,
+                          xuidCount, count, sizePtr ? guest::load32(sizePtr) : 0);
     if (!sizePtr) { ctx.r3.u64 = completeOverlapped(overlapped, 0x57); return; }  // ERROR_INVALID_PARAMETER
     uint32_t have = guest::load32(sizePtr);
     guest::store32(sizePtr, needed);
     if (!results || have < needed) { ctx.r3.u64 = completeOverlapped(overlapped, kErrorInsufficientBuffer); return; }
     zero(results, needed);
-    guest::store32(results, count);
+    guest::store32(results, entries);
     guest::store32(results + 4, results + 8);
-    for (uint32_t i = 0; i < count; i++)
-    {
-        uint32_t setting = results + 8 + i * 40;
-        guest::store32(setting + 0, 0);  // XSOURCE_NO_VALUE
-        guest::store32(setting + 8, user);
-        guest::store32(setting + 16, ids ? guest::load32(ids + i * 4) : 0);
-    }
+    for (uint32_t p = 0; p < players; p++)
+        for (uint32_t i = 0; i < count; i++)
+        {
+            uint32_t setting = results + 8 + (p * count + i) * 40;
+            guest::store32(setting + 0, 0);  // XSOURCE_NO_VALUE
+            if (xuidCount) guest::store64(setting + 8, xuids ? __builtin_bswap64(*guest::ptr<uint64_t>(xuids + p * 8)) : kXuid);
+            else guest::store32(setting + 8, user);
+            guest::store32(setting + 16, ids ? guest::load32(ids + i * 4) : 0);
+        }
     ctx.r3.u64 = completeOverlapped(overlapped, kErrorSuccess);
 }
 
