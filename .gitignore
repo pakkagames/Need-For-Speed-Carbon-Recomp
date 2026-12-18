@@ -1,0 +1,17 @@
+# Game data is never committed: it belongs to the person who owns the disc.
+private/*
+!private/README.md
+*.iso
+*.xex
+*.xexp
+game/
+
+# Recompiled output is generated from the game's code, so it is not committed either.
+ppc/*
+!ppc/.gitkeep
+
+# Build output
+build/
+out/
+*.exe
+*.pdb
