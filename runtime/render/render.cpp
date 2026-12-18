@@ -664,6 +664,30 @@ namespace nfsc::render
         return on;
     }
 
+    namespace
+    {
+        // Frame skipping: draw a whole frame, then skip whole frames until NFSC_RENDER_INTERVAL_MS
+        // (default 250) has passed since that frame began, so the game runs at full speed in between.
+        std::atomic<bool> gDrawingThisFrame{true};
+        std::chrono::steady_clock::time_point gFrameStart = std::chrono::steady_clock::now();
+        std::atomic<uint64_t> gFramesDrawn{0}, gFramesSkipped{0};
+
+        int intervalMs()
+        {
+            static int ms = [] { const char* v = std::getenv("NFSC_RENDER_INTERVAL_MS"); return v ? std::atoi(v) : 250; }();
+            return ms;
+        }
+
+        void nextFrame()
+        {
+            auto now = std::chrono::steady_clock::now();
+            bool draw = now - gFrameStart >= std::chrono::milliseconds(intervalMs());
+            if (draw) gFrameStart = now;
+            gDrawingThisFrame = draw;
+            (draw ? gFramesDrawn : gFramesSkipped)++;
+        }
+    }
+
     void LoadShader(uint32_t type, uint32_t address, uint32_t dwords)
     {
         if (!Enabled() || !dwords) return;
@@ -681,7 +705,7 @@ namespace nfsc::render
 
     void Draw(uint32_t initiatorValue, uint32_t indexAddress, uint32_t indexInfo, bool immediate)
     {
-        if (!Enabled()) return;
+        if (!Enabled() || !gDrawingThisFrame) return;
         reg::VGT_DRAW_INITIATOR initiator;
         initiator.value = initiatorValue;
         auto mode = regAs<reg::RB_MODECONTROL>(XE_GPU_REG_RB_MODECONTROL);
@@ -836,6 +860,9 @@ namespace nfsc::render
     void Present(uint32_t frontBufferAddress, uint32_t width, uint32_t height)
     {
         if (!Enabled()) return;
+        bool drewThisFrame = gDrawingThisFrame;
+        nextFrame();
+        if (!drewThisFrame) return;
         auto it = gResolved.find(frontBufferAddress & 0x1FFFFFFF);
         static int warned = 0;
         if (it == gResolved.end())
@@ -879,7 +906,8 @@ namespace nfsc::render
                 f.write(reinterpret_cast<char*>(row.data()), padded);
             }
         }
-        log("render: frame saved (%u x %u); %llu draws drawn, %llu pixels, %llu resolves, %zu shaders", w, h,
+        log("render: frame saved (%u x %u); %llu frames drawn, %llu skipped; %llu draws, %llu pixels, %llu resolves, %zu shaders", w, h,
+            (unsigned long long)gFramesDrawn.load(), (unsigned long long)gFramesSkipped.load(),
             (unsigned long long)gDrawsDone.load(), (unsigned long long)gPixels.load(), (unsigned long long)gResolves.load(), gPrograms.size());
     }
 }
