@@ -105,6 +105,39 @@ namespace nfsc::kernel
         if (ctx) gContexts[thread.id] = ctx; else gContexts.erase(thread.id);
     }
 
+    // NFSC_WATCH_CHANGE=address: polls a guest word and, on the first changes, logs every thread's
+    // last return address, to find who writes it.
+    void StartChangeWatch()
+    {
+        const char* text = std::getenv("NFSC_WATCH_CHANGE");
+        if (!text) return;
+        uint32_t address = uint32_t(std::strtoul(text, nullptr, 16));
+        std::thread([address] {
+            uint32_t last = guest::load32(address);
+            for (int reports = 0; reports < 20;)
+            {
+                uint32_t now = guest::load32(address);
+                if (now != last)
+                {
+                    std::string who;
+                    {
+                        std::lock_guard lock(gContextsLock);
+                        for (auto& [id, ctx] : gContexts)
+                        {
+                            char buf[32];
+                            std::snprintf(buf, sizeof buf, " t%u:%08X", id, uint32_t(ctx->lr));
+                            who += buf;
+                        }
+                    }
+                    log("watch-change: [%08X] %08X -> %08X;%s", address, last, now, who.c_str());
+                    last = now;
+                    reports++;
+                }
+                std::this_thread::sleep_for(std::chrono::microseconds(50));
+            }
+        }).detach();
+    }
+
     // Logs where every guest thread is: its last return address and stack chain. The registers are
     // read while the thread runs, so a busy thread's chain can be torn; a blocked thread's is exact.
     void ReportPositions()

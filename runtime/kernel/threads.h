@@ -31,6 +31,7 @@ namespace nfsc::kernel
     void CountSleep(bool yield);
     void ReportActivity();
     void ReportPositions();
+    void StartChangeWatch();
 
     // Called by ExTerminateThread: unwinds the guest thread back to its host entry point.
     [[noreturn]] void ExitCurrentThread(uint32_t exitCode);
