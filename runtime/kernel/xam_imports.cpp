@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <algorithm>
+#include <map>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -321,18 +322,80 @@ PPC_FUNC(__imp__XamUserReadProfileSettings)
 // XamUserWriteProfileSettings(title, user, count, settings, XOVERLAPPED*): accepted, not stored yet.
 PPC_FUNC(__imp__XamUserWriteProfileSettings) { ctx.r3.u64 = completeOverlapped(ctx.r7.u32, kErrorSuccess); }
 
-// XamNotifyCreateListener(areas): a manual-reset event the game can wait on; never signalled.
+// ---- Notifications ----
+// A listener is a manual-reset event plus a queue. A notification id's area is id >> 25 (system = 0,
+// Live = 1, ...), and a listener takes the areas whose bits are set in its mask.
+namespace
+{
+    constexpr uint32_t kNotifySystemUi = 0x00000009, kNotifySigninChanged = 0x0000000A,
+                       kNotifyStorageChanged = 0x0000000B;
+    struct Listener { uint32_t object; uint64_t areas; std::vector<std::pair<uint32_t, uint32_t>> queue; };
+    std::mutex gNotifyLock;
+    std::map<uint32_t, Listener> gListeners;  // by handle
+
+    void postNotification(uint32_t id, uint32_t param)
+    {
+        std::lock_guard lock(gNotifyLock);
+        for (auto& [handle, l] : gListeners)
+            if (l.areas & (1ull << (id >> 25)))
+            {
+                l.queue.push_back({ id, param });
+                kernel::Signal(l.object, 1);
+            }
+    }
+}
+
+// XamNotifyCreateListener(areas)
 PPC_FUNC(__imp__XamNotifyCreateListener)
 {
     uint64_t areas = ctx.r3.u64;
     uint32_t object = kernel::AllocateObject(0x20);
     kernel::InitialiseHeader(object, kernel::EventNotification, 0);
-    ctx.r3.u64 = kernel::CreateHandle(object);
-    log("xam: notification listener 0x%08X created for areas 0x%llX", ctx.r3.u32, (unsigned long long)areas);
+    uint32_t handle = kernel::CreateHandle(object);
+    {
+        std::lock_guard lock(gNotifyLock);
+        gListeners[handle] = Listener{ object, areas, {} };
+    }
+    log("xam: notification listener 0x%08X created for areas 0x%llX", handle, (unsigned long long)areas);
+    // The signed-in user is announced to a new system listener, as the console does at boot.
+    if (areas & 1)
+    {
+        std::lock_guard lock(gNotifyLock);
+        gListeners[handle].queue.push_back({ kNotifySigninChanged, 1 });
+        kernel::Signal(object, 1);
+    }
+    ctx.r3.u64 = handle;
 }
 
-// XNotifyGetNext(listener, id, *id, *param): FALSE, no notification waiting.
-PPC_FUNC(__imp__XNotifyGetNext) { ctx.r3.u64 = 0; }
+// XNotifyGetNext(listener, matchId, DWORD* id, DWORD* param): TRUE if a notification was taken.
+PPC_FUNC(__imp__XNotifyGetNext)
+{
+    uint32_t handle = ctx.r3.u32, match = ctx.r4.u32, idPtr = ctx.r5.u32, paramPtr = ctx.r6.u32;
+    std::lock_guard lock(gNotifyLock);
+    auto it = gListeners.find(handle);
+    if (it == gListeners.end()) { ctx.r3.u64 = 0; return; }
+    auto& q = it->second.queue;
+    auto n = q.begin();
+    if (match) n = std::find_if(q.begin(), q.end(), [&](auto& e) { return e.first == match; });
+    if (n == q.end()) { ctx.r3.u64 = 0; return; }
+    if (idPtr) guest::store32(idPtr, n->first);
+    if (paramPtr) guest::store32(paramPtr, n->second);
+    static int logged = 0;
+    if (logged++ < 20) log("xam: notification 0x%08X (param %u) delivered", n->first, n->second);
+    q.erase(n);
+    if (q.empty()) kernel::Reset(it->second.object);
+    ctx.r3.u64 = 1;
+}
+
+// XamShowSigninUI(panes, flags): the local profile is already signed in; the "UI" opens and closes.
+PPC_FUNC(__imp__XamShowSigninUI)
+{
+    log("xam: sign-in UI requested (profile already signed in)");
+    postNotification(kNotifySystemUi, 1);
+    postNotification(kNotifySigninChanged, 1);
+    postNotification(kNotifySystemUi, 0);
+    ctx.r3.u64 = kErrorSuccess;
+}
 
 // XamLoaderGetLaunchDataSize(*size): there is no launch data.
 PPC_FUNC(__imp__XamLoaderGetLaunchDataSize)
@@ -352,5 +415,7 @@ PPC_FUNC(__imp__XamShowDeviceSelectorUI)
 {
     if (ctx.r7.u32) guest::store32(ctx.r7.u32, 1);
     log("xam: device selector: picked the hard drive");
+    postNotification(kNotifySystemUi, 1);
     ctx.r3.u64 = completeOverlapped(ctx.r8.u32, kErrorSuccess);
+    postNotification(kNotifySystemUi, 0);
 }
