@@ -290,6 +290,8 @@ namespace nfsc::gpu
         {
             uint32_t readPointer = 0, generation = gRingGeneration;
             uint64_t packets = 0;
+            static bool debug = std::getenv("NFSC_GPU_DEBUG") != nullptr;
+            int dumped = 0;
             while (gRunning)
             {
                 debugReport();
@@ -298,18 +300,39 @@ namespace nfsc::gpu
                     // A new ring buffer: start reading it from the beginning.
                     generation = gRingGeneration;
                     readPointer = 0;
+                    dumped = 0;
                 }
-                uint32_t writePointer = readRegister(CP_RB_WPTR) % gRingDwords;
+                uint32_t ringDwords = gRingDwords, ringBase = gRingBase;
+                uint32_t writePointer = readRegister(CP_RB_WPTR) % ringDwords;
                 if (writePointer == readPointer)
                 {
                     std::this_thread::sleep_for(std::chrono::microseconds(100));
                     continue;
                 }
-                while (readPointer != writePointer)
+                while (readPointer != writePointer && generation == gRingGeneration)
                 {
+                    uint32_t available = (writePointer + ringDwords - readPointer) % ringDwords;
+                    uint32_t header = loadBE(ringBase + readPointer * 4);
+                    if (debug && dumped < 80)
+                    {
+                        dumped++;
+                        log("gpu debug: ring %u @%u: header 0x%08X (type %u, opcode 0x%02X, %u dwords)", generation, readPointer, header,
+                            header >> 30, (header >> 8) & 0x7F, (header >> 30) == 3 ? ((header >> 16) & 0x3FFF) + 2 : 0);
+                    }
                     // A packet never wraps in the ring; Direct3D pads with no-ops instead.
-                    uint32_t size = executePacket(gRingBase + readPointer * 4, 0);
-                    readPointer = (readPointer + size) % gRingDwords;
+                    uint32_t size = executePacket(ringBase + readPointer * 4, 0);
+                    if (size > available)
+                    {
+                        // The packet claims to run past what the CPU has written: we're out of step with the
+                        // command stream. Resynchronise at the write pointer instead of running round the ring.
+                        static std::atomic<int> warned{0};
+                        if (warned++ < 10)
+                            log("gpu: packet at %u (header 0x%08X) is %u dwords but only %u are written; skipping to %u",
+                                readPointer, header, size, available, writePointer);
+                        readPointer = writePointer;
+                    }
+                    else
+                        readPointer = (readPointer + size) % ringDwords;
                     gReadPointerNow = readPointer;
                     packets++;
                     gPackets++;
@@ -317,8 +340,6 @@ namespace nfsc::gpu
                 if (uint32_t wb = gReadPointerWriteBack)
                     guest::store32(TranslatePhysical(wb), readPointer);
                 writeRegister(0x01C4, readPointer);  // CP_RB_RPTR
-                if (packets == 1 || (packets & 0xFFFFF) == 0)
-                    log("gpu: %llu command packets processed", (unsigned long long)packets);
             }
         }
 
@@ -380,6 +401,7 @@ namespace nfsc::gpu
                     (unsigned long long)gInterruptsDone.load(), (unsigned long long)gWaitTimeouts.load());
                 log("status: type-3 opcodes seen:%s", ops.c_str());
                 kernel::DumpWaits(2.0);
+                kernel::ReportActivity();
             }
         }
     }

@@ -25,6 +25,10 @@ namespace nfsc::kernel
     uint32_t CurrentThreadObject();
     uint32_t CurrentThreadId();
 
+    // Sleep/yield bookkeeping for the status report.
+    void CountSleep(bool yield);
+    void ReportActivity();
+
     // Called by ExTerminateThread: unwinds the guest thread back to its host entry point.
     [[noreturn]] void ExitCurrentThread(uint32_t exitCode);
 }

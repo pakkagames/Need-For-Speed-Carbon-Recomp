@@ -99,6 +99,31 @@ namespace nfsc::kernel
         throw ThreadExit{ exitCode };
     }
 
+    // Sleep/yield counts per thread, for the status report: a thread that never waits on an object but
+    // keeps sleeping or yielding is usually polling for something.
+    namespace
+    {
+        std::mutex gActivityLock;
+        std::unordered_map<uint32_t, std::pair<uint64_t, uint64_t>> gActivity;  // thread -> (sleeps, yields)
+    }
+
+    void CountSleep(bool yield)
+    {
+        std::lock_guard lock(gActivityLock);
+        auto& a = gActivity[CurrentThreadId()];
+        (yield ? a.second : a.first)++;
+    }
+
+    void ReportActivity()
+    {
+        std::lock_guard lock(gActivityLock);
+        for (auto& [thread, a] : gActivity)
+            if (a.first || a.second)
+                log("activity: thread %u slept %llu times and yielded %llu times in the last 10 s", thread,
+                    (unsigned long long)a.first, (unsigned long long)a.second);
+        gActivity.clear();
+    }
+
     uint32_t LookupThreadById(uint32_t id)
     {
         std::lock_guard lock(gLock);
@@ -240,6 +265,7 @@ PPC_FUNC(__imp__KeDelayExecutionThread)
     guest::setBase(base);
     auto interval = ReadTimeout(ctx.r5.u32);
     int64_t ticks = interval ? (*interval < 0 ? -*interval : 0) : 0;
+    CountSleep(ticks == 0);
     if (ticks == 0)
         std::this_thread::yield();
     else
@@ -249,6 +275,7 @@ PPC_FUNC(__imp__KeDelayExecutionThread)
 
 PPC_FUNC(__imp__NtYieldExecution)
 {
+    CountSleep(true);
     std::this_thread::yield();
     ctx.r3.u64 = STATUS_SUCCESS;
 }
