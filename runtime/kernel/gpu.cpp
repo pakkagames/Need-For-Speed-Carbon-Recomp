@@ -261,9 +261,18 @@ namespace nfsc::gpu
 
         void executeBuffer(uint32_t address, uint32_t dwords, int depth)
         {
+            static bool debug = std::getenv("NFSC_GPU_DEBUG") != nullptr;
+            static std::atomic<int> logged{0};
+            if (debug && logged < 400)
+                log("gpu debug: indirect buffer 0x%08X, %u dwords (depth %d)", address, dwords, depth);
             uint32_t i = 0;
             while (i < dwords)
+            {
+                uint32_t header = loadBE(address + i * 4);
+                if (debug && logged++ < 400)
+                    log("gpu debug:   ib+%u: header 0x%08X (type %u, opcode 0x%02X)", i, header, header >> 30, (header >> 8) & 0x7F);
                 i += executePacket(address + i * 4, depth);
+            }
         }
 
         // With NFSC_GPU_DEBUG set, every 5 seconds: which GPU registers the CPU has written, and how

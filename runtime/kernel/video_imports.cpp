@@ -126,6 +126,11 @@ PPC_FUNC(__imp__VdSwap)
 {
     guest::setBase(base);
     uint32_t buffer = ctx.r3.u32;
+    static int logged = 0;
+    if (logged++ < 3)
+        log("VdSwap: buffer 0x%08X, fetch 0x%08X, front buffer ptr 0x%08X (-> 0x%08X), width ptr 0x%08X, height ptr 0x%08X",
+            buffer, ctx.r4.u32, ctx.r8.u32, ctx.r8.u32 ? guest::load32(ctx.r8.u32) : 0, guest::load32(ctx.r1.u32 + 0x54),
+            guest::load32(ctx.r1.u32 + 0x5C));
     if (buffer)
     {
         constexpr uint32_t kNop = 0x10;
