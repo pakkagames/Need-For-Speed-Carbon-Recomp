@@ -51,12 +51,20 @@ namespace nfsc::gpu
             PM4_EVENT_WRITE = 0x46,
             PM4_ME_INIT = 0x48,
             PM4_INTERRUPT = 0x54,
+            PM4_SET_BIN_MASK = 0x50,       // hi, lo
+            PM4_SET_BIN_SELECT = 0x51,     // hi, lo
+            PM4_SET_BIN_MASK_LO = 0x60,
+            PM4_SET_BIN_MASK_HI = 0x61,
+            PM4_SET_BIN_SELECT_LO = 0x62,
+            PM4_SET_BIN_SELECT_HI = 0x63,
             PM4_EVENT_WRITE_SHD = 0x58,
             PM4_EVENT_WRITE_EXT = 0x59,
             PM4_EVENT_WRITE_ZPD = 0x5B,
         };
 
         std::atomic<uint32_t> gCallback{0}, gCallbackData{0};
+        uint64_t gBinMask = ~0ull, gBinSelect = ~0ull;  // predicated tiling (CP thread only)
+        std::atomic<uint64_t> gPredicatedSkips{0};
         std::atomic<uint32_t> gRingBase{0}, gRingDwords{0};
         std::atomic<uint32_t> gRingGeneration{0};  // bumped when the game sets up a new ring buffer
         std::atomic<uint32_t> gReadPointerWriteBack{0};
@@ -224,8 +232,21 @@ namespace nfsc::gpu
                 uint32_t count = ((header >> 16) & 0x3FFF) + 1;
                 gOpcodeCounts[opcode]++;
                 auto arg = [&](uint32_t i) { return loadBE(p + 4 + i * 4); };
+                // Predicated packets (bit 0) run only for the selected tiles ("bins"): Direct3D's
+                // predicated tiling sends each tile's commands once and lets the GPU skip the rest.
+                if ((header & 1) && (gBinSelect & gBinMask) == 0)
+                {
+                    gPredicatedSkips++;
+                    return 1 + count;
+                }
                 switch (opcode)
                 {
+                case PM4_SET_BIN_MASK_LO: gBinMask = (gBinMask & 0xFFFFFFFF00000000ull) | arg(0); break;
+                case PM4_SET_BIN_MASK_HI: gBinMask = (gBinMask & 0xFFFFFFFFull) | (uint64_t(arg(0)) << 32); break;
+                case PM4_SET_BIN_SELECT_LO: gBinSelect = (gBinSelect & 0xFFFFFFFF00000000ull) | arg(0); break;
+                case PM4_SET_BIN_SELECT_HI: gBinSelect = (gBinSelect & 0xFFFFFFFFull) | (uint64_t(arg(0)) << 32); break;
+                case PM4_SET_BIN_MASK: gBinMask = (uint64_t(arg(0)) << 32) | arg(1); break;
+                case PM4_SET_BIN_SELECT: gBinSelect = (uint64_t(arg(0)) << 32) | arg(1); break;
                 case PM4_INDIRECT_BUFFER:
                 case PM4_INDIRECT_BUFFER_PFD:
                     if (depth < 4)
@@ -470,11 +491,12 @@ namespace nfsc::gpu
                 std::string ops;
                 for (uint32_t i = 0; i < 128; i++)
                     if (uint64_t n = gOpcodeCounts[i]) { char b[32]; std::snprintf(b, sizeof b, " %02X:%llu", i, (unsigned long long)n); ops += b; }
-                log("status: gpu %llu packets, read %u / write %u, %llu frames, %llu vblanks, interrupts %llu queued / %llu started / %llu done, %llu GPU waits timed out",
+                log("status: gpu %llu packets, read %u / write %u, %llu frames, %llu vblanks, interrupts %llu queued / %llu started / %llu done, %llu GPU waits timed out, %llu predicated packets skipped",
                     (unsigned long long)gPackets.load(), gReadPointerNow.load(), gRingDwords ? readRegister(CP_RB_WPTR) % gRingDwords : 0,
                     (unsigned long long)gFrames.load(), (unsigned long long)gVblanks.load(),
                     (unsigned long long)gInterruptsQueued.load(), (unsigned long long)gInterruptsStarted.load(),
-                    (unsigned long long)gInterruptsDone.load(), (unsigned long long)gWaitTimeouts.load());
+                    (unsigned long long)gInterruptsDone.load(), (unsigned long long)gWaitTimeouts.load(),
+                    (unsigned long long)gPredicatedSkips.load());
                 log("status: type-3 opcodes seen:%s", ops.c_str());
                 kernel::DumpWaits(2.0);
                 kernel::ReportActivity();
