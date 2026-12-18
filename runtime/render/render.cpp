@@ -211,6 +211,17 @@ namespace nfsc::render
             t.base = t.fetch.base_address << 12;
             t.tiled = t.fetch.tiled;
             t.ok = t.base != 0;
+            static std::mutex logLock;
+            static std::unordered_map<uint64_t, bool> logged;
+            uint64_t key = (uint64_t(t.base) << 20) ^ (uint64_t(format) << 8) ^ t.width;
+            {
+                std::lock_guard lock(logLock);
+                if (t.ok && logged.size() < 400 && logged.emplace(key, true).second)
+                    log("render: texture %u: format %u, %ux%u, pitch %u, %s, endian %u, base 0x%08X, dimension %u, mips %u-%u, swizzle 0x%03X",
+                        fetchIndex, uint32_t(format), t.width, t.height, t.fetch.pitch << 5, t.tiled ? "tiled" : "linear",
+                        uint32_t(t.fetch.endianness), t.base, uint32_t(t.fetch.dimension), t.fetch.mip_min_level,
+                        t.fetch.mip_max_level, t.fetch.swizzle);
+            }
             return t;
         }
 

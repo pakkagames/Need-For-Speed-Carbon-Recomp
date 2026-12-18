@@ -429,3 +429,35 @@ PPC_FUNC(__imp__XamShowDeviceSelectorUI)
     ctx.r3.u64 = completeOverlapped(ctx.r8.u32, kErrorSuccess);
     postNotification(kNotifySystemUi, 0);
 }
+
+// XamShowKeyboardUI(user, flags, const WCHAR* defaultText, title, description, WCHAR* buffer, bufferLength,
+//                   XOVERLAPPED*): the on-screen keyboard. Answers at once with NFSC_ALIAS (default "Player").
+PPC_FUNC(__imp__XamShowKeyboardUI)
+{
+    const char* text = std::getenv("NFSC_ALIAS");
+    std::string name = text && *text ? text : "Player";
+    uint32_t buffer = ctx.r8.u32, length = ctx.r9.u32, overlapped = ctx.r10.u32;
+    if (buffer && length)
+    {
+        uint32_t n = std::min<uint32_t>(uint32_t(name.size()), length - 1);
+        for (uint32_t i = 0; i < n; i++) *guest::ptr<uint16_t>(buffer + i * 2) = __builtin_bswap16(uint16_t(uint8_t(name[i])));
+        *guest::ptr<uint16_t>(buffer + n * 2) = 0;
+    }
+    log("xam: keyboard UI answered \"%s\"", name.c_str());
+    postNotification(kNotifySystemUi, 1);
+    ctx.r3.u64 = completeOverlapped(overlapped, kErrorSuccess);
+    postNotification(kNotifySystemUi, 0);
+}
+
+// XamShowMessageBoxUI(user, title, text, buttonCount, buttons, focusButton, flags, MESSAGEBOX_RESULT*, XOVERLAPPED*):
+// picks the focused button.
+PPC_FUNC(__imp__XamShowMessageBoxUI)
+{
+    uint32_t focus = ctx.r8.u32, result = ctx.r10.u32;
+    uint32_t overlapped = guest::load32(ctx.r1.u32 + 0x54);
+    if (result) guest::store32(result, focus);
+    log("xam: message box answered with button %u", focus);
+    postNotification(kNotifySystemUi, 1);
+    ctx.r3.u64 = completeOverlapped(overlapped, kErrorSuccess);
+    postNotification(kNotifySystemUi, 0);
+}
