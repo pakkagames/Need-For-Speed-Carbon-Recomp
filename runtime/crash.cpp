@@ -46,10 +46,11 @@ namespace nfsc
             symbol->SizeOfStruct = sizeof(SYMBOL_INFO);
             symbol->MaxNameLen = 255;
             DWORD64 displacement = 0;
+            uint64_t module = uint64_t(GetModuleHandleW(nullptr));
             if (SymFromAddr(process, address, &displacement, symbol))
                 log("crash:   #%d %s+0x%llX", frame, symbol->Name, (unsigned long long)displacement);
             else
-                log("crash:   #%d 0x%016llX", frame, (unsigned long long)address);
+                log("crash:   #%d nfsc.exe+0x%llX", frame, (unsigned long long)(address - module));
         }
 
         LONG WINAPI onException(EXCEPTION_POINTERS* info)

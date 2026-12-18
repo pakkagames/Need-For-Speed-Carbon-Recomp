@@ -61,4 +61,7 @@ target_compile_options(nfsc PRIVATE $<$<STREQUAL:${CMAKE_CXX_COMPILER_FRONTEND_V
 target_link_libraries(nfsc PRIVATE nfsc_ppc XenonUtils)
 if (WIN32)
     target_link_libraries(nfsc PRIVATE dbghelp)
+    # Write function names into nfsc.pdb (no full debug info needed), so crash reports name the
+    # recompiled function that crashed.
+    target_link_options(nfsc PRIVATE $<$<STREQUAL:${CMAKE_CXX_COMPILER_FRONTEND_VARIANT},MSVC>:/DEBUG>)
 endif()
