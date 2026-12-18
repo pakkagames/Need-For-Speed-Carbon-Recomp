@@ -505,6 +505,26 @@ namespace nfsc::gpu
                     }
                     log("watch:%s", line);
                 }
+                // NFSC_DUMP=addr:words,addr:words: guest memory to dump with each report.
+                if (const char* dump = getenv("NFSC_DUMP"))
+                {
+                    for (const char* p = dump; *p;)
+                    {
+                        char* end;
+                        uint32_t a = uint32_t(strtoul(p, &end, 16));
+                        if (end == p) break;
+                        uint32_t words = 16;
+                        if (*end == ':') words = uint32_t(strtoul(end + 1, &end, 10));
+                        for (uint32_t i = 0; i < words; i += 8)
+                        {
+                            char line[160]; int n = snprintf(line, sizeof line, "dump %08X:", a + i * 4);
+                            for (uint32_t j = i; j < words && j < i + 8; j++)
+                                n += snprintf(line + n, sizeof line - n, " %08X", guest::load32(a + j * 4));
+                            log("%s", line);
+                        }
+                        p = *end ? end + 1 : end;
+                    }
+                }
             }
         }
     }
