@@ -31,9 +31,6 @@ file(GLOB PPC_SOURCES CONFIGURE_DEPENDS ${PPC_DIR}/ppc_recomp.*.cpp ${PPC_DIR}/p
 add_library(nfsc_ppc STATIC ${PPC_SOURCES})
 target_include_directories(nfsc_ppc PUBLIC ${PPC_DIR} ${XR}/XenonUtils ${XR}/thirdparty/simde)
 target_compile_options(nfsc_ppc PRIVATE -w)
-if (NOT WIN32)
-    target_compile_definitions(nfsc_ppc PRIVATE XENON_RECOMP_USE_ALIAS)
-endif()
 # Optimising this much generated code is slow; -O1 is a reasonable trade-off while things are in progress.
 target_compile_options(nfsc_ppc PRIVATE $<$<CONFIG:Release>:-O1>)
 

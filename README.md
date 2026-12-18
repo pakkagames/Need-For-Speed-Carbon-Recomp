@@ -23,6 +23,8 @@ game. `.gitignore` keeps `private/`, `game/`, `ppc/` and any `.iso`, `.xex` or `
 | `runtime/kernel/` | Real implementations of system imports: memory, threads, sync, files, timing, silent audio |
 | `runtime/gen_import_stubs.py` | Generates logging stubs for every import not yet in `runtime/kernel/` |
 | `CMakeLists.txt` | Builds the recompiled code and the runtime into `nfsc.exe` |
+| `.github/workflows/build.yml` | Builds the tools and runtime on Windows and Linux on every push, against stand-in game code |
+| `ci/make_standin_ppc.py` | Writes that stand-in `ppc/` (no game code) |
 | `tests/` | Instruction tests for the patch (32 pass) |
 | `docs/imports.md` | The 355 system imports the game calls, grouped by area |
 | `private/` | Your `default.xex` (not committed) |

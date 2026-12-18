@@ -1,0 +1,72 @@
+# Builds the tools and the runtime on Windows (clang-cl) and Linux (clang) on every push.
+#
+# The game itself is never on GitHub: default.xex and the recompiled C++ stay on your PC. So CI builds
+# against a stand-in ppc/ (ci/make_standin_ppc.py) that declares the same system imports as the real
+# game. That checks the patched recompiler, the runtime and the CMake setup compile and link; the
+# real game code is only built locally.
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Set up the Visual Studio environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Apply patches to XenonRecomp
+        shell: bash
+        run: sh scripts/apply_patches.sh
+
+      - name: Write stand-in game code
+        run: python -I ci/make_standin_ppc.py docs/imports.md ppc
+
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang-cl -DCMAKE_CXX_COMPILER=clang-cl
+
+      - name: Build the recompiler tools
+        run: ninja -C build XenonRecomp XenonAnalyse
+
+      - name: Build the runtime
+        run: ninja -C build nfsc
+
+      - name: Smoke test (no game, so it should refuse to start)
+        shell: bash
+        run: |
+          set +e
+          ./build/nfsc.exe does-not-exist.xex
+          code=$?
+          echo "exit code $code"
+          test $code -eq 1
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build clang lld
+
+      - name: Apply patches to XenonRecomp
+        run: sh scripts/apply_patches.sh
+
+      - name: Write stand-in game code
+        run: python3 -I ci/make_standin_ppc.py docs/imports.md ppc
+
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld
+
+      - name: Build the recompiler tools and the runtime
+        run: ninja -C build XenonRecomp XenonAnalyse nfsc
