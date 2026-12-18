@@ -465,6 +465,17 @@ namespace nfsc::gpu
                 kernel::ReportActivity();
                 kernel::ReportPositions();
                 probes::Report();
+                // The game's D3D device (the interrupt callback's argument): pending-work counter
+                // (+10872, the main thread spins until it is 0), the CP callback record (+10772) and its
+                // function/argument, and the submitted vs GPU-retired fence (+10780 vs [+10768]).
+                if (uint32_t d = gCallbackData)
+                {
+                    uint32_t record = guest::load32(d + 10772), fence = guest::load32(d + 10768);
+                    log("d3d: device 0x%08X pending %d, cp record 0x%08X (fn 0x%08X arg 0x%08X mask 0x%X), fence submitted %u / retired %u at 0x%08X",
+                        d, int32_t(guest::load32(d + 10872)), record, record ? guest::load32(record + 16) : 0,
+                        record ? guest::load32(record + 20) : 0, record ? guest::load32(record) : 0,
+                        guest::load32(d + 10780), fence ? guest::load32(fence) : 0, fence);
+                }
                 // NFSC_WATCH=addr,addr,...: guest words (hex addresses) to log with each report.
                 if (const char* watch = getenv("NFSC_WATCH"))
                 {
