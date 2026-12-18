@@ -18,16 +18,15 @@ non_argument_as_local = false
 non_volatile_as_local = false
 
 # Register save/restore helper addresses. These are unique to this game's executable
-# and have to be found in default.xex. scripts/find_addresses.py searches for them
-# using the byte patterns from the XenonRecomp README. Until then they are placeholders.
-restgprlr_14_address = 0x00000000
-savegprlr_14_address = 0x00000000
-restfpr_14_address   = 0x00000000
-savefpr_14_address   = 0x00000000
-restvmx_14_address   = 0x00000000
-savevmx_14_address   = 0x00000000
-restvmx_64_address   = 0x00000000
-savevmx_64_address   = 0x00000000
+# and were found in default.xex (USA) with scripts/find_addresses.cpp.
+restgprlr_14_address = 0x8279C1C0
+savegprlr_14_address = 0x8279C170
+restfpr_14_address = 0x8279C7DC
+savefpr_14_address = 0x8279C790
+restvmx_14_address = 0x8279E5D8
+savevmx_14_address = 0x8279E340
+restvmx_64_address = 0x8279E66C
+savevmx_64_address = 0x8279E3D4
 
 # longjmp_address = 0x00000000
 # setjmp_address  = 0x00000000

@@ -14,7 +14,8 @@ game. `.gitignore` keeps `private/`, `game/`, `ppc/` and any `.iso`, `.xex` or `
 | `tools/XenonRecomp` | The recompiler (a git submodule) |
 | `config/nfsc.toml` | The recompiler config for this game |
 | `scripts/extract.ps1` | Extracts the ISO and copies `default.xex` into `private/` |
-| `scripts/find_addresses.py` | Finds the register helper addresses for `nfsc.toml` |
+| `scripts/find_addresses.cpp` | Finds the register helper addresses for `nfsc.toml` (already filled in for the USA release) |
+| `config/nfsc_switch_tables.toml` | Jump tables found by XenonAnalyse (753) |
 | `private/` | Your `default.xex` (not committed) |
 | `ppc/` | The generated C++ (not committed) |
 
@@ -26,10 +27,19 @@ game. `.gitignore` keeps `private/`, `game/`, `ppc/` and any `.iso`, `.xex` or `
 3. **Build the tools.** Use clang 18 or newer and run:
    `cmake -S tools/XenonRecomp -B tools/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++`
    then `ninja -C tools/build`
-4. **Fill in the addresses.** Convert `default.xex` to a PE basefile, then run
-   `python scripts/find_addresses.py private/default.pe`. Paste the output into `config/nfsc.toml`.
-5. **Find the jump tables:** `XenonAnalyse private/default.xex config/nfsc_switch_tables.toml`
-6. **Recompile:** `XenonRecomp config/nfsc.toml tools/XenonRecomp/XenonUtils/ppc_context.h`. The C++ goes to `ppc/`.
+4. **Addresses and jump tables** are already in `config/` for the USA release. To redo them for another release,
+   build `scripts/find_addresses.cpp` against XenonUtils and run it on `default.xex`, then run
+   `XenonAnalyse private/default.xex config/nfsc_switch_tables.toml`.
+5. **Recompile:** `XenonRecomp config/nfsc.toml tools/XenonRecomp/XenonUtils/ppc_context.h`. The C++ goes to `ppc/`.
+
+## Current status
+
+- The recompile runs and writes 429 C++ files (188 MB) to `ppc/`. The files sampled so far compile with clang.
+- **6,982 instructions are not translated.** These are mostly VMX/AltiVec vector ops that XenonRecomp doesn't
+  support yet (`vslh`, `vsrah`, `vsubshs`, `vspltish`, `vmaxsh`, `vsel128` and others). Each one needs an
+  implementation in XenonRecomp before the functions that use it will work.
+- **143 jump tables point outside their function.** The analyser got those functions' sizes wrong, so they need
+  `functions = [...]` entries in `nfsc.toml`.
 
 ## What's still missing
 
