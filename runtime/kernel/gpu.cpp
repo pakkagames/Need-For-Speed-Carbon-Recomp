@@ -271,7 +271,7 @@ namespace nfsc::gpu
 
         void executeBuffer(uint32_t address, uint32_t dwords, int depth)
         {
-            static bool debug = std::getenv("NFSC_GPU_DEBUG") != nullptr;
+            static bool debug = nfsc::EnvFlag("NFSC_GPU_DEBUG");
             static std::atomic<int> logged{0};
             if (debug && logged < 400)
                 log("gpu debug: indirect buffer 0x%08X, %u dwords (depth %d)", address, dwords, depth);
@@ -290,7 +290,7 @@ namespace nfsc::gpu
         void debugReport()
         {
             static auto last = std::chrono::steady_clock::now();
-            static bool enabled = std::getenv("NFSC_GPU_DEBUG") != nullptr;
+            static bool enabled = nfsc::EnvFlag("NFSC_GPU_DEBUG");
             if (!enabled || std::chrono::steady_clock::now() - last < std::chrono::seconds(5)) return;
             last = std::chrono::steady_clock::now();
             int shown = 0;
@@ -311,7 +311,7 @@ namespace nfsc::gpu
         {
             uint32_t readPointer = 0, generation = gRingGeneration;
             uint64_t packets = 0;
-            static bool debug = std::getenv("NFSC_GPU_DEBUG") != nullptr;
+            static bool debug = nfsc::EnvFlag("NFSC_GPU_DEBUG");
             int dumped = 0;
             while (gRunning)
             {
@@ -397,7 +397,7 @@ namespace nfsc::gpu
                 gInterruptsStarted++;
                 // Debug: the fields of the game's Direct3D device that its vblank handler (sub_826E3278)
                 // uses: vblank callback, vblank count, flips done, and the flip queue's head and tail.
-                static bool debug = std::getenv("NFSC_GPU_DEBUG") != nullptr;
+                static bool debug = nfsc::EnvFlag("NFSC_GPU_DEBUG");
                 if (debug && source == 0 && (gInterruptsStarted % 600) == 1)
                 {
                     uint32_t d = gCallbackData;
@@ -464,6 +464,20 @@ namespace nfsc::gpu
                 kernel::DumpWaits(2.0);
                 kernel::ReportActivity();
                 probes::Report();
+                // NFSC_WATCH=addr,addr,...: guest words (hex addresses) to log with each report.
+                if (const char* watch = getenv("NFSC_WATCH"))
+                {
+                    char line[512]; int n = 0;
+                    for (const char* p = watch; *p && n < 440;)
+                    {
+                        char* end;
+                        unsigned long a = strtoul(p, &end, 16);
+                        if (end == p) break;
+                        n += snprintf(line + n, sizeof(line) - n, " [%08lX]=%08X", a, guest::load32(uint32_t(a)));
+                        p = *end ? end + 1 : end;
+                    }
+                    log("watch:%s", line);
+                }
             }
         }
     }

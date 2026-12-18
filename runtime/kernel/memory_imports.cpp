@@ -92,7 +92,7 @@ namespace
         return it->first + it->second.size > address;
     }
 
-    bool debugMemory() { static bool on = std::getenv("NFSC_MEM_DEBUG") != nullptr; return on; }
+    bool debugMemory() { static bool on = nfsc::EnvFlag("NFSC_MEM_DEBUG"); return on; }
 
     void zero(uint32_t address, uint32_t size)
     {
