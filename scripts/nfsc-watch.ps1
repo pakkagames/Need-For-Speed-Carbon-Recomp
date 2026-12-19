@@ -13,7 +13,9 @@ while ($true) {
         if ($t -ne $last -and ((Get-Date).ToUniversalTime() - $t).TotalSeconds -gt 3) {
             $last = $t
             "$(Get-Date -Format 'HH:mm:ss') building source from $t" | Set-Content $State
-            & $Build -NoPause
+            # Each build runs in a fresh PowerShell process, so nothing one run leaves behind (types it
+            # loaded, a transcript it didn't stop) can block the next.
+            Start-Process -FilePath "powershell.exe" -ArgumentList @("-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "`"$Build`"", "-NoPause") -Wait -NoNewWindow
             "$(Get-Date -Format 'HH:mm:ss') idle (last source $t)" | Set-Content $State
         }
     }

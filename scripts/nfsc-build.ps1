@@ -140,6 +140,7 @@ try {
         if ($m) { $xs = [int]$m.Matches[0].Groups[1].Value }
         Step "Running the game in Xenia Canary for comparison ($xs s)"
         & (Join-Path $Repo "scripts\xenia-run.ps1") -Root $Root -Iso $isoFile.FullName -Seconds $xs
+        Stop-Transcript -ErrorAction SilentlyContinue | Out-Null
         return
     }
     $xr = Join-Path $Repo "tools\XenonRecomp"
