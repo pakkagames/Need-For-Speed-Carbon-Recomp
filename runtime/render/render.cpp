@@ -916,7 +916,7 @@ namespace nfsc::render
             for (uint32_t i = 0; i < d.interpolatorCount && i < 16; i++)
                 for (int c = 0; c < 4; c++)
                     s.r[i][c] = bary[0] * v[0]->interpolators[i][c] + bary[1] * v[1]->interpolators[i][c] + bary[2] * v[2]->interpolators[i][c];
-            if (pixelDebugOn())
+            if (pixelDebugOn() && x >= 160 && x < 1120 && y >= 160 && y < 560)  // a pixel well inside the screen
             {
                 static std::mutex dl; static std::unordered_map<uint64_t, bool> seen;
                 std::lock_guard g(dl);
