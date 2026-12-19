@@ -61,6 +61,11 @@ namespace nfsc::render
         std::unordered_map<uint64_t, std::shared_ptr<Program>> gPrograms;
         std::shared_ptr<Program> gVertexShader, gPixelShader;
 
+        // NFSC_PIXEL_DEBUG=1: for the first pixel of each distinct shader pair, log the pixel shader's
+        // inputs, every texture fetch (coordinates, texture, result) and its output.
+        thread_local bool tDebugPixel = false;
+        bool pixelDebugOn() { static bool on = [] { const char* v = std::getenv("NFSC_PIXEL_DEBUG"); return v && v[0] == '1'; }(); return on; }
+
         // ---- EDRAM ----
         constexpr uint32_t kTiles = 2048, kTileSamples = 80 * 16;
         std::vector<uint32_t> gEdram(kTiles * kTileSamples);
@@ -492,7 +497,16 @@ namespace nfsc::render
             {
                 Float4 out{ { 0, 0, 0, 0 } };
                 const TextureInfo& t = textures[fetchConstant & 31];
-                if (!t.ok) { out[3] = 1; return out; }
+                if (!t.ok)
+                {
+                    out[3] = 1;
+                    if (tDebugPixel) log("pixel debug:   tfetch slot %u: no texture", fetchConstant & 31);
+                    return out;
+                }
+                struct DebugOut { const Float4& o; uint32_t slot; const TextureInfo& t; float u, v;
+                    ~DebugOut() { if (tDebugPixel) log("pixel debug:   tfetch slot %u fmt %u %ux%u base 0x%08X at (%.3f, %.3f) -> (%.3f %.3f %.3f %.3f)",
+                        slot, uint32_t(t.fetch.format), t.width, t.height, t.base, u, v, o[0], o[1], o[2], o[3]); } }
+                    dbg{ out, fetchConstant & 31, t, uv[0], uv[1] };
                 float u = uv[0], v = uv[1];
                 if (!op.attributes.unnormalized_coordinates) { u *= float(t.width); v *= float(t.height); }
                 u += op.attributes.offset_x; v += op.attributes.offset_y;
@@ -798,6 +812,7 @@ namespace nfsc::render
         struct DrawState
         {
             uint32_t pitch, colorBase, depthBase, colorFormat;
+            uint64_t vsHash;
             bool depthTest, depthWrite; uint32_t depthFunc;
             reg::RB_BLENDCONTROL blend; bool blendOn;
             uint32_t colorMask;
@@ -844,7 +859,27 @@ namespace nfsc::render
             for (uint32_t i = 0; i < d.interpolatorCount && i < 16; i++)
                 for (int c = 0; c < 4; c++)
                     s.r[i][c] = bary[0] * v[0]->interpolators[i][c] + bary[1] * v[1]->interpolators[i][c] + bary[2] * v[2]->interpolators[i][c];
+            if (pixelDebugOn())
+            {
+                static std::mutex dl; static std::unordered_map<uint64_t, bool> seen;
+                std::lock_guard g(dl);
+                uint64_t key = ps.hash ^ (d.vsHash * 31);
+                if (seen.size() < 60 && seen.emplace(key, true).second)
+                {
+                    tDebugPixel = true;
+                    log("pixel debug: ps %016llX vs %016llX at %d,%d (rt format %u, blend %u)", (unsigned long long)ps.hash,
+                        (unsigned long long)d.vsHash, x, y, d.colorFormat, uint32_t(d.blendOn));
+                    for (uint32_t i = 0; i < d.interpolatorCount && i < 8; i++)
+                        log("pixel debug:   in r%u = (%.3f %.3f %.3f %.3f)", i, s.r[i][0], s.r[i][1], s.r[i][2], s.r[i][3]);
+                }
+            }
             Run(ps, env, s);
+            if (tDebugPixel)
+            {
+                tDebugPixel = false;
+                log("pixel debug:   out = (%.3f %.3f %.3f %.3f)%s", s.colors[0][0], s.colors[0][1], s.colors[0][2], s.colors[0][3],
+                    s.killed ? " killed" : "");
+            }
             if (s.killed) return false;
             float color[4] = { s.colors[0][0], s.colors[0][1], s.colors[0][2], s.colors[0][3] };
             if (d.alphaTest && !compare(d.alphaFunc, color[3], d.alphaRef)) return false;
@@ -1050,6 +1085,7 @@ namespace nfsc::render
         auto ci = regAs<reg::RB_COLOR_INFO>(XE_GPU_REG_RB_COLOR_INFO);
         d.colorBase = ci.color_base | (ci.color_base_bit_11 << 11);
         d.colorFormat = uint32_t(ci.color_format);
+        d.vsHash = vs ? vs->hash : 0;
         {
             static std::mutex fl; static bool seen[16] = {};
             std::lock_guard g(fl);
