@@ -776,9 +776,41 @@ namespace nfsc::render
             if (copyControl.copy_command != xn::CopyCommand::kNull && copyControl.copy_command != xn::CopyCommand::kConstantOne &&
                 copyControl.copy_command != xn::CopyCommand::kNull && destBase)
             {
-                Image& image = gResolved[destBase & 0x1FFFFFFF];
-                image.width = dPitch; image.height = dHeight;
-                image.rgba.assign(size_t(dPitch) * dHeight, 0xFF000000);
+                // With predicated tiling, Direct3D resolves each tile with the destination base moved down
+                // to that tile's first row (whole 32-row tile groups, so the offset is linear in rows).
+                // Put such a resolve into the picture of the surface it belongs to.
+                uint32_t key = destBase & 0x1FFFFFFF;
+                int rowOffset = 0;
+                uint32_t bppBytes = wide ? 8 : (destFormat == xn::TextureFormat::k_5_6_5 ? 2 : 4);
+                if (!gResolved.count(key))
+                {
+                    auto above = gResolved.upper_bound(key);
+                    if (above != gResolved.begin())
+                    {
+                        --above;
+                        uint32_t delta = key - above->first, rowBytes = pitchAligned * bppBytes;
+                        if (above->second.width == dPitch && rowBytes && delta % rowBytes == 0 &&
+                            delta / rowBytes < above->second.height)
+                        {
+                            rowOffset = int(delta / rowBytes);
+                            key = above->first;
+                        }
+                    }
+                }
+                {
+                    static int logged = 0;
+                    if (logged++ < 60)
+                        log("render: resolve %d,%d..%d,%d (window offset %d,%d) to 0x%08X pitch %u height %u format %u%s",
+                            x0, y0, x1, y1, int(windowOffset.window_x_offset), int(windowOffset.window_y_offset), destBase, dPitch,
+                            dHeight, uint32_t(destFormat), rowOffset ? " (a lower tile of an earlier surface)" : "");
+                }
+                Image& image = gResolved[key];
+                // Keep what earlier resolves wrote: each tile fills only its own rows.
+                if (rowOffset == 0 && (image.width != dPitch || image.height != dHeight || image.rgba.size() != size_t(dPitch) * dHeight))
+                {
+                    image.width = dPitch; image.height = dHeight;
+                    image.rgba.assign(size_t(dPitch) * dHeight, 0xFF000000);
+                }
                 uint32_t endian = uint32_t(destInfo.copy_dest_endian) & 3;
                 bool swapRB = destInfo.copy_dest_swap;
                 auto destFormat = xn::TextureFormat(uint32_t(destInfo.copy_dest_format));
@@ -801,7 +833,8 @@ namespace nfsc::render
                         if (dx < 0 || dy < 0 || uint32_t(dx) >= dPitch || uint32_t(dy) >= dHeight) continue;
                         // The picture for the screen keeps the colours as rendered: the red/blue swap only
                         // changes the byte order in memory (the display controller reads it back that way).
-                        image.rgba[size_t(dy) * dPitch + dx] = packColor(c);
+                        if (uint32_t(dy + rowOffset) < image.height && uint32_t(dx) < image.width)
+                            image.rgba[size_t(dy + rowOffset) * image.width + dx] = packColor(c);
                         if (swapRB) std::swap(c[0], c[2]);
                         uint32_t words[2] = { 0, 0 };
                         switch (destFormat)
