@@ -195,3 +195,32 @@ PPC_FUNC(sub_825D1C98)
         it->second = state;
     }
 }
+
+// Debug: the game's per-frame task list (sub_82448338 calls vtable slot 4 of each object in it:
+// count at +4, object pointers from +8). Log the objects' vtables whenever the set changes, to see
+// which game tasks are active while loading and after it stalls.
+extern "C" PPC_FUNC(__imp__sub_82448338);
+PPC_FUNC(sub_82448338)
+{
+    uint32_t list = ctx.r3.u32;
+    {
+        static std::mutex lock;
+        static std::string last;
+        uint32_t count = PPC_LOAD_U32(list + 4);
+        std::string now;
+        char buf[24];
+        for (uint32_t i = 0; i < count && i < 32; i++)
+        {
+            uint32_t object = PPC_LOAD_U32(list + 8 + i * 4);
+            std::snprintf(buf, sizeof buf, " %08X", object ? PPC_LOAD_U32(object) : 0);
+            now += buf;
+        }
+        std::lock_guard g(lock);
+        if (now != last)
+        {
+            nfsc::log("tasks: list 0x%08X, %u active, vtables:%s", list, count, now.c_str());
+            last = now;
+        }
+    }
+    __imp__sub_82448338(ctx, base);
+}
