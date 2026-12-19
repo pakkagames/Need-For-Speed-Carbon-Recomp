@@ -326,7 +326,8 @@ namespace nfsc::render
         struct TextureInfo
         {
             xn::xe_gpu_texture_fetch_t fetch;
-            uint32_t width, height, blockWidth, bytesPerBlockLog2, pitchBlocks, base;
+            uint32_t width, height, depth, blockWidth, bytesPerBlockLog2, pitchBlocks, base;
+            uint32_t dimension, heightBlocksAligned;  // 0 1D, 1 2D, 2 3D, 3 cube
             bool compressed, tiled, ok;
         };
 
@@ -338,8 +339,19 @@ namespace nfsc::render
             uint32_t dwords[6];
             for (int i = 0; i < 6; i++) dwords[i] = reg(r + i);
             std::memcpy(&t.fetch, dwords, sizeof dwords);
-            t.width = t.fetch.size_2d.width + 1;
-            t.height = t.fetch.size_2d.height + 1;
+            t.dimension = uint32_t(t.fetch.dimension);
+            if (t.dimension == 2)  // 3D: the size fields are packed differently
+            {
+                t.width = t.fetch.size_3d.width + 1;
+                t.height = t.fetch.size_3d.height + 1;
+                t.depth = t.fetch.size_3d.depth + 1;
+            }
+            else
+            {
+                t.width = t.fetch.size_2d.width + 1;
+                t.height = t.fetch.size_2d.height + 1;
+                t.depth = t.dimension == 3 ? 6 : 1;
+            }
             auto format = t.fetch.format;
             t.compressed = format == xn::TextureFormat::k_DXT1 || format == xn::TextureFormat::k_DXT2_3 ||
                            format == xn::TextureFormat::k_DXT4_5 || format == xn::TextureFormat::k_DXN;
@@ -357,6 +369,9 @@ namespace nfsc::render
             uint32_t pitchTexels = t.fetch.pitch << 5;
             t.pitchBlocks = std::max<uint32_t>(32, ((pitchTexels / t.blockWidth) + 31) & ~31u);
             t.base = t.fetch.base_address << 12;
+            // Slices (3D) and faces (cube) follow each other, each padded to 32 block rows (3D: 32x32x4 tiles).
+            uint32_t heightBlocks = (t.height + t.blockWidth - 1) / t.blockWidth;
+            t.heightBlocksAligned = std::max<uint32_t>(32, (heightBlocks + 31) & ~31u);
             t.tiled = t.fetch.tiled;
             t.ok = t.base != 0;
             static std::mutex logLock;
@@ -375,12 +390,24 @@ namespace nfsc::render
             return t;
         }
 
-        Texel sampleTexel(const TextureInfo& t, int x, int y)
+        Texel sampleTexel(const TextureInfo& t, int x, int y, int z = 0)
         {
             Texel texel{ { 1, 0, 1, 1 } };  // magenta for formats not handled yet
             int bx = x / int(t.blockWidth), by = y / int(t.blockWidth);
-            int64_t offset = t.tiled ? xe::gpu::texture_address::Tiled2D(bx, by, t.pitchBlocks, t.bytesPerBlockLog2)
-                                     : (int64_t(by) * t.pitchBlocks + bx) << t.bytesPerBlockLog2;
+            int64_t offset;
+            if (t.dimension == 2)
+            {
+                uint32_t depthAligned = (t.depth + 3) & ~3u;
+                (void)depthAligned;
+                offset = t.tiled ? xe::gpu::texture_address::Tiled3D(bx, by, z, t.pitchBlocks, t.heightBlocksAligned, t.bytesPerBlockLog2)
+                                 : ((int64_t(z) * t.heightBlocksAligned + by) * t.pitchBlocks + bx) << t.bytesPerBlockLog2;
+            }
+            else
+            {
+                offset = t.tiled ? xe::gpu::texture_address::Tiled2D(bx, by, t.pitchBlocks, t.bytesPerBlockLog2)
+                                 : (int64_t(by) * t.pitchBlocks + bx) << t.bytesPerBlockLog2;
+                if (z) offset += (int64_t(z) * t.heightBlocksAligned * t.pitchBlocks) << t.bytesPerBlockLog2;  // cube face
+            }
             const uint8_t* p = physical(t.base + uint32_t(offset));
             decodeTexel(t.fetch.format, p, uint32_t(t.fetch.endianness), x % int(t.blockWidth), y % int(t.blockWidth), texel);
             return texel;
@@ -511,22 +538,52 @@ namespace nfsc::render
                 if (!op.attributes.unnormalized_coordinates) { u *= float(t.width); v *= float(t.height); }
                 u += op.attributes.offset_x; v += op.attributes.offset_y;
                 auto filter = op.attributes.mag_filter == xn::TextureFilter::kUseFetchConst ? t.fetch.mag_filter : op.attributes.mag_filter;
-                Texel texel;
-                if (filter == xn::TextureFilter::kLinear)
+                // The third coordinate: a 3D texture's slice (blended between two), or a cube map's face.
+                int z0 = 0, z1 = 0; float wz = 0;
+                if (t.dimension == 2)
                 {
-                    float fu = u - 0.5f, fv = v - 0.5f;
-                    int x0 = int(std::floor(fu)), y0 = int(std::floor(fv));
-                    float wx = fu - float(x0), wy = fv - float(y0);
-                    Texel s[4];
-                    for (int j = 0; j < 4; j++)
-                        s[j] = sampleTexel(t, wrapCoordinate(x0 + (j & 1), int(t.width), t.fetch.clamp_x),
-                                           wrapCoordinate(y0 + (j >> 1), int(t.height), t.fetch.clamp_y));
-                    for (int c = 0; c < 4; c++)
-                        texel.c[c] = (s[0].c[c] * (1 - wx) + s[1].c[c] * wx) * (1 - wy) + (s[2].c[c] * (1 - wx) + s[3].c[c] * wx) * wy;
+                    float w = (op.attributes.unnormalized_coordinates ? uv[2] : uv[2] * float(t.depth)) - 0.5f;
+                    z0 = int(std::floor(w)); wz = w - float(z0);
+                    z1 = wrapCoordinate(z0 + 1, int(t.depth), t.fetch.clamp_z);
+                    z0 = wrapCoordinate(z0, int(t.depth), t.fetch.clamp_z);
+                    if (filter != xn::TextureFilter::kLinear) { if (wz >= 0.5f) z0 = z1; wz = 0; }
                 }
-                else
-                    texel = sampleTexel(t, wrapCoordinate(int(std::floor(u)), int(t.width), t.fetch.clamp_x),
-                                        wrapCoordinate(int(std::floor(v)), int(t.height), t.fetch.clamp_y));
+                else if (t.dimension == 3)
+                {
+                    // After the shader's cube instruction, x and y are in [1, 2) on the face (Xenia's
+                    // convention), and z is the face index.
+                    z0 = z1 = std::clamp(int(uv[2]), 0, 5);
+                    if (!op.attributes.unnormalized_coordinates)
+                    {
+                        u = (uv[0] - 1.0f) * float(t.width) + op.attributes.offset_x;
+                        v = (uv[1] - 1.0f) * float(t.height) + op.attributes.offset_y;
+                    }
+                }
+                auto sample2d = [&](int z) {
+                    Texel r;
+                    if (filter == xn::TextureFilter::kLinear)
+                    {
+                        float fu = u - 0.5f, fv = v - 0.5f;
+                        int x0 = int(std::floor(fu)), y0 = int(std::floor(fv));
+                        float wx = fu - float(x0), wy = fv - float(y0);
+                        Texel s[4];
+                        for (int j = 0; j < 4; j++)
+                            s[j] = sampleTexel(t, wrapCoordinate(x0 + (j & 1), int(t.width), t.fetch.clamp_x),
+                                               wrapCoordinate(y0 + (j >> 1), int(t.height), t.fetch.clamp_y), z);
+                        for (int c = 0; c < 4; c++)
+                            r.c[c] = (s[0].c[c] * (1 - wx) + s[1].c[c] * wx) * (1 - wy) + (s[2].c[c] * (1 - wx) + s[3].c[c] * wx) * wy;
+                    }
+                    else
+                        r = sampleTexel(t, wrapCoordinate(int(std::floor(u)), int(t.width), t.fetch.clamp_x),
+                                        wrapCoordinate(int(std::floor(v)), int(t.height), t.fetch.clamp_y), z);
+                    return r;
+                };
+                Texel texel = sample2d(z0);
+                if (wz > 0 && z1 != z0)
+                {
+                    Texel b = sample2d(z1);
+                    for (int c = 0; c < 4; c++) texel.c[c] = texel.c[c] * (1 - wz) + b.c[c] * wz;
+                }
                 // The fetch constant's swizzle: 3 bits per component (0-3 = channel, 4 = 0, 5 = 1).
                 for (int i = 0; i < 4; i++)
                 {
