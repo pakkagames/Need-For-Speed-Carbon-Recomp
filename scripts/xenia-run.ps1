@@ -66,6 +66,14 @@ public static class NfscInput {
         System.Threading.Thread.Sleep(holdMs);
         keybd_event(vk, 0, 2, UIntPtr.Zero);
     }
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint flags, int dx, int dy, uint data, UIntPtr extra);
+    // Left click at a point given relative to the window's top-left corner (as in the screenshots).
+    public static void ClickAt(IntPtr h, int x, int y) {
+        RECT r; GetWindowRect(h, out r);
+        SetCursorPos(r.Left + x, r.Top + y); System.Threading.Thread.Sleep(80);
+        mouse_event(2, 0, 0, 0, UIntPtr.Zero); System.Threading.Thread.Sleep(80); mouse_event(4, 0, 0, 0, UIntPtr.Zero);
+    }
     public static byte VkFor(char ch) { return (byte)(VkKeyScan(ch) & 0xFF); }
     // Clicks a button with the given caption in any visible dialog of the process. True if it did.
     public static bool ClickDialogButton(uint pid, string caption) {
@@ -121,7 +129,7 @@ while (-not $p.HasExited -and ((Get-Date) - $started).TotalSeconds -lt $Seconds)
         Shot $n $p; $n++; $lastShot = Get-Date
     }
     # Keys run one per loop pass, so screenshots keep coming during "wait" lines.
-    if ((Test-Path $keys) -and $queue.Count -eq 0) {
+    if (Test-Path $keys) {
         $queue = [System.Collections.ArrayList]@(Get-Content $keys | ForEach-Object { $_.Trim() } | Where-Object { $_ })
         Remove-Item $keys -ErrorAction SilentlyContinue
     }
@@ -129,6 +137,12 @@ while (-not $p.HasExited -and ((Get-Date) - $started).TotalSeconds -lt $Seconds)
         $line = $queue[0]; $queue.RemoveAt(0)
         if ($line -eq "quit") { Stop-Process -Id $p.Id -Force; break }
         if ($line -match '^wait\s+(\d+)') { $nextKey = (Get-Date).AddSeconds([int]$Matches[1]) }
+        elseif ($line -match '^click\s+(\d+)\s+(\d+)') {
+            $p.Refresh(); [NfscInput]::Focus($p.MainWindowHandle) | Out-Null
+            [NfscInput]::ClickAt($p.MainWindowHandle, [int]$Matches[1], [int]$Matches[2])
+            Add-Content (Join-Path $Root "xenia-keys-done.txt") "$(Get-Date -Format 'HH:mm:ss') $line"
+            $nextKey = (Get-Date).AddMilliseconds(600)
+        }
         else {
             # A key: one character, or enter / esc / tab / up / down / left / right; "hold N" after it holds N ms.
             $hold = 250
