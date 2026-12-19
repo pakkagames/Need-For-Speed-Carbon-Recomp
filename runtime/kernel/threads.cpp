@@ -466,8 +466,8 @@ PPC_FUNC(__imp__NtYieldExecution)
 }
 
 // Priorities and affinity: accepted and ignored; the host scheduler decides.
-PPC_FUNC(__imp__KeSetBasePriorityThread) { ctx.r3.u64 = 0; }
-PPC_FUNC(__imp__KeQueryBasePriorityThread) { ctx.r3.u64 = 0; }
+PPC_FUNC(__imp__KeSetBasePriorityThread) { NFSC_IMPORT_CALL(KeSetBasePriorityThread); ctx.r3.u64 = 0; }
+PPC_FUNC(__imp__KeQueryBasePriorityThread) { NFSC_IMPORT_CALL(KeQueryBasePriorityThread); ctx.r3.u64 = 0; }
 // KeSetAffinityThread(KTHREAD* thread, KAFFINITY affinity, KAFFINITY* previous): moves the thread "onto"
 // the lowest CPU in the mask by changing the processor number in its KPCR. The host scheduler still
 // decides where it runs, but code that reads the processor number (KPCR + 0x10C) sees the right CPU:
@@ -496,7 +496,7 @@ PPC_FUNC(__imp__KeSetAffinityThread)
     }
     ctx.r3.u64 = 0;
 }
-PPC_FUNC(__imp__KeSetDisableBoostThread) { ctx.r3.u64 = 0; }
+PPC_FUNC(__imp__KeSetDisableBoostThread) { NFSC_IMPORT_CALL(KeSetDisableBoostThread); ctx.r3.u64 = 0; }
 
 // NTSTATUS ObLookupThreadByThreadId(DWORD ThreadId, KTHREAD** Thread)
 PPC_FUNC(__imp__ObLookupThreadByThreadId)

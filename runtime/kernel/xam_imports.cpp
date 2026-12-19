@@ -267,7 +267,7 @@ namespace
 }
 
 // XamUserGetSigninState(user): 1 = signed in locally.
-PPC_FUNC(__imp__XamUserGetSigninState) { ctx.r3.u64 = ctx.r3.u32 == 0 ? 1 : 0; }
+PPC_FUNC(__imp__XamUserGetSigninState) { NFSC_IMPORT_CALL(XamUserGetSigninState); ctx.r3.u64 = ctx.r3.u32 == 0 ? 1 : 0; }
 
 // XamUserGetXUID(user, type, XUID* out)
 PPC_FUNC(__imp__XamUserGetXUID)
@@ -340,7 +340,7 @@ PPC_FUNC(__imp__XamUserReadProfileSettings)
 }
 
 // XamUserWriteProfileSettings(title, user, count, settings, XOVERLAPPED*): accepted, not stored yet.
-PPC_FUNC(__imp__XamUserWriteProfileSettings) { ctx.r3.u64 = completeOverlapped(ctx.r7.u32, kErrorSuccess); }
+PPC_FUNC(__imp__XamUserWriteProfileSettings) { NFSC_IMPORT_CALL(XamUserWriteProfileSettings); ctx.r3.u64 = completeOverlapped(ctx.r7.u32, kErrorSuccess); }
 
 // ---- Notifications ----
 // A listener is a manual-reset event plus a queue. A notification id's area is id >> 25 (system = 0,
@@ -428,10 +428,10 @@ PPC_FUNC(__imp__XamLoaderGetLaunchDataSize)
     ctx.r3.u64 = kErrorNotFound;
 }
 
-PPC_FUNC(__imp__XamLoaderGetLaunchData) { ctx.r3.u64 = kErrorNotFound; }
+PPC_FUNC(__imp__XamLoaderGetLaunchData) { NFSC_IMPORT_CALL(XamLoaderGetLaunchData); ctx.r3.u64 = kErrorNotFound; }
 
 // XamGetSystemVersion: a late 2.0 dashboard.
-PPC_FUNC(__imp__XamGetSystemVersion) { ctx.r3.u64 = 0x20096B00; }
+PPC_FUNC(__imp__XamGetSystemVersion) { NFSC_IMPORT_CALL(XamGetSystemVersion); ctx.r3.u64 = 0x20096B00; }
 
 // XamShowDeviceSelectorUI(user, contentType, flags, totalRequested (64-bit), DWORD* deviceId, XOVERLAPPED*):
 // picks the hard drive without showing anything.

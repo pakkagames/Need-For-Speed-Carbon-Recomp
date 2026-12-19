@@ -184,7 +184,7 @@ PPC_FUNC(__imp__XamContentClose)
 }
 
 // XamContentFlush(rootName, XOVERLAPPED*): files are written straight through.
-PPC_FUNC(__imp__XamContentFlush) { ctx.r3.u64 = complete(ctx.r4.u32, kSuccess); }
+PPC_FUNC(__imp__XamContentFlush) { NFSC_IMPORT_CALL(XamContentFlush); ctx.r3.u64 = complete(ctx.r4.u32, kSuccess); }
 
 // XamContentDelete(user, XCONTENT_DATA*, XOVERLAPPED*)
 PPC_FUNC(__imp__XamContentDelete)

@@ -380,8 +380,8 @@ PPC_FUNC(__imp__XMAReleaseContext)
     gXma.erase(ctx.r3.u32);
     ctx.r3.u64 = 0;
 }
-PPC_FUNC(__imp__XMAEnableContext) { editContext(ctx.r3.u32, [&] { gXma[ctx.r3.u32].enabled = true; }); ctx.r3.u64 = 0; }
-PPC_FUNC(__imp__XMADisableContext) { editContext(ctx.r3.u32, [&] { gXma[ctx.r3.u32].enabled = false; }); ctx.r3.u64 = 0; }
+PPC_FUNC(__imp__XMAEnableContext) { NFSC_IMPORT_CALL(XMAEnableContext); editContext(ctx.r3.u32, [&] { gXma[ctx.r3.u32].enabled = true; }); ctx.r3.u64 = 0; }
+PPC_FUNC(__imp__XMADisableContext) { NFSC_IMPORT_CALL(XMADisableContext); editContext(ctx.r3.u32, [&] { gXma[ctx.r3.u32].enabled = false; }); ctx.r3.u64 = 0; }
 
 // XMASetInputBuffer0/1(context, buffer, packetCount)
 PPC_FUNC(__imp__XMASetInputBuffer0)
@@ -404,9 +404,9 @@ PPC_FUNC(__imp__XMASetInputBuffer1)
     });
     ctx.r3.u64 = 0;
 }
-PPC_FUNC(__imp__XMASetInputBuffer0Valid) { uint32_t c = ctx.r3.u32; editContext(c, [&] { guest::store32(c, withField(guest::load32(c), 20, 1, 1)); }); ctx.r3.u64 = 0; }
-PPC_FUNC(__imp__XMASetInputBuffer1Valid) { uint32_t c = ctx.r3.u32; editContext(c, [&] { guest::store32(c, withField(guest::load32(c), 21, 1, 1)); }); ctx.r3.u64 = 0; }
-PPC_FUNC(__imp__XMASetOutputBufferValid) { uint32_t c = ctx.r3.u32; editContext(c, [&] { guest::store32(c + 4, withField(guest::load32(c + 4), 31, 1, 1)); }); ctx.r3.u64 = 0; }
+PPC_FUNC(__imp__XMASetInputBuffer0Valid) { NFSC_IMPORT_CALL(XMASetInputBuffer0Valid); uint32_t c = ctx.r3.u32; editContext(c, [&] { guest::store32(c, withField(guest::load32(c), 20, 1, 1)); }); ctx.r3.u64 = 0; }
+PPC_FUNC(__imp__XMASetInputBuffer1Valid) { NFSC_IMPORT_CALL(XMASetInputBuffer1Valid); uint32_t c = ctx.r3.u32; editContext(c, [&] { guest::store32(c, withField(guest::load32(c), 21, 1, 1)); }); ctx.r3.u64 = 0; }
+PPC_FUNC(__imp__XMASetOutputBufferValid) { NFSC_IMPORT_CALL(XMASetOutputBufferValid); uint32_t c = ctx.r3.u32; editContext(c, [&] { guest::store32(c + 4, withField(guest::load32(c + 4), 31, 1, 1)); }); ctx.r3.u64 = 0; }
 PPC_FUNC(__imp__XMASetOutputBufferReadOffset)
 {
     NFSC_IMPORT_CALL(XMASetOutputBufferReadOffset);
@@ -414,11 +414,11 @@ PPC_FUNC(__imp__XMASetOutputBufferReadOffset)
     editContext(c, [&] { guest::store32(c + 36, withField(guest::load32(c + 36), 0, 5, ctx.r4.u32)); });
     ctx.r3.u64 = 0;
 }
-PPC_FUNC(__imp__XMAIsInputBuffer0Valid) { ctx.r3.u64 = field(guest::load32(ctx.r3.u32), 20, 1); }
-PPC_FUNC(__imp__XMAIsInputBuffer1Valid) { ctx.r3.u64 = field(guest::load32(ctx.r3.u32), 21, 1); }
-PPC_FUNC(__imp__XMAIsOutputBufferValid) { ctx.r3.u64 = field(guest::load32(ctx.r3.u32 + 4), 31, 1); }
-PPC_FUNC(__imp__XMAGetOutputBufferReadOffset) { ctx.r3.u64 = guest::load32(ctx.r3.u32 + 36) & 31; }
-PPC_FUNC(__imp__XMAGetOutputBufferWriteOffset) { ctx.r3.u64 = field(guest::load32(ctx.r3.u32), 27, 5); }
+PPC_FUNC(__imp__XMAIsInputBuffer0Valid) { NFSC_IMPORT_CALL(XMAIsInputBuffer0Valid); ctx.r3.u64 = field(guest::load32(ctx.r3.u32), 20, 1); }
+PPC_FUNC(__imp__XMAIsInputBuffer1Valid) { NFSC_IMPORT_CALL(XMAIsInputBuffer1Valid); ctx.r3.u64 = field(guest::load32(ctx.r3.u32), 21, 1); }
+PPC_FUNC(__imp__XMAIsOutputBufferValid) { NFSC_IMPORT_CALL(XMAIsOutputBufferValid); ctx.r3.u64 = field(guest::load32(ctx.r3.u32 + 4), 31, 1); }
+PPC_FUNC(__imp__XMAGetOutputBufferReadOffset) { NFSC_IMPORT_CALL(XMAGetOutputBufferReadOffset); ctx.r3.u64 = guest::load32(ctx.r3.u32 + 36) & 31; }
+PPC_FUNC(__imp__XMAGetOutputBufferWriteOffset) { NFSC_IMPORT_CALL(XMAGetOutputBufferWriteOffset); ctx.r3.u64 = field(guest::load32(ctx.r3.u32), 27, 5); }
 
 namespace
 {
@@ -479,8 +479,8 @@ PPC_FUNC(__imp__XAudioRegisterRenderDriverClient)
     ctx.r3.u64 = 0;
 }
 
-PPC_FUNC(__imp__XAudioUnregisterRenderDriverClient) { gAudioCallback = 0; ctx.r3.u64 = 0; }
-PPC_FUNC(__imp__XAudioSubmitRenderDriverFrame) { ctx.r3.u64 = 0; }
+PPC_FUNC(__imp__XAudioUnregisterRenderDriverClient) { NFSC_IMPORT_CALL(XAudioUnregisterRenderDriverClient); gAudioCallback = 0; ctx.r3.u64 = 0; }
+PPC_FUNC(__imp__XAudioSubmitRenderDriverFrame) { NFSC_IMPORT_CALL(XAudioSubmitRenderDriverFrame); ctx.r3.u64 = 0; }
 
 // Volumes: full volume for every category, nothing changed.
 PPC_FUNC(__imp__XAudioGetVoiceCategoryVolume)

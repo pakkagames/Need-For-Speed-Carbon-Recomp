@@ -48,20 +48,20 @@ PPC_FUNC(__imp__XGetVideoMode)
 }
 
 // Bit 0 widescreen, bit 1 720p or better.
-PPC_FUNC(__imp__VdQueryVideoFlags) { ctx.r3.u64 = 3; }
+PPC_FUNC(__imp__VdQueryVideoFlags) { NFSC_IMPORT_CALL(VdQueryVideoFlags); ctx.r3.u64 = 3; }
 
-PPC_FUNC(__imp__VdInitializeEngines) { ctx.r3.u64 = 1; }
-PPC_FUNC(__imp__VdShutdownEngines) { ctx.r3.u64 = 0; }
-PPC_FUNC(__imp__VdSetDisplayMode) { ctx.r3.u64 = 0; }
-PPC_FUNC(__imp__VdEnableDisableClockGating) { ctx.r3.u64 = 0; }
-PPC_FUNC(__imp__VdCallGraphicsNotificationRoutines) { ctx.r3.u64 = 0; }
-PPC_FUNC(__imp__VdSetSystemCommandBufferGpuIdentifierAddress) { ctx.r3.u64 = 0; }
-PPC_FUNC(__imp__VdSetSystemCommandBuffer) { ctx.r3.u64 = 0; }
-PPC_FUNC(__imp__VdQuerySystemCommandBuffer) { ctx.r3.u64 = 0; }
-PPC_FUNC(__imp__VdRetrainEDRAM) { ctx.r3.u64 = 0; }
-PPC_FUNC(__imp__VdRetrainEDRAMWorker) { ctx.r3.u64 = 0; }
-PPC_FUNC(__imp__VdIsHSIOTrainingSucceeded) { ctx.r3.u64 = 1; }
-PPC_FUNC(__imp__VdInitializeScalerCommandBuffer) { ctx.r3.u64 = 0; }
+PPC_FUNC(__imp__VdInitializeEngines) { NFSC_IMPORT_CALL(VdInitializeEngines); ctx.r3.u64 = 1; }
+PPC_FUNC(__imp__VdShutdownEngines) { NFSC_IMPORT_CALL(VdShutdownEngines); ctx.r3.u64 = 0; }
+PPC_FUNC(__imp__VdSetDisplayMode) { NFSC_IMPORT_CALL(VdSetDisplayMode); ctx.r3.u64 = 0; }
+PPC_FUNC(__imp__VdEnableDisableClockGating) { NFSC_IMPORT_CALL(VdEnableDisableClockGating); ctx.r3.u64 = 0; }
+PPC_FUNC(__imp__VdCallGraphicsNotificationRoutines) { NFSC_IMPORT_CALL(VdCallGraphicsNotificationRoutines); ctx.r3.u64 = 0; }
+PPC_FUNC(__imp__VdSetSystemCommandBufferGpuIdentifierAddress) { NFSC_IMPORT_CALL(VdSetSystemCommandBufferGpuIdentifierAddress); ctx.r3.u64 = 0; }
+PPC_FUNC(__imp__VdSetSystemCommandBuffer) { NFSC_IMPORT_CALL(VdSetSystemCommandBuffer); ctx.r3.u64 = 0; }
+PPC_FUNC(__imp__VdQuerySystemCommandBuffer) { NFSC_IMPORT_CALL(VdQuerySystemCommandBuffer); ctx.r3.u64 = 0; }
+PPC_FUNC(__imp__VdRetrainEDRAM) { NFSC_IMPORT_CALL(VdRetrainEDRAM); ctx.r3.u64 = 0; }
+PPC_FUNC(__imp__VdRetrainEDRAMWorker) { NFSC_IMPORT_CALL(VdRetrainEDRAMWorker); ctx.r3.u64 = 0; }
+PPC_FUNC(__imp__VdIsHSIOTrainingSucceeded) { NFSC_IMPORT_CALL(VdIsHSIOTrainingSucceeded); ctx.r3.u64 = 1; }
+PPC_FUNC(__imp__VdInitializeScalerCommandBuffer) { NFSC_IMPORT_CALL(VdInitializeScalerCommandBuffer); ctx.r3.u64 = 0; }
 
 // void VdGetSystemCommandBuffer(void** Buffer, DWORD* Value)
 PPC_FUNC(__imp__VdGetSystemCommandBuffer)
@@ -165,11 +165,11 @@ PPC_FUNC(__imp__VdSwap)
 // ---- Console settings ----
 
 // DWORD XGetAVPack(): 6 = HDMI.
-PPC_FUNC(__imp__XGetAVPack) { ctx.r3.u64 = 6; }
+PPC_FUNC(__imp__XGetAVPack) { NFSC_IMPORT_CALL(XGetAVPack); ctx.r3.u64 = 6; }
 // DWORD XGetGameRegion(): North America.
-PPC_FUNC(__imp__XGetGameRegion) { ctx.r3.u64 = 0x00FF; }
+PPC_FUNC(__imp__XGetGameRegion) { NFSC_IMPORT_CALL(XGetGameRegion); ctx.r3.u64 = 0x00FF; }
 // DWORD XGetLanguage(): 1 = English.
-PPC_FUNC(__imp__XGetLanguage) { ctx.r3.u64 = 1; }
+PPC_FUNC(__imp__XGetLanguage) { NFSC_IMPORT_CALL(XGetLanguage); ctx.r3.u64 = 1; }
 
 // NTSTATUS ExGetXConfigSetting(WORD Category, WORD Setting, void* Buffer, WORD Size, WORD* RequiredSize)
 // Known settings get real values; anything else reads as zeros, which means "default" for most.

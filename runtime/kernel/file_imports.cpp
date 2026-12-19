@@ -779,5 +779,5 @@ PPC_FUNC(__imp__ObDeleteSymbolicLink)
 }
 
 // The file-system cache size: accepted and reported back.
-PPC_FUNC(__imp__FscSetCacheElementCount) { ctx.r3.u64 = STATUS_SUCCESS; }
-PPC_FUNC(__imp__FscGetCacheElementCount) { ctx.r3.u64 = 64; }
+PPC_FUNC(__imp__FscSetCacheElementCount) { NFSC_IMPORT_CALL(FscSetCacheElementCount); ctx.r3.u64 = STATUS_SUCCESS; }
+PPC_FUNC(__imp__FscGetCacheElementCount) { NFSC_IMPORT_CALL(FscGetCacheElementCount); ctx.r3.u64 = 64; }

@@ -372,12 +372,12 @@ PPC_FUNC(__imp__RtlTryEnterCriticalSection)
 }
 
 // Spin locks: KIRQL KfAcquireSpinLock(KSPIN_LOCK*) and friends. IRQLs don't mean anything here.
-PPC_FUNC(__imp__KfAcquireSpinLock) { lockFor(ctx.r3.u32).lock(); ctx.r3.u64 = 0; }
-PPC_FUNC(__imp__KfReleaseSpinLock) { lockFor(ctx.r3.u32).unlock(); }
-PPC_FUNC(__imp__KeAcquireSpinLockAtRaisedIrql) { lockFor(ctx.r3.u32).lock(); }
-PPC_FUNC(__imp__KeReleaseSpinLockFromRaisedIrql) { lockFor(ctx.r3.u32).unlock(); }
-PPC_FUNC(__imp__KeTryToAcquireSpinLockAtRaisedIrql) { ctx.r3.u64 = lockFor(ctx.r3.u32).try_lock() ? 1 : 0; }
-PPC_FUNC(__imp__KeRaiseIrqlToDpcLevel) { ctx.r3.u64 = 0; }
-PPC_FUNC(__imp__KfLowerIrql) { }
-PPC_FUNC(__imp__KeEnterCriticalRegion) { }
-PPC_FUNC(__imp__KeLeaveCriticalRegion) { }
+PPC_FUNC(__imp__KfAcquireSpinLock) { NFSC_IMPORT_CALL(KfAcquireSpinLock); lockFor(ctx.r3.u32).lock(); ctx.r3.u64 = 0; }
+PPC_FUNC(__imp__KfReleaseSpinLock) { NFSC_IMPORT_CALL(KfReleaseSpinLock); lockFor(ctx.r3.u32).unlock(); }
+PPC_FUNC(__imp__KeAcquireSpinLockAtRaisedIrql) { NFSC_IMPORT_CALL(KeAcquireSpinLockAtRaisedIrql); lockFor(ctx.r3.u32).lock(); }
+PPC_FUNC(__imp__KeReleaseSpinLockFromRaisedIrql) { NFSC_IMPORT_CALL(KeReleaseSpinLockFromRaisedIrql); lockFor(ctx.r3.u32).unlock(); }
+PPC_FUNC(__imp__KeTryToAcquireSpinLockAtRaisedIrql) { NFSC_IMPORT_CALL(KeTryToAcquireSpinLockAtRaisedIrql); ctx.r3.u64 = lockFor(ctx.r3.u32).try_lock() ? 1 : 0; }
+PPC_FUNC(__imp__KeRaiseIrqlToDpcLevel) { NFSC_IMPORT_CALL(KeRaiseIrqlToDpcLevel); ctx.r3.u64 = 0; }
+PPC_FUNC(__imp__KfLowerIrql) { NFSC_IMPORT_CALL(KfLowerIrql); }
+PPC_FUNC(__imp__KeEnterCriticalRegion) { NFSC_IMPORT_CALL(KeEnterCriticalRegion); }
+PPC_FUNC(__imp__KeLeaveCriticalRegion) { NFSC_IMPORT_CALL(KeLeaveCriticalRegion); }
