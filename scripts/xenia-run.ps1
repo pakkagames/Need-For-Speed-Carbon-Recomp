@@ -38,6 +38,18 @@ using System; using System.Text; using System.Runtime.InteropServices; using Sys
 public static class NfscInput {
     [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hwnd, int cmd);
+    [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hwnd);
+    // Windows refuses SetForegroundWindow from a background process unless it just had input;
+    // a lone Alt press counts as input. True when the window really is in front afterwards.
+    public static bool Focus(IntPtr h) {
+        if (GetForegroundWindow() == h) return true;
+        keybd_event(0x12, 0, 0, UIntPtr.Zero); keybd_event(0x12, 0, 2, UIntPtr.Zero);
+        ShowWindow(h, 9); BringWindowToTop(h); SetForegroundWindow(h);
+        System.Threading.Thread.Sleep(100);
+        return GetForegroundWindow() == h;
+    }
     [DllImport("user32.dll")] public static extern short VkKeyScan(char ch);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
     [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc proc, IntPtr lParam);
@@ -101,31 +113,34 @@ Say "Xenia running (pid $($p.Id)) for up to $Seconds s; keys from xenia-keys.txt
 $keys = Join-Path $Root "xenia-keys.txt"
 $started = Get-Date
 $n = 0; $lastShot = (Get-Date).AddSeconds(-10)
+$queue = [System.Collections.ArrayList]@(); $nextKey = Get-Date
 while (-not $p.HasExited -and ((Get-Date) - $started).TotalSeconds -lt $Seconds) {
     if (((Get-Date) - $lastShot).TotalSeconds -ge 4) {
         # Xenia's first-run disclaimer asks whether to open its quickstart guide: answer No.
         if ([NfscInput]::ClickDialogButton([uint32]$p.Id, "No")) { Add-Content (Join-Path $Root "xenia-keys-done.txt") "$(Get-Date -Format 'HH:mm:ss') dismissed a dialog" }
         Shot $n $p; $n++; $lastShot = Get-Date
     }
-    if (Test-Path $keys) {
-        $lines = Get-Content $keys
+    # Keys run one per loop pass, so screenshots keep coming during "wait" lines.
+    if ((Test-Path $keys) -and $queue.Count -eq 0) {
+        $queue = [System.Collections.ArrayList]@(Get-Content $keys | ForEach-Object { $_.Trim() } | Where-Object { $_ })
         Remove-Item $keys -ErrorAction SilentlyContinue
-        foreach ($line in $lines) {
-            $line = $line.Trim()
-            if (-not $line) { continue }
-            if ($line -eq "quit") { Stop-Process -Id $p.Id -Force; break }
-            if ($line -match '^wait\s+(\d+)') { Start-Sleep -Seconds ([int]$Matches[1]); continue }
+    }
+    if ($queue.Count -gt 0 -and (Get-Date) -ge $nextKey) {
+        $line = $queue[0]; $queue.RemoveAt(0)
+        if ($line -eq "quit") { Stop-Process -Id $p.Id -Force; break }
+        if ($line -match '^wait\s+(\d+)') { $nextKey = (Get-Date).AddSeconds([int]$Matches[1]) }
+        else {
             # A key: one character, or enter / esc / tab / up / down / left / right; "hold N" after it holds N ms.
             $hold = 250
             if ($line -match '^(\S+)\s+hold\s+(\d+)$') { $line = $Matches[1]; $hold = [int]$Matches[2] }
             $named = @{ "enter" = 0x0D; "esc" = 0x1B; "tab" = 0x09; "up" = 0x26; "down" = 0x28; "left" = 0x25; "right" = 0x27; "space" = 0x20 }
             $vk = if ($named.ContainsKey($line)) { [byte]$named[$line] } else { [NfscInput]::VkFor($line[0]) }
             $p.Refresh()
-            [NfscInput]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
-            Start-Sleep -Milliseconds 150
-            [NfscInput]::Press($vk, $hold)
-            Add-Content (Join-Path $Root "xenia-keys-done.txt") "$(Get-Date -Format 'HH:mm:ss') $line"
-            Start-Sleep -Milliseconds 600
+            $focused = [NfscInput]::Focus($p.MainWindowHandle)
+            if (-not $focused) { Start-Sleep -Milliseconds 300; $focused = [NfscInput]::Focus($p.MainWindowHandle) }
+            if ($focused) { [NfscInput]::Press($vk, $hold) }
+            Add-Content (Join-Path $Root "xenia-keys-done.txt") "$(Get-Date -Format 'HH:mm:ss') $line$(if (-not $focused) { ' (SKIPPED: Xenia window not in front)' })"
+            $nextKey = (Get-Date).AddMilliseconds(600)
         }
     }
     Start-Sleep -Milliseconds 300
@@ -133,9 +148,6 @@ while (-not $p.HasExited -and ((Get-Date) - $started).TotalSeconds -lt $Seconds)
 if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
 Say "Xenia stopped after $([int]((Get-Date) - $started).TotalSeconds) s"
 
-# ---- Summary: file and system activity from the log ----
-if (Test-Path $log) {
-    Select-String -Path $log -Pattern "NtCreateFile|NtOpenFile|XamContent|XMA|XAudio|NtQueueApc|XNotify|XMsg|Vd[A-Z]" |
-        ForEach-Object { $_.Line } | Select-Object -Last 20000 | Set-Content (Join-Path $Root "xenia-summary.txt")
-}
+# ---- Summary: compact report from the (very large) log ----
+if (Test-Path $log) { & (Join-Path $PSScriptRoot "xenia-filter.ps1") -Root $Root }
 Say "DONE"

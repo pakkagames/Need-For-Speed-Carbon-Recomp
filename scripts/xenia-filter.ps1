@@ -21,7 +21,7 @@ public static class XeFilter {
         if (line.Length > 400) line = line.Substring(0, 400);
         var m = call.Match(line);
         if (m.Success) { string k = m.Groups[1].Value; long c; counts.TryGetValue(k, out c); counts[k] = c + 1; }
-        if ((line.IndexOf("NtCreateFile") >= 0 || line.IndexOf("NtOpenFile") >= 0 || line.IndexOf("XamContent") >= 0 || line.IndexOf("ExCreateThread") >= 0 || line.IndexOf("NtQueueApc") >= 0 || line.IndexOf("XNotify") >= 0 || line.IndexOf("XMsg") >= 0 || line.IndexOf("File") >= 0 && line.IndexOf("ound") >= 0) && fileLines < 30000) {
+        if ((line.IndexOf("NtCreateFile") >= 0 || line.IndexOf("NtOpenFile") >= 0 || line.IndexOf("XamContent") >= 0 || line.IndexOf("ExCreateThread") >= 0 || line.IndexOf("NtQueueApc") >= 0 || (line.IndexOf("XNotify") >= 0 && line.IndexOf("XNotifyGetNext") < 0) || line.IndexOf("XMsg") >= 0 || line.IndexOf("File") >= 0 && line.IndexOf("ound") >= 0) && fileLines < 30000) {
           w.WriteLine(n + ": " + line); fileLines++;
         }
         if (n % block == 0) {
