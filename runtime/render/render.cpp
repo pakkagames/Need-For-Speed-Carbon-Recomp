@@ -664,10 +664,12 @@ namespace nfsc::render
                     {
                         const float* src = colorOf(edramPixel(base, pitch, x, y));
                         float c[4] = { src[0] * scale, src[1] * scale, src[2] * scale, src[3] };
-                        if (swapRB) std::swap(c[0], c[2]);
                         int dx = x, dy = y;  // the destination keeps the rectangle's position
                         if (dx < 0 || dy < 0 || uint32_t(dx) >= dPitch || uint32_t(dy) >= dHeight) continue;
+                        // The picture for the screen keeps the colours as rendered: the red/blue swap only
+                        // changes the byte order in memory (the display controller reads it back that way).
                         image.rgba[size_t(dy) * dPitch + dx] = packColor(c);
+                        if (swapRB) std::swap(c[0], c[2]);
                         uint32_t words[2] = { 0, 0 };
                         switch (destFormat)
                         {
