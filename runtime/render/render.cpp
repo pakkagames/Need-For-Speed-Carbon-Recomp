@@ -135,8 +135,12 @@ namespace nfsc::render
         }
 
         // A tile is 80x16 32-bit samples; 64-bit pixels take two samples, so a tile holds 40x16 of them.
-        uint32_t* edramPixel(uint32_t baseTile, uint32_t pitch, int x, int y, bool wide = false)
+        // With MSAA the hardware stores 2 (2x: vertically) or 4 (4x: 2x2) samples per pixel, so a surface
+        // takes 2 or 4 times the EDRAM and surfaces sharing EDRAM overlap differently. Only sample 0 is
+        // kept here, but at the hardware's position so that overlaps match.
+        uint32_t* edramPixel(uint32_t baseTile, uint32_t pitch, int x, int y, bool wide = false, uint32_t msaa = 0)
         {
+            if (msaa >= 1) { y *= 2; if (msaa >= 2) { x *= 2; pitch *= 2; } }
             uint32_t perTile = wide ? 40 : 80;
             uint32_t tilesPerRow = std::max<uint32_t>(1, (pitch + perTile - 1) / perTile);
             uint32_t tile = (baseTile + uint32_t(y / 16) * tilesPerRow + uint32_t(x) / perTile) % kTiles;
@@ -753,6 +757,7 @@ namespace nfsc::render
             auto copyControl = regAs<reg::RB_COPY_CONTROL>(XE_GPU_REG_RB_COPY_CONTROL);
             auto surface = regAs<reg::RB_SURFACE_INFO>(XE_GPU_REG_RB_SURFACE_INFO);
             uint32_t pitch = std::max<uint32_t>(surface.surface_pitch, 1);
+            uint32_t msaaSamples = uint32_t(surface.msaa_samples);
             bool depth = copyControl.copy_src_select >= 4;
             bool srcWide = false;
             uint32_t base;
@@ -849,13 +854,13 @@ namespace nfsc::render
                         if (depth)
                         {
                             // Depth is kept as D24S8 words, not in the colour shadow.
-                            rawDepth = *edramPixel(base, pitch, x, y);
+                            rawDepth = *edramPixel(base, pitch, x, y, false, msaaSamples);
                             float z = float(rawDepth >> 8) / 16777215.0f;
                             c[0] = c[1] = c[2] = z; c[3] = 1.0f;
                         }
                         else
                         {
-                            const float* src = colorOf(edramPixel(base, pitch, x, y, srcWide));
+                            const float* src = colorOf(edramPixel(base, pitch, x, y, srcWide, msaaSamples));
                             c[0] = src[0] * scale; c[1] = src[1] * scale; c[2] = src[2] * scale; c[3] = src[3];
                         }
                         int dx = x, dy = y;  // the destination keeps the rectangle's position
@@ -929,7 +934,7 @@ namespace nfsc::render
                 for (int y = y0; y < y1; y++)
                     for (int x = x0; x < x1; x++)
                     {
-                        uint32_t* sample = edramPixel(base, pitch, x, y, srcWide);
+                        uint32_t* sample = edramPixel(base, pitch, x, y, srcWide, msaaSamples);
                         *sample = v;
                         std::memcpy(colorOf(sample), c, sizeof c);
                     }
@@ -939,14 +944,14 @@ namespace nfsc::render
                 auto di = regAs<reg::RB_DEPTH_INFO>(XE_GPU_REG_RB_DEPTH_INFO);
                 uint32_t dbase = di.depth_base | (di.depth_base_bit_11 << 11);
                 uint32_t clear = reg(XE_GPU_REG_RB_DEPTH_CLEAR);
-                for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) *edramPixel(dbase, pitch, x, y) = clear;
+                for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) *edramPixel(dbase, pitch, x, y, false, msaaSamples) = clear;
             }
         }
 
         // ---- Drawing ----
         struct DrawState
         {
-            uint32_t pitch, colorBase, depthBase, colorFormat;
+            uint32_t pitch, colorBase, depthBase, colorFormat, msaa = 0;
             uint64_t vsHash;
             bool depthTest, depthWrite; uint32_t depthFunc;
             reg::RB_BLENDCONTROL blend; bool blendOn;
@@ -983,7 +988,7 @@ namespace nfsc::render
         bool shadePixel(const DrawState& d, Env& env, const Program& ps, int x, int y, const Vertex* v[3], const float* bary, float z)
         {
             // Depth test against the D24S8 depth buffer.
-            uint32_t* depthPixel = d.depthTest || d.depthWrite ? edramPixel(d.depthBase, d.pitch, x, y) : nullptr;
+            uint32_t* depthPixel = d.depthTest || d.depthWrite ? edramPixel(d.depthBase, d.pitch, x, y, false, d.msaa) : nullptr;
             if (d.depthTest)
             {
                 float stored = float(*depthPixel >> 8) / 16777215.0f;
@@ -1019,7 +1024,7 @@ namespace nfsc::render
             float color[4] = { s.colors[0][0], s.colors[0][1], s.colors[0][2], s.colors[0][3] };
             if (d.alphaTest && !compare(d.alphaFunc, color[3], d.alphaRef)) return false;
             if (s.depthWritten) z = s.depth;
-            uint32_t* pixel = edramPixel(d.colorBase, d.pitch, x, y, isWideFormat(d.colorFormat));
+            uint32_t* pixel = edramPixel(d.colorBase, d.pitch, x, y, isWideFormat(d.colorFormat), d.msaa);
             float* stored = colorOf(pixel);
             float dst[4] = { stored[0], stored[1], stored[2], stored[3] };
             float out[4];
@@ -1249,6 +1254,7 @@ namespace nfsc::render
         DrawState d{};
         auto surface = regAs<reg::RB_SURFACE_INFO>(XE_GPU_REG_RB_SURFACE_INFO);
         d.pitch = std::max<uint32_t>(surface.surface_pitch, 1);
+        d.msaa = uint32_t(surface.msaa_samples);
         auto ci = regAs<reg::RB_COLOR_INFO>(XE_GPU_REG_RB_COLOR_INFO);
         d.colorBase = ci.color_base | (ci.color_base_bit_11 << 11);
         d.colorFormat = uint32_t(ci.color_format);
