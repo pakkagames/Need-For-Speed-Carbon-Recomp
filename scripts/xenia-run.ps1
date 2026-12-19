@@ -2,9 +2,10 @@
 # Started by nfsc-build.ps1 when run-env.txt sets NFSC_XENIA=1.
 #  - Downloads Xenia Canary into tools\xenia if it isn't there yet.
 #  - Starts it on the disc image, keyboard input, kernel-call logging into xenia.log.
-#  - Every 4 s saves a screenshot of the screen to xenia-shots\latest.png (and a numbered copy).
+#  - Every 4 s saves a screenshot of the Xenia window to xenia-shots\latest.png (and a numbered copy).
 #  - Watches xenia-keys.txt: each line is a key to press (held briefly), or "wait N" in seconds; the
-#    file is deleted once done. Xenia's keyboard pad: X = Start, ; = A, ' = B, W/A/S/D = left stick.
+#    file is deleted once done; "quit" stops Xenia. Keys are single characters or enter/esc/tab/arrows.
+#    Xenia's keyboard pad: X = Start, ; = A, ' = B, W/A/S/D = left stick.
 #  - Stops after NFSC_XENIA_SECONDS (default 1200) and writes a filtered summary of the log.
 param([string]$Root, [string]$Iso, [int]$Seconds = 1200)
 
@@ -33,30 +34,61 @@ Say "Xenia: $($exe.FullName)"
 # ---- Keyboard and screenshots ----
 Add-Type -AssemblyName System.Drawing
 Add-Type @"
-using System; using System.Runtime.InteropServices;
+using System; using System.Text; using System.Runtime.InteropServices; using System.Collections.Generic;
 public static class NfscInput {
     [DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hwnd);
     [DllImport("user32.dll")] public static extern short VkKeyScan(char ch);
-    public static void Press(char ch, int holdMs) {
-        byte vk = (byte)(VkKeyScan(ch) & 0xFF);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hwnd, out RECT rect);
+    [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc proc, IntPtr lParam);
+    [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, EnumProc proc, IntPtr lParam);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll")] static extern int GetClassName(IntPtr hwnd, StringBuilder name, int max);
+    [DllImport("user32.dll")] static extern int GetWindowText(IntPtr hwnd, StringBuilder text, int max);
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
+    delegate bool EnumProc(IntPtr hwnd, IntPtr lParam);
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+    public static void Press(byte vk, int holdMs) {
         keybd_event(vk, 0, 0, UIntPtr.Zero);
         System.Threading.Thread.Sleep(holdMs);
         keybd_event(vk, 0, 2, UIntPtr.Zero);
+    }
+    public static byte VkFor(char ch) { return (byte)(VkKeyScan(ch) & 0xFF); }
+    // Clicks a button with the given caption in any visible dialog of the process. True if it did.
+    public static bool ClickDialogButton(uint pid, string caption) {
+        bool clicked = false;
+        EnumWindows((h, l) => {
+            uint p; GetWindowThreadProcessId(h, out p);
+            if (p != pid || !IsWindowVisible(h)) return true;
+            var cls = new StringBuilder(64); GetClassName(h, cls, 64);
+            if (cls.ToString() != "#32770") return true;
+            EnumChildWindows(h, (c, l2) => {
+                var t = new StringBuilder(64); GetWindowText(c, t, 64);
+                if (t.ToString().Replace("&", "") == caption) { SendMessage(c, 0x00F5, IntPtr.Zero, IntPtr.Zero); clicked = true; return false; }
+                return true;
+            }, IntPtr.Zero);
+            return true;
+        }, IntPtr.Zero);
+        return clicked;
     }
 }
 "@
 $shots = Join-Path $Root "xenia-shots"
 New-Item -ItemType Directory -Force -Path $shots | Out-Null
-function Shot([int]$n) {
-    $b = [System.Windows.Forms.SystemInformation]::VirtualScreen
-    $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+function Shot([int]$n, $proc) {
+    # The Xenia window only (not the rest of the desktop).
+    $proc.Refresh()
+    $r = New-Object NfscInput+RECT
+    if ($proc.MainWindowHandle -eq [IntPtr]::Zero -or -not [NfscInput]::GetWindowRect($proc.MainWindowHandle, [ref]$r)) { return }
+    $w = $r.Right - $r.Left; $h = $r.Bottom - $r.Top
+    if ($w -le 0 -or $h -le 0) { return }
+    $bmp = New-Object System.Drawing.Bitmap $w, $h
     $g = [System.Drawing.Graphics]::FromImage($bmp)
-    $g.CopyFromScreen($b.Left, $b.Top, 0, 0, $bmp.Size)
-    $small = New-Object System.Drawing.Bitmap $bmp, ([int]($b.Width / 2)), ([int]($b.Height / 2))
-    $small.Save((Join-Path $shots "latest.png"), [System.Drawing.Imaging.ImageFormat]::Png)
-    $small.Save((Join-Path $shots ("shot_{0:D3}.png" -f ($n % 100))), [System.Drawing.Imaging.ImageFormat]::Png)
-    $g.Dispose(); $bmp.Dispose(); $small.Dispose()
+    $g.CopyFromScreen($r.Left, $r.Top, 0, 0, $bmp.Size)
+    $bmp.Save((Join-Path $shots "latest.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+    $bmp.Save((Join-Path $shots ("shot_{0:D3}.png" -f ($n % 100))), [System.Drawing.Imaging.ImageFormat]::Png)
+    $g.Dispose(); $bmp.Dispose()
 }
 Add-Type -AssemblyName System.Windows.Forms
 
@@ -70,17 +102,28 @@ $keys = Join-Path $Root "xenia-keys.txt"
 $started = Get-Date
 $n = 0; $lastShot = (Get-Date).AddSeconds(-10)
 while (-not $p.HasExited -and ((Get-Date) - $started).TotalSeconds -lt $Seconds) {
-    if (((Get-Date) - $lastShot).TotalSeconds -ge 4) { Shot $n; $n++; $lastShot = Get-Date }
+    if (((Get-Date) - $lastShot).TotalSeconds -ge 4) {
+        # Xenia's first-run disclaimer asks whether to open its quickstart guide: answer No.
+        if ([NfscInput]::ClickDialogButton([uint32]$p.Id, "No")) { Add-Content (Join-Path $Root "xenia-keys-done.txt") "$(Get-Date -Format 'HH:mm:ss') dismissed a dialog" }
+        Shot $n $p; $n++; $lastShot = Get-Date
+    }
     if (Test-Path $keys) {
         $lines = Get-Content $keys
         Remove-Item $keys -ErrorAction SilentlyContinue
         foreach ($line in $lines) {
             $line = $line.Trim()
             if (-not $line) { continue }
+            if ($line -eq "quit") { Stop-Process -Id $p.Id -Force; break }
             if ($line -match '^wait\s+(\d+)') { Start-Sleep -Seconds ([int]$Matches[1]); continue }
+            # A key: one character, or enter / esc / tab / up / down / left / right; "hold N" after it holds N ms.
+            $hold = 250
+            if ($line -match '^(\S+)\s+hold\s+(\d+)$') { $line = $Matches[1]; $hold = [int]$Matches[2] }
+            $named = @{ "enter" = 0x0D; "esc" = 0x1B; "tab" = 0x09; "up" = 0x26; "down" = 0x28; "left" = 0x25; "right" = 0x27; "space" = 0x20 }
+            $vk = if ($named.ContainsKey($line)) { [byte]$named[$line] } else { [NfscInput]::VkFor($line[0]) }
+            $p.Refresh()
             [NfscInput]::SetForegroundWindow($p.MainWindowHandle) | Out-Null
             Start-Sleep -Milliseconds 150
-            [NfscInput]::Press($line[0], 250)
+            [NfscInput]::Press($vk, $hold)
             Add-Content (Join-Path $Root "xenia-keys-done.txt") "$(Get-Date -Format 'HH:mm:ss') $line"
             Start-Sleep -Milliseconds 600
         }
