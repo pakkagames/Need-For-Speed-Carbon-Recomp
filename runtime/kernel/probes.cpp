@@ -157,3 +157,22 @@ PPC_FUNC(sub_826A7AC0)
         ctx.r3.u64 = 1;
     }
 }
+
+// Debug: the career loader advances a state counter at +988 of its object (sub_825D19A0). Log each
+// state change, to see how far loading gets and where it stops.
+extern "C" PPC_FUNC(__imp__sub_825D1C98);
+PPC_FUNC(sub_825D1C98)
+{
+    static std::mutex lock;
+    static std::unordered_map<uint32_t, uint32_t> states;
+    uint32_t object = ctx.r3.u32;
+    __imp__sub_825D1C98(ctx, base);
+    uint32_t state = PPC_LOAD_U32(object + 988);
+    std::lock_guard g(lock);
+    auto [it, added] = states.try_emplace(object, state);
+    if (added || it->second != state)
+    {
+        nfsc::log("loader: object 0x%08X state %u -> %u", object, added ? 0xFFFFFFFFu : it->second, state);
+        it->second = state;
+    }
+}
