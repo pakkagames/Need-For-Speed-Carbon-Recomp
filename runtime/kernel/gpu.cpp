@@ -385,6 +385,29 @@ namespace nfsc::gpu
                 case PM4_EVENT_WRITE_SHD:  // initiator, address, value: a fence
                     writeMemory(arg(1), arg(2));
                     break;
+                case PM4_EVENT_WRITE_ZPD:
+                {
+                    // End of an occlusion query: D3D marks the sample-count record with 0xFFFFFEED and
+                    // polls until the GPU fills it in. Report the query as finished with some visible
+                    // samples (as Xenia does), so nothing waits for it or treats objects as hidden.
+                    uint32_t address = readRegister(0x2325);  // RB_SAMPLE_COUNT_ADDR
+                    if (!address) break;
+                    uint8_t* p = guest::base() + TranslatePhysical(address);
+                    auto word = [&](int i) { uint32_t v; std::memcpy(&v, p + i * 4, 4); return v; };
+                    auto finished = [](uint32_t v) { return v == 0xFFFFFEEDu || v == 0xEDFEFFFFu; };
+                    bool ended = (finished(word(4)) && finished(word(5))) || (finished(word(2)) && finished(word(3)));
+                    std::memset(p, 0, 32);
+                    if (ended)
+                    {
+                        // The GPU writes these little-endian.
+                        uint32_t count = 1000;
+                        std::memcpy(p + 0, &count, 4);   // Total_A
+                        std::memcpy(p + 16, &count, 4);  // ZPass_A
+                    }
+                    static std::atomic<int> logged{0};
+                    if (logged++ < 5) log("gpu: occlusion query at 0x%08X %s", address, ended ? "ended" : "updated");
+                    break;
+                }
                 case PM4_REG_RMW:
                 {
                     uint32_t index = arg(0) & 0x1FFF;
@@ -442,7 +465,13 @@ namespace nfsc::gpu
                     break;
                 }
                 default:
-                    break;  // drawing, constants, state: nothing to do without a renderer
+                {
+                    static std::mutex seenLock;
+                    static uint8_t seen[128] = {};
+                    std::lock_guard g(seenLock);
+                    if (!seen[opcode & 0x7F]++) log("gpu: first packet with unhandled opcode 0x%02X (%u dwords)", opcode, count);
+                    break;
+                }
                 }
                 return 1 + count;
             }
