@@ -131,6 +131,17 @@ try {
     Step "2/6 Unpacking the project source"
     if (-not (Test-Path $SourceZip)) { throw "nfsc-src.zip not found next to this script" }
     Expand-Archive -Path $SourceZip -DestinationPath $Repo -Force
+    # NFSC_XENIA=1 in run-env.txt: run the game in Xenia Canary instead (for comparing behaviour).
+    $runEnvFile = Join-Path $Repo "run-env.txt"
+    if ((Test-Path $runEnvFile) -and (Select-String -Path $runEnvFile -Pattern '^\s*NFSC_XENIA=1' -Quiet)) {
+        $isoFile = Get-ChildItem -Path $Root -Filter *.iso -File | Select-Object -First 1
+        $xs = 1200
+        $m = Select-String -Path $runEnvFile -Pattern '^\s*NFSC_XENIA_SECONDS=(\d+)'
+        if ($m) { $xs = [int]$m.Matches[0].Groups[1].Value }
+        Step "Running the game in Xenia Canary for comparison ($xs s)"
+        & (Join-Path $Repo "scripts\xenia-run.ps1") -Root $Root -Iso $isoFile.FullName -Seconds $xs
+        return
+    }
     $xr = Join-Path $Repo "tools\XenonRecomp"
     if (-not (Test-Path (Join-Path $xr ".git"))) {
         if (Test-Path $xr) { Remove-Item $xr -Recurse -Force }  # the empty submodule folder from the zip
