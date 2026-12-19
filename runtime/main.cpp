@@ -16,6 +16,10 @@
 #include "kernel/files.h"
 #include "kernel/gpu.h"
 
+#ifdef _WIN32
+#include <windows.h>
+#include <timeapi.h>
+#endif
 #include <ppc_config.h>
 #include <ppc_context.h>
 #include <image.h>
@@ -39,6 +43,11 @@ namespace
 
 int main(int argc, char** argv)
 {
+#ifdef _WIN32
+    // The game sleeps for 1 ms at a time in its polling loops; Windows' default 15.6 ms timer makes
+    // each of those sleeps 15 times longer.
+    timeBeginPeriod(1);
+#endif
     if (argc != 2)
     {
         std::fprintf(stderr, "usage: %s <path to default.xex>\n", argv[0]);

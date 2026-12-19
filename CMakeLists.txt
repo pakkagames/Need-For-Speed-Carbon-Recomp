@@ -72,7 +72,7 @@ target_include_directories(nfsc PRIVATE runtime)
 target_compile_options(nfsc PRIVATE $<$<STREQUAL:${CMAKE_CXX_COMPILER_FRONTEND_VARIANT},MSVC>:/EHsc>)
 target_link_libraries(nfsc PRIVATE nfsc_ppc XenonUtils xenia_gpu)
 if (WIN32)
-    target_link_libraries(nfsc PRIVATE dbghelp)
+    target_link_libraries(nfsc PRIVATE dbghelp winmm)
     # Write function names into nfsc.pdb (no full debug info needed), so crash reports name the
     # recompiled function that crashed.
     target_link_options(nfsc PRIVATE $<$<STREQUAL:${CMAKE_CXX_COMPILER_FRONTEND_VARIANT},MSVC>:/DEBUG>)

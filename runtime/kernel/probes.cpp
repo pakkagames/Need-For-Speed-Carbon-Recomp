@@ -143,17 +143,19 @@ NFSC_PROBES(NFSC_WRAP)
 extern "C" PPC_FUNC(__imp__sub_826A7AC0);
 PPC_FUNC(sub_826A7AC0)
 {
-    // Counted per handle: the wait loop can poll several sounds in turn.
-    static thread_local std::unordered_map<uint32_t, uint32_t> polls;
+    // Timed per handle (the wait loop's 1 ms sleeps can each take far longer on some hosts).
+    static thread_local std::unordered_map<uint32_t, std::chrono::steady_clock::time_point> firstPoll;
     uint32_t handle = ctx.r3.u32;
     bool fromStopWait = ctx.lr == 0x8225E278;
     __imp__sub_826A7AC0(ctx, base);
     if (!fromStopWait) return;
-    if (ctx.r3.u8 != 0) { polls.erase(handle); return; }
-    if (++polls[handle] >= 2000)
+    if (ctx.r3.u8 != 0) { firstPoll.erase(handle); return; }
+    auto now = std::chrono::steady_clock::now();
+    auto [it, added] = firstPoll.try_emplace(handle, now);
+    if (now - it->second >= std::chrono::seconds(2))
     {
-        nfsc::log("sound: handle 0x%08X still playing after 2000 stop polls; treating it as stopped", handle);
-        polls.erase(handle);
+        nfsc::log("sound: handle 0x%08X still playing 2 s after a stop request; treating it as stopped", handle);
+        firstPoll.erase(it);
         ctx.r3.u64 = 1;
     }
 }
