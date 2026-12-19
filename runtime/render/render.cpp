@@ -148,6 +148,11 @@ namespace nfsc::render
         struct Image { uint32_t width = 0, height = 0; std::vector<uint32_t> rgba; };  // 0xAABBGGRR per pixel
         std::map<uint32_t, Image> gResolved;
         std::atomic<uint64_t> gDrawsDone{0}, gResolves{0}, gPixels{0};
+        // NFSC_CAPTURE_AT=<seconds>: for one frame after that time, log every resolve and save the
+        // surface it wrote as nfsc-data/frames/cap_NN_<address>.bmp (to see each pass of a frame).
+        std::atomic<int> gCaptureState{0};
+        int gCaptureIndex = 0;
+        uint64_t gCaptureLastDraws = 0;
 
         // Writes 0xAABBGGRR pixels as a 24-bit BMP.
         void writeBmp(const std::filesystem::path& path, const uint32_t* rgba, uint32_t w, uint32_t h, uint32_t stride)
@@ -897,6 +902,21 @@ namespace nfsc::render
                         }
                     }
                 gResolves++;
+                if (gCaptureState == 1)
+                {
+                    uint64_t draws = gDrawsDone.load();
+                    log("capture %02d: %s resolve from edram %u (pitch %u, msaa %u) rect %d,%d..%d,%d window %d,%d -> 0x%08X %ux%u format %u%s; %llu draws before it",
+                        gCaptureIndex, depth ? "depth" : "color", base, pitch, uint32_t(surface.msaa_samples), x0, y0, x1, y1,
+                        int(windowOffset.window_x_offset), int(windowOffset.window_y_offset), destBase, dPitch, dHeight,
+                        uint32_t(destFormat), rowOffset ? " (lower tile)" : "", (unsigned long long)(draws - gCaptureLastDraws));
+                    gCaptureLastDraws = draws;
+                    auto dir = files::DataDir() / "frames";
+                    std::error_code ec;
+                    std::filesystem::create_directories(dir, ec);
+                    char name[64];
+                    std::snprintf(name, sizeof name, "cap_%02d_%08X.bmp", gCaptureIndex++, key);
+                    writeBmp(dir / name, image.rgba.data(), image.width, image.height, image.width);
+                }
             }
 
             if (copyControl.color_clear_enable && !depth)
@@ -1350,6 +1370,19 @@ namespace nfsc::render
         if (!Enabled()) return;
         bool drewThisFrame = gDrawingThisFrame;
         nextFrame(drewThisFrame);
+        {
+            static auto started = std::chrono::steady_clock::now();
+            static int at = [] { const char* v = std::getenv("NFSC_CAPTURE_AT"); return v ? std::atoi(v) : -1; }();
+            if (at >= 0 && drewThisFrame)
+            {
+                if (gCaptureState == 1) { gCaptureState = 2; log("capture: frame done (%d resolves)", gCaptureIndex); }
+                else if (gCaptureState == 0 && std::chrono::steady_clock::now() - started >= std::chrono::seconds(at))
+                {
+                    gCaptureState = 1; gCaptureLastDraws = gDrawsDone.load();
+                    log("capture: starting at %d s", at);
+                }
+            }
+        }
         if (!drewThisFrame) return;
         auto it = gResolved.find(frontBufferAddress & 0x1FFFFFFF);
         static int warned = 0;
