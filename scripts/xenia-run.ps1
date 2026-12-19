@@ -107,7 +107,7 @@ Add-Type -AssemblyName System.Windows.Forms
 # ---- Run ----
 $log = Join-Path $Root "xenia.log"
 Remove-Item $log -ErrorAction SilentlyContinue
-$xargs = @("--hid=winkey", "--log_level=3", "--log_high_frequency_kernel_calls=true", "--log_file=`"$log`"", "--mute=true", "--fullscreen=false", "`"$Iso`"")
+$xargs = @("--hid=winkey", "--keyboard_mode=1", "--log_level=3", "--log_high_frequency_kernel_calls=true", "--log_file=`"$log`"", "--mute=true", "--fullscreen=false", "`"$Iso`"")
 $p = Start-Process -FilePath $exe.FullName -ArgumentList $xargs -WorkingDirectory $exe.Directory.FullName -PassThru
 Say "Xenia running (pid $($p.Id)) for up to $Seconds s; keys from xenia-keys.txt, screenshots in xenia-shots"
 $keys = Join-Path $Root "xenia-keys.txt"
