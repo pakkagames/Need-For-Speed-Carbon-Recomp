@@ -64,6 +64,69 @@ namespace nfsc::render
         // ---- EDRAM ----
         constexpr uint32_t kTiles = 2048, kTileSamples = 80 * 16;
         std::vector<uint32_t> gEdram(kTiles * kTileSamples);
+        // Colour as the shader wrote it (RGBA floats), alongside each EDRAM sample: render targets in
+        // 10-bit, 16-bit and float formats keep their precision and range until they're resolved.
+        std::vector<float> gEdramColor(size_t(kTiles) * kTileSamples * 4);
+        float* colorOf(const uint32_t* sample) { return &gEdramColor[size_t(sample - gEdram.data()) * 4]; }
+
+        // Clamping a colour to what a render target format can hold.
+        void clampToFormat(uint32_t format, float* c)
+        {
+            switch (format)
+            {
+            case 3: case 12:  // 2_10_10_10_FLOAT: 7e3 colour, 2-bit alpha
+                for (int i = 0; i < 3; i++) c[i] = std::clamp(c[i], 0.0f, 31.875f);
+                c[3] = std::clamp(c[3], 0.0f, 1.0f);
+                break;
+            case 6: case 7:  // 16-bit float
+                for (int i = 0; i < 4; i++) c[i] = std::clamp(c[i], -65504.0f, 65504.0f);
+                break;
+            case 4: case 5:  // 16-bit fixed: -32..32 on the 360
+                for (int i = 0; i < 4; i++) c[i] = std::clamp(c[i], -32.0f, 32.0f);
+                break;
+            case 14: case 15: break;  // 32-bit float
+            default:
+                for (int i = 0; i < 4; i++) c[i] = std::clamp(c[i], 0.0f, 1.0f);
+                break;
+            }
+        }
+
+        uint16_t toHalf(float f)
+        {
+            uint32_t x; std::memcpy(&x, &f, 4);
+            uint32_t sign = (x >> 16) & 0x8000;
+            int32_t e = int32_t((x >> 23) & 0xFF) - 127 + 15;
+            uint32_t m = x & 0x7FFFFF;
+            if (e <= 0) return uint16_t(sign);
+            if (e >= 31) return uint16_t(sign | 0x7BFF);
+            return uint16_t(sign | (uint32_t(e) << 10) | (m >> 13));
+        }
+        float fromHalf(uint32_t h)
+        {
+            uint32_t s = (h & 0x8000) << 16, e = (h >> 10) & 0x1F, m = h & 0x3FF, x;
+            if (e == 0) x = s;  // zero/denormals as zero
+            else if (e == 31) x = s | 0x7F800000 | (m << 13);
+            else x = s | ((e + 112) << 23) | (m << 13);
+            float f; std::memcpy(&f, &x, 4); return f;
+        }
+        // Xenos 7e3 float (10 bits: 3 exponent, 7 mantissa), as in 2_10_10_10_FLOAT.
+        float from7e3(uint32_t v)
+        {
+            uint32_t e = (v >> 7) & 7, m = v & 0x7F;
+            if (e == 0) return float(m) / 128.0f / 4.0f;  // denormal: m * 2^-9
+            return std::ldexp(1.0f + float(m) / 128.0f, int(e) - 3);
+        }
+        uint32_t to7e3(float f)
+        {
+            f = std::clamp(f, 0.0f, 31.875f);
+            if (f < 0.25f) return uint32_t(std::lround(f * 512.0f)) & 0x7F;
+            int e; float m = std::frexp(f, &e);  // f = m * 2^e, m in [0.5, 1)
+            int exp = e - 1 + 3;
+            uint32_t mant = uint32_t(std::lround((m * 2.0f - 1.0f) * 128.0f));
+            if (mant >= 128) { mant = 0; exp++; }
+            if (exp > 7) return 0x3FF;
+            return (uint32_t(exp) << 7) | mant;
+        }
 
         uint32_t* edramPixel(uint32_t baseTile, uint32_t pitch, int x, int y)
         {
@@ -92,6 +155,36 @@ namespace nfsc::render
             {
                 uint32_t v = loadGpu(block, endian);
                 for (int i = 0; i < 4; i++) t.c[i] = unorm((v >> (8 * i)) & 0xFF, 8);
+                return true;
+            }
+            case xn::TextureFormat::k_16_16_16_16_FLOAT:
+            {
+                uint32_t a = loadGpu(block, endian), b = loadGpu(block + 4, endian);
+                t.c[0] = fromHalf(a & 0xFFFF); t.c[1] = fromHalf(a >> 16); t.c[2] = fromHalf(b & 0xFFFF); t.c[3] = fromHalf(b >> 16);
+                return true;
+            }
+            case xn::TextureFormat::k_16_16_FLOAT:
+            {
+                uint32_t a = loadGpu(block, endian);
+                t.c[0] = fromHalf(a & 0xFFFF); t.c[1] = fromHalf(a >> 16); t.c[2] = 0; t.c[3] = 1;
+                return true;
+            }
+            case xn::TextureFormat::k_16_16_16_16:
+            {
+                uint32_t a = loadGpu(block, endian), b = loadGpu(block + 4, endian);
+                t.c[0] = unorm(a & 0xFFFF, 16); t.c[1] = unorm(a >> 16, 16); t.c[2] = unorm(b & 0xFFFF, 16); t.c[3] = unorm(b >> 16, 16);
+                return true;
+            }
+            case xn::TextureFormat::k_16_16:
+            {
+                uint32_t a = loadGpu(block, endian);
+                t.c[0] = unorm(a & 0xFFFF, 16); t.c[1] = unorm(a >> 16, 16); t.c[2] = 0; t.c[3] = 1;
+                return true;
+            }
+            case xn::TextureFormat::k_32_FLOAT:
+            {
+                uint32_t a = loadGpu(block, endian);
+                std::memcpy(&t.c[0], &a, 4); t.c[1] = t.c[2] = 0; t.c[3] = 1;
                 return true;
             }
             case xn::TextureFormat::k_2_10_10_10:
@@ -224,6 +317,7 @@ namespace nfsc::render
             case xn::TextureFormat::k_8: case xn::TextureFormat::k_8_A: case xn::TextureFormat::k_8_B: t.bytesPerBlockLog2 = 0; break;
             case xn::TextureFormat::k_5_6_5: case xn::TextureFormat::k_1_5_5_5: case xn::TextureFormat::k_4_4_4_4:
             case xn::TextureFormat::k_8_8: case xn::TextureFormat::k_16: t.bytesPerBlockLog2 = 1; break;
+            case xn::TextureFormat::k_16_16_16_16: case xn::TextureFormat::k_16_16_16_16_FLOAT: t.bytesPerBlockLog2 = 3; break;
             case xn::TextureFormat::k_DXT1: t.bytesPerBlockLog2 = 3; break;
             case xn::TextureFormat::k_DXT2_3: case xn::TextureFormat::k_DXT4_5: case xn::TextureFormat::k_DXN: t.bytesPerBlockLog2 = 4; break;
             default: t.bytesPerBlockLog2 = 2; break;
@@ -554,17 +648,61 @@ namespace nfsc::render
                 image.rgba.assign(size_t(dPitch) * dHeight, 0xFF000000);
                 uint32_t endian = uint32_t(destInfo.copy_dest_endian) & 3;
                 bool swapRB = destInfo.copy_dest_swap;
+                auto destFormat = xn::TextureFormat(uint32_t(destInfo.copy_dest_format));
+                float scale = std::ldexp(1.0f, int(destInfo.copy_dest_exp_bias));
+                bool wide = destFormat == xn::TextureFormat::k_16_16_16_16 || destFormat == xn::TextureFormat::k_16_16_16_16_FLOAT;
+                {
+                    static std::mutex fl; static std::unordered_map<uint32_t, bool> seen;
+                    std::lock_guard g(fl);
+                    if (seen.size() < 32 && seen.emplace(uint32_t(destFormat) | (uint32_t(destInfo.copy_dest_exp_bias & 63) << 8), true).second)
+                        log("render: resolve to texture format %u (exponent bias %d, swap %u)", uint32_t(destFormat),
+                            int(destInfo.copy_dest_exp_bias), uint32_t(swapRB));
+                }
+                auto u = [](float v, int bits) { return uint32_t(std::lround(std::clamp(v, 0.0f, 1.0f) * float((1u << bits) - 1))); };
                 for (int y = y0; y < y1; y++)
                     for (int x = x0; x < x1; x++)
                     {
-                        uint32_t v = *edramPixel(base, pitch, x, y);
-                        if (swapRB) v = (v & 0xFF00FF00) | ((v & 0xFF) << 16) | ((v >> 16) & 0xFF);
+                        const float* src = colorOf(edramPixel(base, pitch, x, y));
+                        float c[4] = { src[0] * scale, src[1] * scale, src[2] * scale, src[3] };
+                        if (swapRB) std::swap(c[0], c[2]);
                         int dx = x, dy = y;  // the destination keeps the rectangle's position
                         if (dx < 0 || dy < 0 || uint32_t(dx) >= dPitch || uint32_t(dy) >= dHeight) continue;
-                        image.rgba[size_t(dy) * dPitch + dx] = v;
-                        int64_t off = xe::gpu::texture_address::Tiled2D(dx, dy, pitchAligned, 2);
-                        uint32_t stored = swapEndian(v, endian);
-                        std::memcpy(physical(destBase + uint32_t(off)), &stored, 4);
+                        image.rgba[size_t(dy) * dPitch + dx] = packColor(c);
+                        uint32_t words[2] = { 0, 0 };
+                        switch (destFormat)
+                        {
+                        case xn::TextureFormat::k_2_10_10_10:
+                            words[0] = u(c[0], 10) | (u(c[1], 10) << 10) | (u(c[2], 10) << 20) | (u(c[3], 2) << 30); break;
+                        case xn::TextureFormat::k_16_16_16_16_FLOAT:
+                            words[0] = toHalf(c[0]) | (uint32_t(toHalf(c[1])) << 16);
+                            words[1] = toHalf(c[2]) | (uint32_t(toHalf(c[3])) << 16); break;
+                        case xn::TextureFormat::k_16_16_FLOAT:
+                            words[0] = toHalf(c[0]) | (uint32_t(toHalf(c[1])) << 16); break;
+                        case xn::TextureFormat::k_16_16_16_16:
+                            words[0] = u(c[0], 16) | (u(c[1], 16) << 16); words[1] = u(c[2], 16) | (u(c[3], 16) << 16); break;
+                        case xn::TextureFormat::k_16_16:
+                            words[0] = u(c[0], 16) | (u(c[1], 16) << 16); break;
+                        case xn::TextureFormat::k_32_FLOAT:
+                            std::memcpy(&words[0], &c[0], 4); break;
+                        case xn::TextureFormat::k_5_6_5:
+                            words[0] = u(c[0], 5) | (u(c[1], 6) << 5) | (u(c[2], 5) << 11); break;
+                        default:
+                            words[0] = packColor(c); break;
+                        }
+                        if (destFormat == xn::TextureFormat::k_5_6_5)
+                        {
+                            int64_t off = xe::gpu::texture_address::Tiled2D(dx, dy, pitchAligned, 1);
+                            uint16_t h = uint16_t(words[0]);
+                            if (endian == 1 || endian == 2) h = __builtin_bswap16(h);
+                            std::memcpy(physical(destBase + uint32_t(off)), &h, 2);
+                            continue;
+                        }
+                        int64_t off = xe::gpu::texture_address::Tiled2D(dx, dy, pitchAligned, wide ? 3 : 2);
+                        for (int w = 0; w < (wide ? 2 : 1); w++)
+                        {
+                            uint32_t storedWord = swapEndian(words[w], endian);
+                            std::memcpy(physical(destBase + uint32_t(off) + w * 4), &storedWord, 4);
+                        }
                     }
                 gResolves++;
             }
@@ -574,7 +712,14 @@ namespace nfsc::render
                 uint32_t clear = reg(XE_GPU_REG_RB_COLOR_CLEAR);
                 // RB_COLOR_CLEAR is ARGB; the EDRAM model keeps R in the low byte.
                 uint32_t v = (clear & 0xFF00FF00) | ((clear & 0xFF) << 16) | ((clear >> 16) & 0xFF);
-                for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) *edramPixel(base, pitch, x, y) = v;
+                float c[4]; unpackColor(v, c);
+                for (int y = y0; y < y1; y++)
+                    for (int x = x0; x < x1; x++)
+                    {
+                        uint32_t* sample = edramPixel(base, pitch, x, y);
+                        *sample = v;
+                        std::memcpy(colorOf(sample), c, sizeof c);
+                    }
             }
             if (copyControl.depth_clear_enable)
             {
@@ -588,7 +733,7 @@ namespace nfsc::render
         // ---- Drawing ----
         struct DrawState
         {
-            uint32_t pitch, colorBase, depthBase;
+            uint32_t pitch, colorBase, depthBase, colorFormat;
             bool depthTest, depthWrite; uint32_t depthFunc;
             reg::RB_BLENDCONTROL blend; bool blendOn;
             uint32_t colorMask;
@@ -641,8 +786,8 @@ namespace nfsc::render
             if (d.alphaTest && !compare(d.alphaFunc, color[3], d.alphaRef)) return false;
             if (s.depthWritten) z = s.depth;
             uint32_t* pixel = edramPixel(d.colorBase, d.pitch, x, y);
-            float dst[4];
-            unpackColor(*pixel, dst);
+            float* stored = colorOf(pixel);
+            float dst[4] = { stored[0], stored[1], stored[2], stored[3] };
             float out[4];
             if (d.blendOn)
             {
@@ -658,7 +803,12 @@ namespace nfsc::render
             }
             else std::memcpy(out, color, sizeof out);
             for (int c = 0; c < 4; c++) if (!(d.colorMask & (1u << c))) out[c] = dst[c];
-            if (d.colorMask & 0xF) *pixel = packColor(out);
+            if (d.colorMask & 0xF)
+            {
+                clampToFormat(d.colorFormat, out);
+                std::memcpy(stored, out, sizeof out);
+                *pixel = packColor(out);
+            }
             if (d.depthWrite)
                 *depthPixel = (uint32_t(std::lround(std::clamp(z, 0.0f, 1.0f) * 16777215.0f)) << 8) | (*depthPixel & 0xFF);
             return true;
@@ -835,6 +985,12 @@ namespace nfsc::render
         d.pitch = std::max<uint32_t>(surface.surface_pitch, 1);
         auto ci = regAs<reg::RB_COLOR_INFO>(XE_GPU_REG_RB_COLOR_INFO);
         d.colorBase = ci.color_base | (ci.color_base_bit_11 << 11);
+        d.colorFormat = uint32_t(ci.color_format);
+        {
+            static std::mutex fl; static bool seen[16] = {};
+            std::lock_guard g(fl);
+            if (!seen[d.colorFormat & 15]) { seen[d.colorFormat & 15] = true; log("render: first draw into a render target of format %u", d.colorFormat); }
+        }
         auto di = regAs<reg::RB_DEPTH_INFO>(XE_GPU_REG_RB_DEPTH_INFO);
         d.depthBase = di.depth_base | (di.depth_base_bit_11 << 11);
         auto dc = regAs<reg::RB_DEPTHCONTROL>(XE_GPU_REG_RB_DEPTHCONTROL);
