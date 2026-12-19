@@ -559,6 +559,10 @@ namespace nfsc::gpu
                     gReadPointerNow = readPointer;
                     packets++;
                     gPackets++;
+                    // Report progress as it happens: the game waits on this for ring space, and a long
+                    // batch would otherwise hold it back until the whole batch is done.
+                    if (uint32_t wb = gReadPointerWriteBack)
+                        guest::store32(TranslatePhysical(wb), readPointer);
                 }
                 if (uint32_t wb = gReadPointerWriteBack)
                     guest::store32(TranslatePhysical(wb), readPointer);
