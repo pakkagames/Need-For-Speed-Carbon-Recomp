@@ -224,3 +224,31 @@ PPC_FUNC(sub_82448338)
     }
     __imp__sub_82448338(ctx, base);
 }
+
+// Debug: the race-start step that leads to the cutscene's reverb file (sub_82538888). Log the state it
+// branches on, and what its 20-second wait helper (sub_8217D6E0) returns and how long it takes.
+extern "C" PPC_FUNC(__imp__sub_82538888);
+PPC_FUNC(sub_82538888)
+{
+    static int logged = 0;
+    uint32_t self = ctx.r3.u32;
+    if (logged < 40)
+    {
+        logged++;
+        nfsc::log("race-start: sub_82538888(0x%08X): [+964] 0x%08X, [+972] 0x%08X, [+984] 0x%08X, [+1121] %u, flag[82C64190] %u",
+                  self, PPC_LOAD_U32(self + 964), PPC_LOAD_U32(self + 972), PPC_LOAD_U32(self + 984),
+                  unsigned(PPC_LOAD_U8(self + 1121)), unsigned(PPC_LOAD_U8(0x82C64190)));
+    }
+    __imp__sub_82538888(ctx, base);
+}
+extern "C" PPC_FUNC(__imp__sub_8217D6E0);
+PPC_FUNC(sub_8217D6E0)
+{
+    static int logged = 0;
+    auto start = std::chrono::steady_clock::now();
+    uint32_t r3 = ctx.r3.u32, r4 = ctx.r4.u32;
+    __imp__sub_8217D6E0(ctx, base);
+    if (logged++ < 40)
+        nfsc::log("race-start: sub_8217D6E0(r3 0x%08X, r4 0x%08X) -> r3 0x%08X, r11 0x%08X after %lld ms", r3, r4, ctx.r3.u32,
+                  ctx.r11.u32, (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count());
+}
