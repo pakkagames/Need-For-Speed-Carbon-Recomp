@@ -154,7 +154,24 @@ PPC_FUNC(sub_826A7AC0)
     auto [it, added] = firstPoll.try_emplace(handle, now);
     if (now - it->second >= std::chrono::seconds(2))
     {
-        nfsc::log("sound: handle 0x%08X still playing 2 s after a stop request; treating it as stopped", handle);
+        // Take the sound off the game's active list too (singly linked through +80 of each entry, the
+        // handle at +60), so whatever is waiting for its slot (such as a race intro's audio) gets it.
+        bool unlinked = false;
+        uint32_t link = 0x82FF2B4C;
+        for (int guard = 0; guard < 1024; guard++)
+        {
+            uint32_t next = PPC_LOAD_U32(link);
+            if (!next) break;
+            if (PPC_LOAD_U32(next - 80 + 60) == handle)
+            {
+                PPC_STORE_U32(link, PPC_LOAD_U32(next));
+                unlinked = true;
+                break;
+            }
+            link = next;
+        }
+        nfsc::log("sound: handle 0x%08X still playing 2 s after a stop request; treating it as stopped%s", handle,
+                  unlinked ? " (removed from the active list)" : " (not found in the active list)");
         firstPoll.erase(it);
         ctx.r3.u64 = 1;
     }
