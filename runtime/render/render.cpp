@@ -143,7 +143,7 @@ namespace nfsc::render
             return &gEdram[tile * kTileSamples + uint32_t(y % 16) * 80 + (uint32_t(x) % perTile) * (wide ? 2 : 1)];
         }
         // Render target formats with 64-bit pixels.
-        bool isWideFormat(uint32_t f) { return f == 5 || f == 7 || f == 12 || f == 15; }
+        bool isWideFormat(uint32_t f) { return f == 5 || f == 7 || f == 15; }  // 64bpp in EDRAM (format 12 is 32bpp, as in Xenia)
 
         // ---- Resolved images, for presenting (by guest physical address) ----
         struct Image { uint32_t width = 0, height = 0; std::vector<uint32_t> rgba; };  // 0xAABBGGRR per pixel
