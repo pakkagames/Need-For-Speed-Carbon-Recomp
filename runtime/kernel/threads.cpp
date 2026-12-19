@@ -1,3 +1,4 @@
+#include <vector>
 // Guest threads: ExCreateThread and friends.
 //
 // Every guest thread gets its own host thread, guest stack, KPCR and KTHREAD. The KTHREAD doubles
@@ -142,6 +143,41 @@ namespace nfsc::kernel
 
     // Logs where every guest thread is: its last return address and stack chain. The registers are
     // read while the thread runs, so a busy thread's chain can be torn; a blocked thread's is exact.
+    // NFSC_SAMPLE_THREAD=id: samples that thread's call chain every 5 ms and, every 10 s, logs the
+    // most common chains, to see what a looping thread actually spends its frames on.
+    void StartSampler()
+    {
+        const char* text = std::getenv("NFSC_SAMPLE_THREAD");
+        if (!text) return;
+        uint32_t id = uint32_t(std::strtoul(text, nullptr, 10));
+        std::thread([id] {
+            std::unordered_map<std::string, uint32_t> counts;
+            auto last = std::chrono::steady_clock::now();
+            for (;;)
+            {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                {
+                    std::lock_guard lock(gContextsLock);
+                    auto it = gContexts.find(id);
+                    if (it != gContexts.end())
+                    {
+                        char buf[16];
+                        std::snprintf(buf, sizeof buf, "%08X", uint32_t(it->second->lr));
+                        counts[buf + guest::Backtrace(it->second->r1.u32, 7)]++;
+                    }
+                }
+                if (std::chrono::steady_clock::now() - last < std::chrono::seconds(10)) continue;
+                last = std::chrono::steady_clock::now();
+                std::vector<std::pair<uint32_t, std::string>> top;
+                for (auto& [chain, n] : counts) top.push_back({ n, chain });
+                std::sort(top.begin(), top.end(), [](auto& a, auto& b) { return a.first > b.first; });
+                for (size_t i = 0; i < top.size() && i < 12; i++)
+                    log("sample: thread %u %4u x %s", id, top[i].first, top[i].second.c_str());
+                counts.clear();
+            }
+        }).detach();
+    }
+
     void ReportPositions()
     {
         std::lock_guard lock(gContextsLock);

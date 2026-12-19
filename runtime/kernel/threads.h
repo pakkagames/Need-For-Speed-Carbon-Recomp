@@ -32,6 +32,7 @@ namespace nfsc::kernel
     void ReportActivity();
     void ReportPositions();
     void StartChangeWatch();
+    void StartSampler();
 
     // Called by ExTerminateThread: unwinds the guest thread back to its host entry point.
     [[noreturn]] void ExitCurrentThread(uint32_t exitCode);
