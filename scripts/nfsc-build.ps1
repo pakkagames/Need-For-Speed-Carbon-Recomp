@@ -100,6 +100,23 @@ try {
     # Visual Studio 2026's C++ library wants Clang 22 or newer.
     $extraFlags = if ($major -lt 22) { "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH" } else { "" }
 
+    # FFmpeg (LGPL shared build from BtbN's GitHub releases) for decoding the game's XMA audio, if not
+    # there yet. Without it the game's audio plays as silence and some sounds never finish.
+    $ffmpegRoot = Join-Path $Tools "ffmpeg"
+    $avcodec = Get-ChildItem -Path $ffmpegRoot -Recurse -Filter avcodec.h -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $avcodec) {
+        New-Item -ItemType Directory -Force -Path $ffmpegRoot | Out-Null
+        $ffArchive = Join-Path $Tools "ffmpeg-win64-lgpl-shared.zip"
+        Add-Content $Log "Downloading FFmpeg (LGPL, shared) for XMA audio decoding"
+        Run "curl.exe" @("-L", "--fail", "-o", $ffArchive,
+                         "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-lgpl-shared.zip")
+        Run "tar.exe" @("-xf", $ffArchive, "-C", $ffmpegRoot)
+        $avcodec = Get-ChildItem -Path $ffmpegRoot -Recurse -Filter avcodec.h | Select-Object -First 1
+    }
+    # ...\include\libavcodecvcodec.h -> the FFmpeg folder with include, lib and bin
+    $ffmpegDir = $avcodec.Directory.Parent.Parent.FullName
+    Add-Content $Log "FFmpeg: $ffmpegDir"
+
     # ---- Visual Studio environment (headers, libraries, CMake, Ninja) ----
     $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
     $vs = & $vswhere -latest -products * -property installationPath
@@ -166,8 +183,11 @@ try {
     Step "5/6 Building nfsc.exe (the long step)"
     $build = Join-Path $Repo "build"
     Run "cmake" @("-S", $Repo, "-B", $build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
-                  "-DCMAKE_C_COMPILER=$clangCl", "-DCMAKE_CXX_COMPILER=$clangCl", "-DCMAKE_C_FLAGS=$extraFlags", "-DCMAKE_CXX_FLAGS=$extraFlags")
+                  "-DCMAKE_C_COMPILER=$clangCl", "-DCMAKE_CXX_COMPILER=$clangCl", "-DCMAKE_C_FLAGS=$extraFlags", "-DCMAKE_CXX_FLAGS=$extraFlags",
+                  "-DFFMPEG_DIR=$ffmpegDir")
     Run "ninja" @("-C", $build, "nfsc")
+    # FFmpeg's DLLs next to nfsc.exe.
+    Get-ChildItem -Path (Join-Path $ffmpegDir "bin") -Filter *.dll | ForEach-Object { Copy-Item $_.FullName $build -Force }
 
     # ---- 6. Run ----
     Step "6/6 Running nfsc.exe (90 s, or NFSC_RUN_SECONDS from run-env.txt)"

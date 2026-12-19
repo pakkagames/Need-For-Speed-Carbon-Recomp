@@ -72,6 +72,14 @@ target_include_directories(nfsc PRIVATE runtime)
 # ExTerminateThread ends a guest thread with a C++ exception; clang-cl needs /EHsc for that.
 target_compile_options(nfsc PRIVATE $<$<STREQUAL:${CMAKE_CXX_COMPILER_FRONTEND_VARIANT},MSVC>:/EHsc>)
 target_link_libraries(nfsc PRIVATE nfsc_ppc XenonUtils xenia_gpu)
+# FFmpeg (include, lib, bin), for real XMA audio decoding; without it audio is silence.
+set(FFMPEG_DIR "" CACHE PATH "FFmpeg development folder")
+if (FFMPEG_DIR)
+    target_include_directories(nfsc PRIVATE ${FFMPEG_DIR}/include)
+    target_link_directories(nfsc PRIVATE ${FFMPEG_DIR}/lib)
+    target_link_libraries(nfsc PRIVATE avcodec avutil)
+    target_compile_definitions(nfsc PRIVATE NFSC_HAVE_FFMPEG)
+endif()
 if (WIN32)
     target_link_libraries(nfsc PRIVATE dbghelp winmm)
     # Write function names into nfsc.pdb (no full debug info needed), so crash reports name the

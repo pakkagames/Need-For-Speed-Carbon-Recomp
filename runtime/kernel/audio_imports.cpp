@@ -6,6 +6,15 @@
 // host audio backend.
 #include "guest.h"
 #include "../import_stats.h"
+#ifdef NFSC_HAVE_FFMPEG
+extern "C"
+{
+#include <libavcodec/avcodec.h>
+#include <libavutil/channel_layout.h>
+}
+#include <memory>
+#include <vector>
+#endif
 #include "objects.h"
 #include "../log.h"
 
@@ -44,7 +53,84 @@ namespace
     // Each 2 KB XMA packet's header gives the number of frames that start in it (top 6 bits of its
     // first byte); a frame is 512 samples per channel, i.e. 1 KB (4 blocks) of 16-bit PCM per channel.
     // The game counts samples from the same headers, so the silence produced here has to match.
-    struct XmaState { bool enabled = false; uint32_t packetsConsumed = 0, blocksFromPacket = 0; int32_t packetBlocks = -1; };
+#ifdef NFSC_HAVE_FFMPEG
+    // Real decoding with FFmpeg's XMA2 decoder (as Xenia does): whole 2 KB packets in, 16-bit
+    // big-endian interleaved PCM out, queued until the output ring has room.
+    struct XmaDecoder
+    {
+        AVCodecContext* codec = nullptr;
+        AVPacket* packet = nullptr;
+        AVFrame* frame = nullptr;
+        int channels = 0, rate = 0;
+        std::vector<uint8_t> pending;
+        size_t pendingPos = 0;
+        bool failed = false;
+        ~XmaDecoder() { close(); }
+        void close()
+        {
+            if (codec) avcodec_free_context(&codec);
+            if (packet) av_packet_free(&packet);
+            if (frame) av_frame_free(&frame);
+            pending.clear(); pendingPos = 0;
+        }
+        bool open(int ch, int sampleRate)
+        {
+            close();
+            failed = false;
+            channels = ch; rate = sampleRate;
+            const AVCodec* xma2 = avcodec_find_decoder(AV_CODEC_ID_XMA2);
+            if (!xma2) { failed = true; return false; }
+            codec = avcodec_alloc_context3(xma2);
+            codec->sample_rate = sampleRate;
+            av_channel_layout_default(&codec->ch_layout, ch);
+            codec->block_align = 2048;
+            // An XMA2WAVEFORMATEX's worth of extradata; the decoder only uses its size (one stream per
+            // pair of channels comes from the channel count).
+            codec->extradata = static_cast<uint8_t*>(av_mallocz(34 + AV_INPUT_BUFFER_PADDING_SIZE));
+            codec->extradata_size = 34;
+            if (avcodec_open2(codec, xma2, nullptr) < 0) { failed = true; close(); return false; }
+            packet = av_packet_alloc();
+            frame = av_frame_alloc();
+            return true;
+        }
+        void decode(const uint8_t* data)
+        {
+            if (!codec) return;
+            if (av_new_packet(packet, 2048) < 0) return;
+            std::memcpy(packet->data, data, 2048);
+            int sent = avcodec_send_packet(codec, packet);
+            av_packet_unref(packet);
+            if (sent < 0) return;
+            while (avcodec_receive_frame(codec, frame) == 0)
+            {
+                int n = frame->nb_samples, ch = std::min(channels, frame->ch_layout.nb_channels);
+                size_t at = pending.size();
+                pending.resize(at + size_t(n) * channels * 2);
+                for (int i = 0; i < n; i++)
+                    for (int c = 0; c < channels; c++)
+                    {
+                        float v = 0;
+                        if (c < ch)
+                        {
+                            if (frame->format == AV_SAMPLE_FMT_FLTP) v = reinterpret_cast<const float*>(frame->data[c])[i];
+                            else if (frame->format == AV_SAMPLE_FMT_FLT) v = reinterpret_cast<const float*>(frame->data[0])[i * ch + c];
+                        }
+                        int16_t q = int16_t(std::lround(std::clamp(v, -1.0f, 1.0f) * 32767.0f));
+                        pending[at++] = uint8_t(uint16_t(q) >> 8);
+                        pending[at++] = uint8_t(q);
+                    }
+                av_frame_unref(frame);
+            }
+        }
+    };
+#endif
+    struct XmaState
+    {
+        bool enabled = false; uint32_t packetsConsumed = 0, blocksFromPacket = 0; int32_t packetBlocks = -1;
+#ifdef NFSC_HAVE_FFMPEG
+        std::shared_ptr<XmaDecoder> decoder;
+#endif
+    };
 
     uint32_t packetBlocks(uint32_t c, uint32_t d1, bool second, uint32_t packet)
     {
@@ -57,8 +143,81 @@ namespace
     std::mutex gXmaLock;
     std::map<uint32_t, XmaState> gXma;  // by context address
 
+#ifdef NFSC_HAVE_FFMPEG
+    bool xmaDecodeReal(uint32_t c, XmaState& st)
+    {
+        uint32_t d0 = guest::load32(c), d1 = guest::load32(c + 4), d4 = guest::load32(c + 16);
+        static const int kRates[4] = { 24000, 32000, 44100, 48000 };
+        int channels = field(d1, 29, 1) ? 2 : 1, rate = kRates[field(d1, 27, 2)];
+        if (!st.decoder) st.decoder = std::make_shared<XmaDecoder>();
+        XmaDecoder& dec = *st.decoder;
+        if (dec.failed) return false;
+        if (!dec.codec || dec.channels != channels || dec.rate != rate)
+            if (!dec.open(channels, rate))
+            {
+                log("xma: FFmpeg's XMA2 decoder could not be opened; using silence");
+                return false;
+            }
+        if (!field(d1, 31, 1)) return true;  // output ring full: the decoder waits, as the hardware does
+        uint32_t blocks = field(d0, 22, 5);
+        if (!blocks) blocks = 32;
+        uint32_t write = field(d0, 27, 5) % blocks, read = guest::load32(c + 36) & 31;
+        uint32_t out = guest::load32(c + 28);
+        uint32_t freeBlocks = (read + blocks - write) % blocks;
+        if (!freeBlocks) freeBlocks = blocks;
+        for (int guard = 0; guard < 256 && freeBlocks; guard++)
+        {
+            // Queued PCM into the output ring, a 256-byte block at a time.
+            while (freeBlocks && dec.pending.size() - dec.pendingPos >= 256)
+            {
+                if (out) std::memcpy(guest::base() + gpu::TranslatePhysical(out + write * 256), dec.pending.data() + dec.pendingPos, 256);
+                dec.pendingPos += 256;
+                write = (write + 1) % blocks;
+                freeBlocks--;
+            }
+            if (dec.pendingPos > 65536)
+            {
+                dec.pending.erase(dec.pending.begin(), dec.pending.begin() + std::ptrdiff_t(dec.pendingPos));
+                dec.pendingPos = 0;
+            }
+            if (!freeBlocks) break;
+            // Decode the next input packet.
+            uint32_t current = field(d4, 31, 1);
+            bool currentValid = current ? field(d0, 21, 1) : field(d0, 20, 1);
+            if (!currentValid)
+            {
+                bool otherValid = current ? field(d0, 20, 1) : field(d0, 21, 1);
+                if (!otherValid) break;  // nothing to decode
+                current ^= 1;
+                d4 = withField(d4, 31, 1, current);
+                st.packetsConsumed = 0;
+            }
+            uint32_t packets = current ? field(d1, 0, 12) : field(d0, 0, 12);
+            uint32_t input = guest::load32(c + (current ? 24 : 20));
+            if (input && st.packetsConsumed < packets)
+                dec.decode(guest::base() + gpu::TranslatePhysical(input + st.packetsConsumed * 2048));
+            if (++st.packetsConsumed >= std::max<uint32_t>(packets, 1))
+            {
+                d0 = withField(d0, current ? 21 : 20, 1, 0);  // buffer consumed
+                current ^= 1;
+                d4 = withField(d4, 31, 1, current);
+                st.packetsConsumed = 0;
+                guest::store32(c + 8, withField(guest::load32(c + 8), 0, 26, 32));
+            }
+        }
+        if (!freeBlocks) d1 = withField(guest::load32(c + 4), 31, 1, 0), guest::store32(c + 4, d1);  // ring full
+        d0 = withField(d0, 27, 5, write);
+        guest::store32(c, d0);
+        guest::store32(c + 16, d4);
+        return true;
+    }
+#endif
+
     void xmaDecodeStep(uint32_t c, XmaState& st)
     {
+#ifdef NFSC_HAVE_FFMPEG
+        if (xmaDecodeReal(c, st)) return;
+#endif
         uint32_t d0 = guest::load32(c), d1 = guest::load32(c + 4), d4 = guest::load32(c + 16);
         uint32_t blocks = field(d0, 22, 5);
         if (!blocks) blocks = 32;
@@ -185,6 +344,10 @@ PPC_FUNC(__imp__XMAInitializeContext)
     NFSC_IMPORT_CALL(XMAInitializeContext);
     uint32_t c = ctx.r3.u32, init = ctx.r4.u32;
     editContext(c, [&] {
+#ifdef NFSC_HAVE_FFMPEG
+        gXma[c].decoder.reset();  // a new stream: start decoding afresh
+#endif
+        gXma[c].packetsConsumed = 0;
         std::memset(base + c, 0, kXmaContextSize);
         auto in = [&](int i) { return guest::load32(init + i * 4); };
         uint32_t d0 = withField(0, 0, 12, in(1));
