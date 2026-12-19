@@ -212,6 +212,15 @@ namespace nfsc::render
                 t.c[0] = unorm(a & 0xFFFF, 16); t.c[1] = unorm(a >> 16, 16); t.c[2] = 0; t.c[3] = 1;
                 return true;
             }
+            case xn::TextureFormat::k_24_8:
+            case xn::TextureFormat::k_24_8_FLOAT:
+            {
+                // A resolved depth buffer: depth in the upper 24 bits, stencil in the low 8.
+                uint32_t v = loadGpu(block, endian);
+                float z = float(v >> 8) / 16777215.0f;
+                t.c[0] = t.c[1] = t.c[2] = z; t.c[3] = unorm(v & 0xFF, 8);
+                return true;
+            }
             case xn::TextureFormat::k_32_FLOAT:
             {
                 uint32_t a = loadGpu(block, endian);
@@ -829,8 +838,20 @@ namespace nfsc::render
                 for (int y = y0; y < y1; y++)
                     for (int x = x0; x < x1; x++)
                     {
-                        const float* src = colorOf(edramPixel(base, pitch, x, y, srcWide));
-                        float c[4] = { src[0] * scale, src[1] * scale, src[2] * scale, src[3] };
+                        float c[4];
+                        uint32_t rawDepth = 0;
+                        if (depth)
+                        {
+                            // Depth is kept as D24S8 words, not in the colour shadow.
+                            rawDepth = *edramPixel(base, pitch, x, y);
+                            float z = float(rawDepth >> 8) / 16777215.0f;
+                            c[0] = c[1] = c[2] = z; c[3] = 1.0f;
+                        }
+                        else
+                        {
+                            const float* src = colorOf(edramPixel(base, pitch, x, y, srcWide));
+                            c[0] = src[0] * scale; c[1] = src[1] * scale; c[2] = src[2] * scale; c[3] = src[3];
+                        }
                         int dx = x, dy = y;  // the destination keeps the rectangle's position
                         if (dx < 0 || dy < 0 || uint32_t(dx) >= dPitch || uint32_t(dy) >= dHeight) continue;
                         // The picture for the screen keeps the colours as rendered: the red/blue swap only
@@ -859,6 +880,7 @@ namespace nfsc::render
                         default:
                             words[0] = packColor(c); break;
                         }
+                        if (depth) { words[0] = rawDepth; words[1] = 0; }  // depth resolves copy the D24S8 words as they are
                         if (destFormat == xn::TextureFormat::k_5_6_5)
                         {
                             int64_t off = xe::gpu::texture_address::Tiled2D(dx, dy, pitchAligned, 1);
