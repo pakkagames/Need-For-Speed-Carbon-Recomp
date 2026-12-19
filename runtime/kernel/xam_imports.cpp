@@ -513,5 +513,14 @@ PPC_FUNC(__imp__XMsgInProcessCall)
     NFSC_IMPORT_CALL(XMsgInProcessCall);
     static int logged = 0;
     if (logged++ < 20) log("xmsg: call to app 0x%08X, message 0x%08X", ctx.r3.u32, ctx.r4.u32);
+    guest::setBase(base);
+    // XMP (app 0xFA) 0x7001B = XMPGetPlaybackController: Param1 -> { client, controller*, locked* }.
+    // Report that the game controls music playback and that it is not locked (as Xenia does).
+    if (ctx.r3.u32 == 0xFA && ctx.r4.u32 == 0x0007001B && ctx.r5.u32) {
+        uint32_t controllerPtr = guest::load32(ctx.r5.u32 + 4);
+        uint32_t lockedPtr = guest::load32(ctx.r5.u32 + 8);
+        if (controllerPtr) guest::store32(controllerPtr, 0);
+        if (lockedPtr) guest::store32(lockedPtr, 0);
+    }
     ctx.r3.u64 = kErrorSuccess;
 }
