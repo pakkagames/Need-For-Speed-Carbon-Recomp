@@ -117,6 +117,7 @@ int main(int argc, char** argv)
     nfsc::gpu::StartStatusReports();
     nfsc::kernel::StartChangeWatch();
     nfsc::kernel::StartSampler();
+    nfsc::kernel::StartSnapshot();
     nfsc::importstats::Start();
     nfsc::log("calling entry point 0x%08zX", image.entry_point);
     entry(*ctx, base);

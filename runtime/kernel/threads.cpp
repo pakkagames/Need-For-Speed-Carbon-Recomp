@@ -1,3 +1,4 @@
+#include <cstdio>
 #include <vector>
 #include "../import_stats.h"
 // Guest threads: ExCreateThread and friends.
@@ -205,6 +206,35 @@ namespace nfsc::kernel
                 }
                 counts.clear();
             }
+        }).detach();
+    }
+
+    // NFSC_SNAPSHOT=start-end@t1,t2,t3 (hex addresses, seconds): copies that guest range at three times
+    // and logs the words that changed between t1 and t2 but not between t2 and t3, i.e. state that
+    // moved while the game was loading and then froze: candidates for what a stalled game waits on.
+    void StartSnapshot()
+    {
+        const char* text = std::getenv("NFSC_SNAPSHOT");
+        if (!text) return;
+        uint32_t start = 0, end = 0; unsigned t1 = 0, t2 = 0, t3 = 0;
+        if (std::sscanf(text, "%x-%x@%u,%u,%u", &start, &end, &t1, &t2, &t3) != 5 || end <= start) return;
+        std::thread([=] {
+            auto began = std::chrono::steady_clock::now();
+            auto copyAt = [&](unsigned seconds) {
+                std::this_thread::sleep_until(began + std::chrono::seconds(seconds));
+                std::vector<uint32_t> words((end - start) / 4);
+                for (size_t i = 0; i < words.size(); i++) words[i] = guest::load32(start + uint32_t(i) * 4);
+                return words;
+            };
+            auto a = copyAt(t1), b = copyAt(t2), c = copyAt(t3);
+            size_t found = 0;
+            for (size_t i = 0; i < a.size() && found < 400; i++)
+                if (a[i] != b[i] && b[i] == c[i])
+                {
+                    log("snapshot: [%08X] %08X -> %08X (then unchanged)", start + uint32_t(i) * 4, a[i], b[i]);
+                    found++;
+                }
+            log("snapshot: %zu words changed between %us and %us and then stayed put until %us", found, t1, t2, t3);
         }).detach();
     }
 
