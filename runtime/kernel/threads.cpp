@@ -228,7 +228,7 @@ namespace nfsc::kernel
             };
             auto a = copyAt(t1), b = copyAt(t2), c = copyAt(t3);
             size_t found = 0;
-            for (size_t i = 0; i < a.size() && found < 400; i++)
+            for (size_t i = 0; i < a.size() && found < 2000; i++)
                 if (a[i] != b[i] && b[i] == c[i])
                 {
                     log("snapshot: [%08X] %08X -> %08X (then unchanged)", start + uint32_t(i) * 4, a[i], b[i]);
