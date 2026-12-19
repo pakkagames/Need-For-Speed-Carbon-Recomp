@@ -44,7 +44,7 @@ namespace
     // Each 2 KB XMA packet's header gives the number of frames that start in it (top 6 bits of its
     // first byte); a frame is 512 samples per channel, i.e. 1 KB (4 blocks) of 16-bit PCM per channel.
     // The game counts samples from the same headers, so the silence produced here has to match.
-    struct XmaState { bool enabled = false; uint32_t packetsConsumed = 0, blocksFromPacket = 0; int32_t packetBlocks = -1; };
+    struct XmaState { bool enabled = false; uint32_t packetsConsumed = 0, blocksFromPacket = 0, idleSteps = 0; int32_t packetBlocks = -1; };
 
     uint32_t packetBlocks(uint32_t c, uint32_t d1, bool second, uint32_t packet)
     {
@@ -73,7 +73,7 @@ namespace
         // The stand-in's block counts are only estimates, so a voice can end with its output ring
         // full and input left over, which the game's mixer never drains. With the ring full, input
         // keeps being consumed at a few times real time (output discarded) so streams still finish.
-        bool discarding = false;
+        bool discarding = false, starved = false;
         if (!field(d1, 31, 1)) { discarding = true; freeBlocks = 4; }
         for (; freeBlocks; freeBlocks--)
         {
@@ -82,7 +82,7 @@ namespace
             bool currentValid = current ? valid1 : valid0;
             if (!currentValid)
             {
-                if (!(current ? valid0 : valid1)) break;  // nothing to decode
+                if (!(current ? valid0 : valid1)) { starved = true; break; }  // nothing to decode
                 current ^= 1;
                 d4 = withField(d4, 31, 1, current);
                 st.packetsConsumed = 0;
@@ -112,6 +112,10 @@ namespace
             if (out) std::memset(guest::base() + gpu::TranslatePhysical(out + write * 256), 0, 256);
             write = (write + 1) % blocks;
         }
+        // Experiment: once a voice's input has run dry for a while, drop output the mixer hasn't
+        // read (the stand-in's block counts are estimates), so the voice drains completely.
+        if (starved && ++st.idleSteps == 100) write = read;
+        if (!starved) st.idleSteps = 0;
         if (!freeBlocks && !discarding) guest::store32(c + 4, withField(guest::load32(c + 4), 31, 1, 0));  // ring full
         d0 = withField(d0, 27, 5, write);
         guest::store32(c, d0);
