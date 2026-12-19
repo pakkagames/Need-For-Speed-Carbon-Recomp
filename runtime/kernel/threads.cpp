@@ -360,6 +360,20 @@ PPC_FUNC(__imp__NtSuspendThread)
     ctx.r3.u64 = STATUS_SUCCESS;
 }
 
+namespace
+{
+    // A guest thread that only ever yields (polling a flag) can starve the threads it waits for on a
+    // PC with fewer cores than it has spinning threads. Every 64th yield in a row sleeps briefly.
+    thread_local uint32_t tYieldsInARow = 0;
+    void guestYield()
+    {
+        if (++tYieldsInARow % 64 == 0)
+            std::this_thread::sleep_for(std::chrono::microseconds(500));
+        else
+            std::this_thread::yield();
+    }
+}
+
 // NTSTATUS KeDelayExecutionThread(MODE WaitMode, BOOLEAN Alertable, LARGE_INTEGER* Interval)
 PPC_FUNC(__imp__KeDelayExecutionThread)
 {
@@ -368,16 +382,19 @@ PPC_FUNC(__imp__KeDelayExecutionThread)
     int64_t ticks = interval ? (*interval < 0 ? -*interval : 0) : 0;
     CountSleep(ticks == 0);
     if (ticks == 0)
-        std::this_thread::yield();
+        guestYield();
     else
+    {
+        tYieldsInARow = 0;
         std::this_thread::sleep_for(std::chrono::nanoseconds(ticks * 100));
+    }
     ctx.r3.u64 = STATUS_SUCCESS;
 }
 
 PPC_FUNC(__imp__NtYieldExecution)
 {
     CountSleep(true);
-    std::this_thread::yield();
+    guestYield();
     ctx.r3.u64 = STATUS_SUCCESS;
 }
 
