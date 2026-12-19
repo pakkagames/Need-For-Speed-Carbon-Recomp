@@ -133,6 +133,12 @@ try {
     Expand-Archive -Path $SourceZip -DestinationPath $Repo -Force
     # NFSC_XENIA=1 in run-env.txt: run the game in Xenia Canary instead (for comparing behaviour).
     $runEnvFile = Join-Path $Repo "run-env.txt"
+    if ((Test-Path $runEnvFile) -and (Select-String -Path $runEnvFile -Pattern '^\s*NFSC_XENIA_FILTER=1' -Quiet)) {
+        & (Join-Path $Repo "scripts\xenia-filter.ps1") -Root $Root
+        Step "DONE"
+        try { Stop-Transcript | Out-Null } catch {}
+        return
+    }
     if ((Test-Path $runEnvFile) -and (Select-String -Path $runEnvFile -Pattern '^\s*NFSC_XENIA=1' -Quiet)) {
         $isoFile = Get-ChildItem -Path $Root -Filter *.iso -File | Select-Object -First 1
         $xs = 1200
