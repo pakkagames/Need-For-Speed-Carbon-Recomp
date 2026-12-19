@@ -140,6 +140,28 @@ namespace nfsc::render
         std::map<uint32_t, Image> gResolved;
         std::atomic<uint64_t> gDrawsDone{0}, gResolves{0}, gPixels{0};
 
+        // Writes 0xAABBGGRR pixels as a 24-bit BMP.
+        void writeBmp(const std::filesystem::path& path, const uint32_t* rgba, uint32_t w, uint32_t h, uint32_t stride)
+        {
+            std::ofstream f(path, std::ios::binary);
+            uint32_t rowBytes = w * 3, padded = (rowBytes + 3) & ~3u, size = 54 + padded * h;
+            uint8_t header[54] = { 'B', 'M' };
+            auto put32 = [&](int at, uint32_t v) { std::memcpy(header + at, &v, 4); };
+            put32(2, size); put32(10, 54); put32(14, 40); put32(18, w); put32(22, h);
+            header[26] = 1; header[28] = 24;
+            f.write(reinterpret_cast<char*>(header), 54);
+            std::vector<uint8_t> row(padded);
+            for (int y = int(h) - 1; y >= 0; y--)
+            {
+                for (uint32_t x = 0; x < w; x++)
+                {
+                    uint32_t p = rgba[size_t(y) * stride + x];
+                    row[x * 3 + 0] = (p >> 16) & 0xFF; row[x * 3 + 1] = (p >> 8) & 0xFF; row[x * 3 + 2] = p & 0xFF;
+                }
+                f.write(reinterpret_cast<char*>(row.data()), padded);
+            }
+        }
+
         // ---- Texture sampling ----
         struct Texel { float c[4]; };
 
@@ -299,6 +321,7 @@ namespace nfsc::render
             bool compressed, tiled, ok;
         };
 
+        void dumpTexture(const TextureInfo& t, uint32_t fetchIndex);
         TextureInfo textureInfo(uint32_t fetchIndex)
         {
             TextureInfo t{};
@@ -330,14 +353,16 @@ namespace nfsc::render
             static std::mutex logLock;
             static std::unordered_map<uint64_t, bool> logged;
             uint64_t key = (uint64_t(t.base) << 20) ^ (uint64_t(format) << 8) ^ t.width;
+            bool dumpNow = false;
             {
                 std::lock_guard lock(logLock);
                 if (t.ok && logged.size() < 400 && logged.emplace(key, true).second)
-                    log("render: texture %u: format %u, %ux%u, pitch %u, %s, endian %u, base 0x%08X, dimension %u, mips %u-%u, swizzle 0x%03X",
+                    dumpNow = true, log("render: texture %u: format %u, %ux%u, pitch %u, %s, endian %u, base 0x%08X, dimension %u, mips %u-%u, swizzle 0x%03X",
                         fetchIndex, uint32_t(format), t.width, t.height, t.fetch.pitch << 5, t.tiled ? "tiled" : "linear",
                         uint32_t(t.fetch.endianness), t.base, uint32_t(t.fetch.dimension), t.fetch.mip_min_level,
                         t.fetch.mip_max_level, t.fetch.swizzle);
             }
+            if (t.ok && dumpNow) dumpTexture(t, fetchIndex);
             return t;
         }
 
@@ -350,6 +375,37 @@ namespace nfsc::render
             const uint8_t* p = physical(t.base + uint32_t(offset));
             decodeTexel(t.fetch.format, p, uint32_t(t.fetch.endianness), x % int(t.blockWidth), y % int(t.blockWidth), texel);
             return texel;
+        }
+
+        // NFSC_DUMP_TEXTURES=1: the first time a texture is used, save its top mip level (as decoded here)
+        // to nfsc-data/textures, named by address, format and size, to check decoding against the game.
+        void dumpTexture(const TextureInfo& t, uint32_t fetchIndex)
+        {
+            static bool on = [] { const char* v = std::getenv("NFSC_DUMP_TEXTURES"); return v && v[0] == '1'; }();
+            if (!on || t.width > 2048 || t.height > 2048) return;
+            std::vector<uint32_t> rgba(size_t(t.width) * t.height);
+            int sw = int(t.fetch.swizzle);
+            for (uint32_t y = 0; y < t.height; y++)
+                for (uint32_t x = 0; x < t.width; x++)
+                {
+                    Texel tx = sampleTexel(t, int(x), int(y));
+                    float out[4];
+                    for (int c = 0; c < 4; c++)
+                    {
+                        int sel = (sw >> (3 * c)) & 7;
+                        out[c] = sel < 4 ? tx.c[sel] : (sel == 5 ? 1.0f : 0.0f);
+                    }
+                    uint32_t p = 0;
+                    for (int c = 0; c < 3; c++) p |= uint32_t(std::lround(std::clamp(out[c], 0.0f, 1.0f) * 255.0f)) << (8 * c);
+                    rgba[size_t(y) * t.width + x] = p;
+                }
+            auto dir = files::DataDir() / "textures";
+            std::error_code ec;
+            std::filesystem::create_directories(dir, ec);
+            char name[96];
+            std::snprintf(name, sizeof name, "tex_%08X_fmt%u_%ux%u_%s_e%u.bmp", t.base, uint32_t(t.fetch.format), t.width, t.height,
+                          t.tiled ? "tiled" : "linear", uint32_t(t.fetch.endianness));
+            writeBmp(dir / name, rgba.data(), t.width, t.height, t.width);
         }
 
         int wrapCoordinate(int i, int size, xn::ClampMode mode)
@@ -1152,26 +1208,7 @@ namespace nfsc::render
         std::filesystem::create_directories(dir, ec);
         char name[32];
         std::snprintf(name, sizeof name, "frame_%03d.bmp", saved++ % 50);
-        for (auto path : { dir / name, dir / "latest.bmp" })
-        {
-            std::ofstream f(path, std::ios::binary);
-            uint32_t rowBytes = w * 3, padded = (rowBytes + 3) & ~3u, size = 54 + padded * h;
-            uint8_t header[54] = { 'B', 'M' };
-            auto put32 = [&](int at, uint32_t v) { std::memcpy(header + at, &v, 4); };
-            put32(2, size); put32(10, 54); put32(14, 40); put32(18, w); put32(22, h);
-            header[26] = 1; header[28] = 24;
-            f.write(reinterpret_cast<char*>(header), 54);
-            std::vector<uint8_t> row(padded);
-            for (int y = int(h) - 1; y >= 0; y--)
-            {
-                for (uint32_t x = 0; x < w; x++)
-                {
-                    uint32_t p = image.rgba[size_t(y) * image.width + x];
-                    row[x * 3 + 0] = (p >> 16) & 0xFF; row[x * 3 + 1] = (p >> 8) & 0xFF; row[x * 3 + 2] = p & 0xFF;
-                }
-                f.write(reinterpret_cast<char*>(row.data()), padded);
-            }
-        }
+        for (auto path : { dir / name, dir / "latest.bmp" }) writeBmp(path, image.rgba.data(), w, h, image.width);
         log("render: frame saved (%u x %u); %llu frames drawn, %llu skipped; %llu draws, %llu pixels, %llu resolves, %zu shaders", w, h,
             (unsigned long long)gFramesDrawn.load(), (unsigned long long)gFramesSkipped.load(),
             (unsigned long long)gDrawsDone.load(), (unsigned long long)gPixels.load(), (unsigned long long)gResolves.load(), gPrograms.size());
