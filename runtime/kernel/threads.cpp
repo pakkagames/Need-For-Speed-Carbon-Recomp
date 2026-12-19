@@ -163,7 +163,7 @@ namespace nfsc::kernel
                     {
                         char buf[16];
                         std::snprintf(buf, sizeof buf, "%08X", uint32_t(it->second->lr));
-                        counts[buf + guest::Backtrace(it->second->r1.u32, 7)]++;
+                        counts[buf + guest::Backtrace(it->second->r1.u32, 10)]++;
                     }
                 }
                 if (std::chrono::steady_clock::now() - last < std::chrono::seconds(10)) continue;
@@ -171,7 +171,7 @@ namespace nfsc::kernel
                 std::vector<std::pair<uint32_t, std::string>> top;
                 for (auto& [chain, n] : counts) top.push_back({ n, chain });
                 std::sort(top.begin(), top.end(), [](auto& a, auto& b) { return a.first > b.first; });
-                for (size_t i = 0; i < top.size() && i < 12; i++)
+                for (size_t i = 0; i < top.size() && i < 40; i++)
                     log("sample: thread %u %4u x %s", id, top[i].first, top[i].second.c_str());
                 counts.clear();
             }
