@@ -467,9 +467,9 @@ namespace nfsc::gpu
                 default:
                 {
                     static std::mutex seenLock;
-                    static uint8_t seen[128] = {};
+                    static bool seen[128] = {};
                     std::lock_guard g(seenLock);
-                    if (!seen[opcode & 0x7F]++) log("gpu: first packet with unhandled opcode 0x%02X (%u dwords)", opcode, count);
+                    if (!seen[opcode & 0x7F]) { seen[opcode & 0x7F] = true; log("gpu: first packet with unhandled opcode 0x%02X (%u dwords)", opcode, count); }
                     break;
                 }
                 }
