@@ -478,3 +478,40 @@ PPC_FUNC(__imp__XamShowMessageBoxUI)
     ctx.r3.u64 = completeOverlapped(overlapped, kErrorSuccess);
     postNotification(kNotifySystemUi, 0);
 }
+
+// ---- XMsg: requests to XAM's built-in apps (profile, achievements, storage and so on) ----
+// None are implemented; each is logged, and asynchronous ones complete at once with success, so a
+// title waiting on the overlapped result goes on.
+
+// DWORD XMsgStartIORequestEx(DWORD App, DWORD Message, XOVERLAPPED* Overlapped, void* Buffer, DWORD Size, void* Info)
+PPC_FUNC(__imp__XMsgStartIORequestEx)
+{
+    NFSC_IMPORT_CALL(XMsgStartIORequestEx);
+    guest::setBase(base);
+    static int logged = 0;
+    if (logged++ < 20)
+        log("xmsg: async request to app 0x%08X, message 0x%08X, buffer 0x%08X (%u bytes)", ctx.r3.u32, ctx.r4.u32,
+            ctx.r6.u32, ctx.r7.u32);
+    ctx.r3.u64 = completeOverlapped(ctx.r5.u32, kErrorSuccess);
+}
+
+// DWORD XMsgStartIORequest(DWORD App, DWORD Message, XOVERLAPPED* Overlapped, void* Buffer, DWORD Size)
+PPC_FUNC(__imp__XMsgStartIORequest)
+{
+    NFSC_IMPORT_CALL(XMsgStartIORequest);
+    guest::setBase(base);
+    static int logged = 0;
+    if (logged++ < 20)
+        log("xmsg: async request to app 0x%08X, message 0x%08X, buffer 0x%08X (%u bytes)", ctx.r3.u32, ctx.r4.u32,
+            ctx.r6.u32, ctx.r7.u32);
+    ctx.r3.u64 = completeOverlapped(ctx.r5.u32, kErrorSuccess);
+}
+
+// DWORD XMsgInProcessCall(DWORD App, DWORD Message, void* Param1, void* Param2)
+PPC_FUNC(__imp__XMsgInProcessCall)
+{
+    NFSC_IMPORT_CALL(XMsgInProcessCall);
+    static int logged = 0;
+    if (logged++ < 20) log("xmsg: call to app 0x%08X, message 0x%08X", ctx.r3.u32, ctx.r4.u32);
+    ctx.r3.u64 = kErrorSuccess;
+}
