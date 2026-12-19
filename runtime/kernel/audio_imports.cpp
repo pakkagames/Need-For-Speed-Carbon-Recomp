@@ -12,6 +12,9 @@ extern "C"
 #include <libavcodec/avcodec.h>
 #include <libavutil/channel_layout.h>
 }
+#include <algorithm>
+#include <cmath>
+#include <cstring>
 #include <memory>
 #include <vector>
 #endif
