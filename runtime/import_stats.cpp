@@ -1,3 +1,7 @@
+#include <cstdio>
+#include <string>
+#include <mutex>
+#include <deque>
 #include "import_stats.h"
 #include "log.h"
 
@@ -49,16 +53,75 @@ namespace nfsc::importstats
     }
 }
 
-// First calls of recompiled functions (runtime/trace_prologue.h). NFSC_TRACE_FIRST_CALLS=seconds logs
-// each function that runs for the first time after that many seconds, with the time it did.
-extern "C" void nfsc_first_call(const char* name)
+// Recompiled functions' call counters (runtime/trace_prologue.h).
+namespace
+{
+    struct FunctionEntry { const char* name; unsigned* count; };
+    std::mutex gFunctionsLock;
+    std::deque<unsigned> gFunctionCounts;    // stable addresses
+    std::vector<FunctionEntry> gFunctions;
+
+    void stoppedReporter(long after)
+    {
+        std::this_thread::sleep_for(std::chrono::seconds(after));
+        std::vector<unsigned> last, previousDelta;
+        for (int window = 0;; window++)
+        {
+            std::vector<FunctionEntry> functions;
+            {
+                std::lock_guard lock(gFunctionsLock);
+                functions = gFunctions;
+            }
+            std::vector<unsigned> delta(functions.size());
+            last.resize(functions.size(), 0);
+            for (size_t i = 0; i < functions.size(); i++)
+            {
+                unsigned now = *functions[i].count;
+                delta[i] = now - last[i];
+                last[i] = now;
+            }
+            if (window > 0)
+            {
+                std::string line;
+                int n = 0;
+                for (size_t i = 0; i < previousDelta.size() && n < 150; i++)
+                    if (previousDelta[i] && !delta[i])
+                    {
+                        line += ' '; line += functions[i].name + 7;  // without "__imp__"
+                        char buf[16]; std::snprintf(buf, sizeof buf, "(%u)", previousDelta[i]); line += buf;
+                        n++;
+                    }
+                if (n) nfsc::log("stopped running in the last 10 s (%d, with calls in the 10 s before):%s", n, line.c_str());
+            }
+            previousDelta = delta;
+            std::this_thread::sleep_for(std::chrono::seconds(10));
+        }
+    }
+}
+
+// The first call of each recompiled function. NFSC_TRACE_FIRST_CALLS=seconds logs each function that
+// runs for the first time after that many seconds, with the time it did.
+extern "C" unsigned* nfsc_register_function(const char* name)
 {
     using namespace std::chrono;
     static const auto start = steady_clock::now();
     static const long after = [] { const char* v = std::getenv("NFSC_TRACE_FIRST_CALLS"); return v ? std::atol(v) : -1L; }();
+    static std::once_flag reporter;
+    std::call_once(reporter, [] {
+        if (const char* v = std::getenv("NFSC_TRACE_STOPPED")) std::thread(stoppedReporter, std::atol(v)).detach();
+    });
+    unsigned* count;
+    {
+        std::lock_guard lock(gFunctionsLock);
+        gFunctionCounts.push_back(0);
+        count = &gFunctionCounts.back();
+        gFunctions.push_back({ name, count });
+    }
     static std::atomic<int> logged{0};
-    if (after < 0) return;
-    double t = duration<double>(steady_clock::now() - start).count();
-    if (t < double(after) || logged.fetch_add(1) >= 30000) return;
-    nfsc::log("first: %.2f %s", t, name);
+    if (after >= 0)
+    {
+        double t = duration<double>(steady_clock::now() - start).count();
+        if (t >= double(after) && logged.fetch_add(1) < 30000) nfsc::log("first: %.2f %s", t, name);
+    }
+    return count;
 }
