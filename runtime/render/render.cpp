@@ -128,12 +128,16 @@ namespace nfsc::render
             return (uint32_t(exp) << 7) | mant;
         }
 
-        uint32_t* edramPixel(uint32_t baseTile, uint32_t pitch, int x, int y)
+        // A tile is 80x16 32-bit samples; 64-bit pixels take two samples, so a tile holds 40x16 of them.
+        uint32_t* edramPixel(uint32_t baseTile, uint32_t pitch, int x, int y, bool wide = false)
         {
-            uint32_t tilesPerRow = std::max<uint32_t>(1, (pitch + 79) / 80);
-            uint32_t tile = (baseTile + uint32_t(y / 16) * tilesPerRow + uint32_t(x / 80)) % kTiles;
-            return &gEdram[tile * kTileSamples + uint32_t(y % 16) * 80 + uint32_t(x % 80)];
+            uint32_t perTile = wide ? 40 : 80;
+            uint32_t tilesPerRow = std::max<uint32_t>(1, (pitch + perTile - 1) / perTile);
+            uint32_t tile = (baseTile + uint32_t(y / 16) * tilesPerRow + uint32_t(x) / perTile) % kTiles;
+            return &gEdram[tile * kTileSamples + uint32_t(y % 16) * 80 + (uint32_t(x) % perTile) * (wide ? 2 : 1)];
         }
+        // Render target formats with 64-bit pixels.
+        bool isWideFormat(uint32_t f) { return f == 5 || f == 7 || f == 12 || f == 15; }
 
         // ---- Resolved images, for presenting (by guest physical address) ----
         struct Image { uint32_t width = 0, height = 0; std::vector<uint32_t> rgba; };  // 0xAABBGGRR per pixel
@@ -664,6 +668,7 @@ namespace nfsc::render
             auto surface = regAs<reg::RB_SURFACE_INFO>(XE_GPU_REG_RB_SURFACE_INFO);
             uint32_t pitch = std::max<uint32_t>(surface.surface_pitch, 1);
             bool depth = copyControl.copy_src_select >= 4;
+            bool srcWide = false;
             uint32_t base;
             if (depth) { auto di = regAs<reg::RB_DEPTH_INFO>(XE_GPU_REG_RB_DEPTH_INFO); base = di.depth_base | (di.depth_base_bit_11 << 11); }
             else
@@ -671,6 +676,7 @@ namespace nfsc::render
                 static const uint32_t infos[4] = { XE_GPU_REG_RB_COLOR_INFO, XE_GPU_REG_RB_COLOR1_INFO, XE_GPU_REG_RB_COLOR2_INFO, XE_GPU_REG_RB_COLOR3_INFO };
                 auto ci = regAs<reg::RB_COLOR_INFO>(infos[copyControl.copy_src_select & 3]);
                 base = ci.color_base | (ci.color_base_bit_11 << 11);
+                srcWide = isWideFormat(uint32_t(ci.color_format));
             }
 
             // The rectangle: the copy draw's three vertices, in vertex fetch constant 0 (float2 each).
@@ -718,7 +724,7 @@ namespace nfsc::render
                 for (int y = y0; y < y1; y++)
                     for (int x = x0; x < x1; x++)
                     {
-                        const float* src = colorOf(edramPixel(base, pitch, x, y));
+                        const float* src = colorOf(edramPixel(base, pitch, x, y, srcWide));
                         float c[4] = { src[0] * scale, src[1] * scale, src[2] * scale, src[3] };
                         int dx = x, dy = y;  // the destination keeps the rectangle's position
                         if (dx < 0 || dy < 0 || uint32_t(dx) >= dPitch || uint32_t(dy) >= dHeight) continue;
@@ -774,7 +780,7 @@ namespace nfsc::render
                 for (int y = y0; y < y1; y++)
                     for (int x = x0; x < x1; x++)
                     {
-                        uint32_t* sample = edramPixel(base, pitch, x, y);
+                        uint32_t* sample = edramPixel(base, pitch, x, y, srcWide);
                         *sample = v;
                         std::memcpy(colorOf(sample), c, sizeof c);
                     }
@@ -843,7 +849,7 @@ namespace nfsc::render
             float color[4] = { s.colors[0][0], s.colors[0][1], s.colors[0][2], s.colors[0][3] };
             if (d.alphaTest && !compare(d.alphaFunc, color[3], d.alphaRef)) return false;
             if (s.depthWritten) z = s.depth;
-            uint32_t* pixel = edramPixel(d.colorBase, d.pitch, x, y);
+            uint32_t* pixel = edramPixel(d.colorBase, d.pitch, x, y, isWideFormat(d.colorFormat));
             float* stored = colorOf(pixel);
             float dst[4] = { stored[0], stored[1], stored[2], stored[3] };
             float out[4];
