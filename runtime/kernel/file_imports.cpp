@@ -1,3 +1,4 @@
+#include <chrono>
 // File-system imports, mapped onto host folders.
 //
 // Xbox paths name a device and a path on it: "game:\NFS\GLOBAL\x.bin", "d:\...", "\Device\Cdrom0\..."
@@ -461,8 +462,27 @@ PPC_FUNC(__imp__NtReadFile)
             int64_t offset = int64_t(__builtin_bswap64(*guest::ptr<uint64_t>(ctx.r10.u32)));
             if (offset >= 0) f->position = uint64_t(offset);  // -2 means "current position"
         }
-        std::fseek(f->file, long(f->position), SEEK_SET);
+#ifdef _WIN32
+        _fseeki64(f->file, int64_t(f->position), SEEK_SET);
+#else
+        fseeko(f->file, off_t(f->position), SEEK_SET);
+#endif
         got = std::fread(base + buffer, 1, length, f->file);
+        {
+            // Every 10 s, report how much was read and from which file last.
+            static uint64_t reads = 0, bytes = 0;
+            static auto lastReport = std::chrono::steady_clock::now();
+            reads++;
+            bytes += got;
+            auto now = std::chrono::steady_clock::now();
+            if (now - lastReport > std::chrono::seconds(10))
+            {
+                log("files: %llu reads, %llu KB in the last 10 s; last %s @%llu", (unsigned long long)reads,
+                    (unsigned long long)(bytes >> 10), f->guestPath.c_str(), (unsigned long long)f->position);
+                reads = bytes = 0;
+                lastReport = now;
+            }
+        }
         f->position += got;
         status = (got == 0 && length != 0) ? STATUS_END_OF_FILE : STATUS_SUCCESS;
     }
@@ -496,7 +516,11 @@ PPC_FUNC(__imp__NtWriteFile)
             int64_t offset = int64_t(__builtin_bswap64(*guest::ptr<uint64_t>(ctx.r10.u32)));
             if (offset >= 0) f->position = uint64_t(offset);
         }
-        std::fseek(f->file, long(f->position), SEEK_SET);
+#ifdef _WIN32
+        _fseeki64(f->file, int64_t(f->position), SEEK_SET);
+#else
+        fseeko(f->file, off_t(f->position), SEEK_SET);
+#endif
         wrote = std::fwrite(base + buffer, 1, length, f->file);
         f->position += wrote;
         status = STATUS_SUCCESS;
