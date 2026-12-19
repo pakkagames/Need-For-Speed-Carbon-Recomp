@@ -27,6 +27,7 @@
 #include <mutex>
 #include <thread>
 #include <string>
+#include <map>
 #include <cstdio>
 
 using namespace nfsc;
@@ -293,6 +294,25 @@ namespace nfsc::gpu
                 auto arg = [&](uint32_t i) { return loadBE(p + 4 + i * 4); };
                 // Predicated packets (bit 0) run only for the selected tiles ("bins"): Direct3D's
                 // predicated tiling sends each tile's commands once and lets the GPU skip the rest.
+                if (render::Capturing())
+                {
+                    // While a frame is captured: summarise predication per bin selection.
+                    static uint64_t lastSelect = ~0ull; static uint32_t ran = 0, skipped = 0, draws = 0; static std::map<uint64_t, uint32_t> masks;
+                    bool isDraw = opcode == PM4_DRAW_INDX || opcode == PM4_DRAW_INDX_2;
+                    if (gBinSelect != lastSelect || opcode == PM4_SET_BIN_SELECT_HI)
+                    {
+                        if (lastSelect != ~0ull || ran || skipped)
+                        {
+                            std::string m;
+                            int shown = 0;
+                            for (auto& [k, v] : masks) { if (shown++ < 8) { char b[48]; std::snprintf(b, sizeof b, " %llX:%u", (unsigned long long)k, v); m += b; } }
+                            log("capture: bin select %llX: %u predicated packets ran, %u skipped, %u draws; masks%s", (unsigned long long)lastSelect, ran, skipped, draws, m.c_str());
+                        }
+                        lastSelect = gBinSelect; ran = skipped = draws = 0; masks.clear();
+                    }
+                    if (header & 1) { ((gBinSelect & gBinMask) ? ran : skipped)++; if (isDraw) masks[gBinMask]++; }
+                    if (isDraw && (!(header & 1) || (gBinSelect & gBinMask))) draws++;
+                }
                 if ((header & 1) && (gBinSelect & gBinMask) == 0)
                 {
                     gPredicatedSkips++;

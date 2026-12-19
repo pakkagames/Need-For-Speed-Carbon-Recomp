@@ -1124,6 +1124,8 @@ namespace nfsc::render
         }
     }
 
+    bool Capturing() { return gCaptureState == 1; }
+
     bool Enabled()
     {
         static bool on = !std::getenv("NFSC_RENDER") || std::getenv("NFSC_RENDER")[0] != '0';

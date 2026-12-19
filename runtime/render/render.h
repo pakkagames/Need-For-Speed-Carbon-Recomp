@@ -10,6 +10,7 @@ namespace nfsc::render
 {
     // Whether drawing is on (NFSC_RENDER, default on). With it off, draws are only counted.
     bool Enabled();
+    bool Capturing();  // true while NFSC_CAPTURE_AT is recording a frame
 
     // type: 0 vertex, 1 pixel. microcode: guest address of big-endian dwords.
     void LoadShader(uint32_t type, uint32_t microcodeAddress, uint32_t dwords);
