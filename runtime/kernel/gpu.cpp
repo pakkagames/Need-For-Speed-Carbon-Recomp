@@ -72,7 +72,7 @@ namespace nfsc::gpu
             PM4_SET_BIN_SELECT_LO = 0x62,
             PM4_SET_BIN_SELECT_HI = 0x63,
             PM4_EVENT_WRITE_SHD = 0x58,
-            PM4_EVENT_WRITE_EXT = 0x59,
+            PM4_EVENT_WRITE_EXT = 0x5A,  // (0x59 is EVENT_WRITE_CFL)
             PM4_EVENT_WRITE_ZPD = 0x5B,
         };
 
@@ -402,6 +402,19 @@ namespace nfsc::gpu
                     for (uint32_t i = 1; i < count; i++)
                         writeMemory(arg(0) + (i - 1) * 4, arg(i));
                     break;
+                case PM4_EVENT_WRITE_EXT:  // initiator, address: write the screen extents of the last draws
+                {
+                    // Direct3D's predicated tiling reads these back to decide which tiles each draw
+                    // touches; without them every draw is treated as unknown and only drawn in the
+                    // first tile. Report the whole screen (as Xenia does): min x, max x, min y, max y
+                    // in units of 8 pixels, then min z, max z; 16-bit big-endian values.
+                    uint32_t address = arg(1) & ~3u;
+                    if (!address) break;
+                    uint8_t* d = guest::base() + TranslatePhysical(address);
+                    const uint16_t extents[6] = { 0, 8192 >> 3, 0, 8192 >> 3, 0, 1 };
+                    for (int i = 0; i < 6; i++) { d[i * 2] = uint8_t(extents[i] >> 8); d[i * 2 + 1] = uint8_t(extents[i]); }
+                    break;
+                }
                 case PM4_EVENT_WRITE_SHD:  // initiator, address, value: a fence
                     writeMemory(arg(1), arg(2));
                     break;
