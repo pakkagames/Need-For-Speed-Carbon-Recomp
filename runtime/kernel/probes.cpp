@@ -143,17 +143,17 @@ NFSC_PROBES(NFSC_WRAP)
 extern "C" PPC_FUNC(__imp__sub_826A7AC0);
 PPC_FUNC(sub_826A7AC0)
 {
-    static thread_local uint32_t lastHandle = 0, polls = 0;
+    // Counted per handle: the wait loop can poll several sounds in turn.
+    static thread_local std::unordered_map<uint32_t, uint32_t> polls;
     uint32_t handle = ctx.r3.u32;
     bool fromStopWait = ctx.lr == 0x8225E278;
     __imp__sub_826A7AC0(ctx, base);
     if (!fromStopWait) return;
-    if (handle != lastHandle) { lastHandle = handle; polls = 0; }
-    if (ctx.r3.u8 != 0) { polls = 0; return; }
-    if (++polls >= 2000)
+    if (ctx.r3.u8 != 0) { polls.erase(handle); return; }
+    if (++polls[handle] >= 2000)
     {
-        nfsc::log("sound: handle 0x%08X still playing after %u stop polls; treating it as stopped", handle, polls);
-        polls = 0;
+        nfsc::log("sound: handle 0x%08X still playing after 2000 stop polls; treating it as stopped", handle);
+        polls.erase(handle);
         ctx.r3.u64 = 1;
     }
 }
