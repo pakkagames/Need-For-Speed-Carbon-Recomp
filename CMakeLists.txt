@@ -35,8 +35,12 @@ add_library(nfsc_ppc STATIC ${PPC_SOURCES})
 target_include_directories(nfsc_ppc PUBLIC ${PPC_DIR} ${XR}/XenonUtils ${XR}/thirdparty/simde)
 target_compile_options(nfsc_ppc PRIVATE -w)
 # Every recompiled function reports its first call (runtime/trace_prologue.h).
-target_compile_options(nfsc_ppc PRIVATE
-    "$<IF:$<STREQUAL:${CMAKE_CXX_COMPILER_FRONTEND_VARIANT},MSVC>,/FI${CMAKE_CURRENT_SOURCE_DIR}/runtime/trace_prologue.h,SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/runtime/trace_prologue.h>")
+set(NFSC_TRACE_HEADER "${CMAKE_CURRENT_SOURCE_DIR}/runtime/trace_prologue.h")
+if (CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+    target_compile_options(nfsc_ppc PRIVATE "/FI${NFSC_TRACE_HEADER}")
+else()
+    target_compile_options(nfsc_ppc PRIVATE "SHELL:-include \"${NFSC_TRACE_HEADER}\"")
+endif()
 # Optimising this much generated code is slow; -O1 is a reasonable trade-off while things are in progress.
 target_compile_options(nfsc_ppc PRIVATE $<$<CONFIG:Release>:-O1>)
 
