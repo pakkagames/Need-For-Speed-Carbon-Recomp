@@ -1185,6 +1185,16 @@ namespace nfsc::render
         }
         auto di = regAs<reg::RB_DEPTH_INFO>(XE_GPU_REG_RB_DEPTH_INFO);
         d.depthBase = di.depth_base | (di.depth_base_bit_11 << 11);
+        {
+            static std::mutex sl; static std::unordered_map<uint64_t, bool> seenSurfaces;
+            std::lock_guard g(sl);
+            uint64_t k = uint64_t(d.pitch) | (uint64_t(surface.msaa_samples) << 14) | (uint64_t(d.colorBase) << 16) |
+                         (uint64_t(d.colorFormat) << 28) | (uint64_t(d.depthBase) << 32) | (uint64_t(mode.edram_mode) << 44);
+            if (seenSurfaces.size() < 60 && seenSurfaces.emplace(k, true).second)
+                log("render: surface: pitch %u, msaa %u, color base %u format %u, depth base %u format %u, edram mode %u",
+                    d.pitch, uint32_t(surface.msaa_samples), d.colorBase, d.colorFormat, d.depthBase, uint32_t(di.depth_format),
+                    uint32_t(mode.edram_mode));
+        }
         auto dc = regAs<reg::RB_DEPTHCONTROL>(XE_GPU_REG_RB_DEPTHCONTROL);
         d.depthTest = dc.z_enable; d.depthWrite = dc.z_enable && dc.z_write_enable; d.depthFunc = uint32_t(dc.zfunc);
         d.blend = regAs<reg::RB_BLENDCONTROL>(XE_GPU_REG_RB_BLENDCONTROL0);
