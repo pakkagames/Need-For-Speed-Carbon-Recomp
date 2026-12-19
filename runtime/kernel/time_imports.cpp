@@ -4,6 +4,7 @@
 // ticks at the host CPU's rate, not the console's 50 MHz. KeQueryPerformanceFrequency has to report
 // that host rate, or the game's timing would be off by the ratio between the two.
 #include "guest.h"
+#include "../import_stats.h"
 #include "../log.h"
 
 #include <chrono>
@@ -46,12 +47,14 @@ namespace
 // ULONGLONG KeQueryPerformanceFrequency()
 PPC_FUNC(__imp__KeQueryPerformanceFrequency)
 {
+    NFSC_IMPORT_CALL(KeQueryPerformanceFrequency);
     ctx.r3.u64 = counterFrequency();
 }
 
 // void KeQuerySystemTime(LARGE_INTEGER* CurrentTime)
 PPC_FUNC(__imp__KeQuerySystemTime)
 {
+    NFSC_IMPORT_CALL(KeQuerySystemTime);
     nfsc::guest::setBase(base);
     if (ctx.r3.u32)
         nfsc::guest::store64(ctx.r3.u32, systemTime());
@@ -61,6 +64,7 @@ PPC_FUNC(__imp__KeQuerySystemTime)
 // No other modules are loaded, so every lookup fails cleanly.
 PPC_FUNC(__imp__XexGetModuleHandle)
 {
+    NFSC_IMPORT_CALL(XexGetModuleHandle);
     nfsc::guest::setBase(base);
     const char* name = ctx.r3.u32 ? reinterpret_cast<const char*>(base + ctx.r3.u32) : "(main module)";
     nfsc::log("XexGetModuleHandle(%s): not found", name);
@@ -72,6 +76,7 @@ PPC_FUNC(__imp__XexGetModuleHandle)
 // NTSTATUS XexGetProcedureAddress(HANDLE Module, ULONG Ordinal, void** Address)
 PPC_FUNC(__imp__XexGetProcedureAddress)
 {
+    NFSC_IMPORT_CALL(XexGetProcedureAddress);
     nfsc::guest::setBase(base);
     if (ctx.r5.u32)
         nfsc::guest::store32(ctx.r5.u32, 0);

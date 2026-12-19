@@ -2,6 +2,7 @@
 //
 // TLS is per host thread, and every guest thread runs on its own host thread (threads.cpp).
 #include "guest.h"
+#include "../import_stats.h"
 #include "../log.h"
 
 #include <atomic>
@@ -17,18 +18,21 @@ namespace
 // ULONG KeGetCurrentProcessType(): 1 = title process.
 PPC_FUNC(__imp__KeGetCurrentProcessType)
 {
+    NFSC_IMPORT_CALL(KeGetCurrentProcessType);
     ctx.r3.u64 = 1;
 }
 
 // BOOL XexCheckExecutablePrivilege(ULONG Privilege): the title has no special privileges here.
 PPC_FUNC(__imp__XexCheckExecutablePrivilege)
 {
+    NFSC_IMPORT_CALL(XexCheckExecutablePrivilege);
     ctx.r3.u64 = 0;
 }
 
 // DWORD KeTlsAlloc()
 PPC_FUNC(__imp__KeTlsAlloc)
 {
+    NFSC_IMPORT_CALL(KeTlsAlloc);
     uint32_t slot = gNextTlsSlot.fetch_add(1);
     if (slot >= kTlsSlots)
     {
@@ -41,12 +45,14 @@ PPC_FUNC(__imp__KeTlsAlloc)
 
 PPC_FUNC(__imp__KeTlsFree)
 {
+    NFSC_IMPORT_CALL(KeTlsFree);
     ctx.r3.u64 = 1;
 }
 
 // BOOL KeTlsSetValue(DWORD Index, void* Value)
 PPC_FUNC(__imp__KeTlsSetValue)
 {
+    NFSC_IMPORT_CALL(KeTlsSetValue);
     uint32_t slot = ctx.r3.u32;
     if (slot >= kTlsSlots) { ctx.r3.u64 = 0; return; }
     tTls[slot] = ctx.r4.u32;
@@ -56,6 +62,7 @@ PPC_FUNC(__imp__KeTlsSetValue)
 // void* KeTlsGetValue(DWORD Index)
 PPC_FUNC(__imp__KeTlsGetValue)
 {
+    NFSC_IMPORT_CALL(KeTlsGetValue);
     uint32_t slot = ctx.r3.u32;
     ctx.r3.u64 = slot < kTlsSlots ? tTls[slot] : 0;
 }

@@ -1,4 +1,5 @@
 #include <vector>
+#include "../import_stats.h"
 // Guest threads: ExCreateThread and friends.
 //
 // Every guest thread gets its own host thread, guest stack, KPCR and KTHREAD. The KTHREAD doubles
@@ -308,6 +309,7 @@ namespace
 // is how the game's runtime library wraps thread entry points. Otherwise StartAddress(StartContext).
 PPC_FUNC(__imp__ExCreateThread)
 {
+    NFSC_IMPORT_CALL(ExCreateThread);
     guest::setBase(base);
     uint32_t handlePtr = ctx.r3.u32, stackSize = ctx.r4.u32, idPtr = ctx.r5.u32;
     uint32_t xapiStartup = ctx.r6.u32, start = ctx.r7.u32, startContext = ctx.r8.u32, flags = ctx.r9.u32;
@@ -359,12 +361,14 @@ PPC_FUNC(__imp__ExCreateThread)
 // void ExTerminateThread(NTSTATUS ExitStatus)
 PPC_FUNC(__imp__ExTerminateThread)
 {
+    NFSC_IMPORT_CALL(ExTerminateThread);
     ExitCurrentThread(ctx.r3.u32);
 }
 
 // NTSTATUS NtResumeThread(HANDLE Thread, DWORD* SuspendCount)
 PPC_FUNC(__imp__NtResumeThread)
 {
+    NFSC_IMPORT_CALL(NtResumeThread);
     guest::setBase(base);
     auto object = ResolveHandle(ctx.r3.u32);
     if (!object) { ctx.r3.u64 = STATUS_INVALID_HANDLE; return; }
@@ -376,6 +380,7 @@ PPC_FUNC(__imp__NtResumeThread)
 // ULONG KeResumeThread(KTHREAD* Thread)
 PPC_FUNC(__imp__KeResumeThread)
 {
+    NFSC_IMPORT_CALL(KeResumeThread);
     resumeThread(ctx.r3.u32);
     ctx.r3.u64 = 1;
 }
@@ -383,6 +388,7 @@ PPC_FUNC(__imp__KeResumeThread)
 // Suspending a running thread isn't supported yet; report success so the game carries on.
 PPC_FUNC(__imp__NtSuspendThread)
 {
+    NFSC_IMPORT_CALL(NtSuspendThread);
     guest::setBase(base);
     log("NtSuspendThread: not supported, ignored");
     if (ctx.r4.u32) guest::store32(ctx.r4.u32, 0);
@@ -406,6 +412,7 @@ namespace
 // NTSTATUS KeDelayExecutionThread(MODE WaitMode, BOOLEAN Alertable, LARGE_INTEGER* Interval)
 PPC_FUNC(__imp__KeDelayExecutionThread)
 {
+    NFSC_IMPORT_CALL(KeDelayExecutionThread);
     guest::setBase(base);
     auto interval = ReadTimeout(ctx.r5.u32);
     int64_t ticks = interval ? (*interval < 0 ? -*interval : 0) : 0;
@@ -422,6 +429,7 @@ PPC_FUNC(__imp__KeDelayExecutionThread)
 
 PPC_FUNC(__imp__NtYieldExecution)
 {
+    NFSC_IMPORT_CALL(NtYieldExecution);
     CountSleep(true);
     guestYield();
     ctx.r3.u64 = STATUS_SUCCESS;
@@ -436,6 +444,7 @@ PPC_FUNC(__imp__KeQueryBasePriorityThread) { ctx.r3.u64 = 0; }
 // XAudio's workers meet at a barrier where each sets the byte for its own CPU.
 PPC_FUNC(__imp__KeSetAffinityThread)
 {
+    NFSC_IMPORT_CALL(KeSetAffinityThread);
     uint32_t kthread = ctx.r3.u32, affinity = ctx.r4.u32, previousPtr = ctx.r5.u32;
     uint32_t pcr = kthread - 0x1000;
     if (kthread < 0x7E000000 + 0x1000 || kthread >= 0x7F000000)
@@ -462,6 +471,7 @@ PPC_FUNC(__imp__KeSetDisableBoostThread) { ctx.r3.u64 = 0; }
 // NTSTATUS ObLookupThreadByThreadId(DWORD ThreadId, KTHREAD** Thread)
 PPC_FUNC(__imp__ObLookupThreadByThreadId)
 {
+    NFSC_IMPORT_CALL(ObLookupThreadByThreadId);
     guest::setBase(base);
     uint32_t kthread = LookupThreadById(ctx.r3.u32);
     if (!kthread) { ctx.r3.u64 = STATUS_INVALID_PARAMETER; return; }

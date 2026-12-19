@@ -1,4 +1,5 @@
 #include <chrono>
+#include "../import_stats.h"
 // File-system imports, mapped onto host folders.
 //
 // Xbox paths name a device and a path on it: "game:\NFS\GLOBAL\x.bin", "d:\...", "\Device\Cdrom0\..."
@@ -427,6 +428,7 @@ namespace nfsc::files
 // The ninth argument is on the stack.
 PPC_FUNC(__imp__NtCreateFile)
 {
+    NFSC_IMPORT_CALL(NtCreateFile);
     guest::setBase(base);
     uint32_t options = guest::load32(ctx.r1.u32 + 0x54);
     ctx.r3.u64 = openFile(ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, ctx.r10.u32, options);
@@ -436,6 +438,7 @@ PPC_FUNC(__imp__NtCreateFile)
 //                     ULONG ShareAccess, ULONG OpenOptions)
 PPC_FUNC(__imp__NtOpenFile)
 {
+    NFSC_IMPORT_CALL(NtOpenFile);
     guest::setBase(base);
     ctx.r3.u64 = openFile(ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, FILE_OPEN, ctx.r8.u32);
 }
@@ -445,6 +448,7 @@ PPC_FUNC(__imp__NtOpenFile)
 // Reads complete straight away; the event (if any) is signalled before returning.
 PPC_FUNC(__imp__NtReadFile)
 {
+    NFSC_IMPORT_CALL(NtReadFile);
     guest::setBase(base);
     uint32_t iosb = ctx.r7.u32, buffer = ctx.r8.u32, length = ctx.r9.u32;
     uint32_t status;
@@ -497,6 +501,7 @@ PPC_FUNC(__imp__NtReadFile)
 // NTSTATUS NtWriteFile(same arguments as NtReadFile)
 PPC_FUNC(__imp__NtWriteFile)
 {
+    NFSC_IMPORT_CALL(NtWriteFile);
     guest::setBase(base);
     uint32_t iosb = ctx.r7.u32, buffer = ctx.r8.u32, length = ctx.r9.u32;
     uint32_t status;
@@ -534,6 +539,7 @@ PPC_FUNC(__imp__NtWriteFile)
 // NTSTATUS NtQueryInformationFile(HANDLE File, IO_STATUS_BLOCK* Iosb, void* Info, ULONG Length, FILE_INFORMATION_CLASS Class)
 PPC_FUNC(__imp__NtQueryInformationFile)
 {
+    NFSC_IMPORT_CALL(NtQueryInformationFile);
     guest::setBase(base);
     uint32_t iosb = ctx.r4.u32, out = ctx.r5.u32, length = ctx.r6.u32, cls = ctx.r7.u32;
     std::lock_guard lock(gLock);
@@ -590,6 +596,7 @@ PPC_FUNC(__imp__NtQueryInformationFile)
 // NTSTATUS NtSetInformationFile(HANDLE File, IO_STATUS_BLOCK* Iosb, void* Info, ULONG Length, FILE_INFORMATION_CLASS Class)
 PPC_FUNC(__imp__NtSetInformationFile)
 {
+    NFSC_IMPORT_CALL(NtSetInformationFile);
     guest::setBase(base);
     uint32_t iosb = ctx.r4.u32, in = ctx.r5.u32, cls = ctx.r7.u32;
     std::lock_guard lock(gLock);
@@ -623,6 +630,7 @@ PPC_FUNC(__imp__NtSetInformationFile)
 // NTSTATUS NtQueryFullAttributesFile(OBJECT_ATTRIBUTES* Attributes, FILE_NETWORK_OPEN_INFORMATION* Info)
 PPC_FUNC(__imp__NtQueryFullAttributesFile)
 {
+    NFSC_IMPORT_CALL(NtQueryFullAttributesFile);
     guest::setBase(base);
     auto [root, name] = readObjectAttributes(ctx.r3.u32);
     std::string guestPath = withRoot(root, name);
@@ -640,6 +648,7 @@ PPC_FUNC(__imp__NtQueryFullAttributesFile)
 // NTSTATUS NtQueryVolumeInformationFile(HANDLE File, IO_STATUS_BLOCK* Iosb, void* Info, ULONG Length, FS_INFORMATION_CLASS Class)
 PPC_FUNC(__imp__NtQueryVolumeInformationFile)
 {
+    NFSC_IMPORT_CALL(NtQueryVolumeInformationFile);
     guest::setBase(base);
     uint32_t iosb = ctx.r4.u32, out = ctx.r5.u32, cls = ctx.r7.u32;
     switch (cls)
@@ -679,6 +688,7 @@ PPC_FUNC(__imp__NtQueryVolumeInformationFile)
 // EndOfFile, AllocationSize, FileAttributes, FileNameLength, FileName[] (0x40-byte header).
 PPC_FUNC(__imp__NtQueryDirectoryFile)
 {
+    NFSC_IMPORT_CALL(NtQueryDirectoryFile);
     guest::setBase(base);
     uint32_t iosb = ctx.r7.u32, out = ctx.r8.u32, length = ctx.r9.u32;
     std::string mask = lower(readAnsiString(ctx.r10.u32));
@@ -734,6 +744,7 @@ PPC_FUNC(__imp__NtQueryDirectoryFile)
 
 PPC_FUNC(__imp__NtFlushBuffersFile)
 {
+    NFSC_IMPORT_CALL(NtFlushBuffersFile);
     guest::setBase(base);
     std::lock_guard lock(gLock);
     if (OpenFile* f = fileFor(ctx.r3.u32); f && f->file) std::fflush(f->file);
@@ -744,6 +755,7 @@ PPC_FUNC(__imp__NtFlushBuffersFile)
 // NTSTATUS ObCreateSymbolicLink(ANSI_STRING* Link, ANSI_STRING* Target)
 PPC_FUNC(__imp__ObCreateSymbolicLink)
 {
+    NFSC_IMPORT_CALL(ObCreateSymbolicLink);
     guest::setBase(base);
     std::string link = lower(readAnsiString(ctx.r3.u32));
     std::string target = readAnsiString(ctx.r4.u32);
@@ -758,6 +770,7 @@ PPC_FUNC(__imp__ObCreateSymbolicLink)
 
 PPC_FUNC(__imp__ObDeleteSymbolicLink)
 {
+    NFSC_IMPORT_CALL(ObDeleteSymbolicLink);
     guest::setBase(base);
     std::string link = lower(readAnsiString(ctx.r3.u32));
     std::lock_guard lock(gLock);

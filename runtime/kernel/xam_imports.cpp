@@ -4,6 +4,7 @@
 // from NFSC_AUTO_INPUT, a test script of timed presses. No user is signed in.
 // Notification listeners are real (waitable) objects, but no notifications are ever posted.
 #include "guest.h"
+#include "../import_stats.h"
 #include "objects.h"
 #include "../log.h"
 
@@ -153,6 +154,7 @@ namespace
 // XamInputGetCapabilities(user, flags, XINPUT_CAPABILITIES* out): Type, SubType, Flags, gamepad, vibration.
 PPC_FUNC(__imp__XamInputGetCapabilities)
 {
+    NFSC_IMPORT_CALL(XamInputGetCapabilities);
     uint32_t user = ctx.r3.u32, out = ctx.r5.u32;
     if (!padConnected(user)) { ctx.r3.u64 = kErrorDeviceNotConnected; return; }
     if (out)
@@ -172,6 +174,7 @@ PPC_FUNC(__imp__XamInputGetCapabilities)
 // XamInputGetState(user, flags, XINPUT_STATE* out): packet number, then a neutral gamepad.
 PPC_FUNC(__imp__XamInputGetState)
 {
+    NFSC_IMPORT_CALL(XamInputGetState);
     uint32_t user = ctx.r3.u32, out = ctx.r5.u32;
     if (!padConnected(user)) { ctx.r3.u64 = kErrorDeviceNotConnected; return; }
     if (out)
@@ -192,6 +195,7 @@ PPC_FUNC(__imp__XamInputGetState)
 
 PPC_FUNC(__imp__XamInputSetState)
 {
+    NFSC_IMPORT_CALL(XamInputSetState);
     ctx.r3.u64 = padConnected(ctx.r3.u32) ? kErrorSuccess : kErrorDeviceNotConnected;
 }
 
@@ -225,6 +229,7 @@ namespace
 // XamInputGetKeystrokeEx(user*, flags, XINPUT_KEYSTROKE* out)
 PPC_FUNC(__imp__XamInputGetKeystrokeEx)
 {
+    NFSC_IMPORT_CALL(XamInputGetKeystrokeEx);
     uint32_t user = ctx.r3.u32 ? guest::load32(ctx.r3.u32) : 0;
     if (!padConnected(user)) { ctx.r3.u64 = kErrorDeviceNotConnected; return; }
     uint32_t r = keystroke(ctx.r5.u32);
@@ -235,6 +240,7 @@ PPC_FUNC(__imp__XamInputGetKeystrokeEx)
 // XamInputGetKeystroke(user, flags, XINPUT_KEYSTROKE* out)
 PPC_FUNC(__imp__XamInputGetKeystroke)
 {
+    NFSC_IMPORT_CALL(XamInputGetKeystroke);
     ctx.r3.u64 = padConnected(ctx.r3.u32) ? keystroke(ctx.r5.u32) : kErrorDeviceNotConnected;
 }
 
@@ -266,6 +272,7 @@ PPC_FUNC(__imp__XamUserGetSigninState) { ctx.r3.u64 = ctx.r3.u32 == 0 ? 1 : 0; }
 // XamUserGetXUID(user, type, XUID* out)
 PPC_FUNC(__imp__XamUserGetXUID)
 {
+    NFSC_IMPORT_CALL(XamUserGetXUID);
     if (ctx.r3.u32 != 0) { ctx.r3.u64 = kErrorNoSuchUser; return; }
     if (ctx.r5.u32) guest::store64(ctx.r5.u32, kXuid);
     ctx.r3.u64 = kErrorSuccess;
@@ -274,6 +281,7 @@ PPC_FUNC(__imp__XamUserGetXUID)
 // XamUserGetName(user, char* buffer, size)
 PPC_FUNC(__imp__XamUserGetName)
 {
+    NFSC_IMPORT_CALL(XamUserGetName);
     if (ctx.r3.u32 != 0) { ctx.r3.u64 = kErrorNoSuchUser; return; }
     const char name[] = "Player";
     uint32_t size = ctx.r5.u32;
@@ -289,6 +297,7 @@ PPC_FUNC(__imp__XamUserGetName)
 // XamUserCheckPrivilege(user, privilege, BOOL* result): everything allowed offline.
 PPC_FUNC(__imp__XamUserCheckPrivilege)
 {
+    NFSC_IMPORT_CALL(XamUserCheckPrivilege);
     if (ctx.r5.u32) guest::store32(ctx.r5.u32, 1);
     ctx.r3.u64 = ctx.r3.u32 == 0 ? kErrorSuccess : kErrorNoSuchUser;
 }
@@ -301,6 +310,7 @@ PPC_FUNC(__imp__XamUserCheckPrivilege)
 // signed-in user when it's 0). Every setting comes back as "no value", so the game uses its defaults.
 PPC_FUNC(__imp__XamUserReadProfileSettings)
 {
+    NFSC_IMPORT_CALL(XamUserReadProfileSettings);
     uint32_t user = ctx.r4.u32, xuidCount = ctx.r5.u32, xuids = ctx.r6.u32, count = ctx.r7.u32,
              ids = ctx.r8.u32, sizePtr = ctx.r9.u32, results = ctx.r10.u32;
     uint32_t overlapped = guest::load32(ctx.r1.u32 + 0x54);
@@ -358,6 +368,7 @@ namespace
 // XamNotifyCreateListener(areas)
 PPC_FUNC(__imp__XamNotifyCreateListener)
 {
+    NFSC_IMPORT_CALL(XamNotifyCreateListener);
     uint64_t areas = ctx.r3.u64;
     uint32_t object = kernel::AllocateObject(0x20);
     kernel::InitialiseHeader(object, kernel::EventNotification, 0);
@@ -380,6 +391,7 @@ PPC_FUNC(__imp__XamNotifyCreateListener)
 // XNotifyGetNext(listener, matchId, DWORD* id, DWORD* param): TRUE if a notification was taken.
 PPC_FUNC(__imp__XNotifyGetNext)
 {
+    NFSC_IMPORT_CALL(XNotifyGetNext);
     uint32_t handle = ctx.r3.u32, match = ctx.r4.u32, idPtr = ctx.r5.u32, paramPtr = ctx.r6.u32;
     std::lock_guard lock(gNotifyLock);
     auto it = gListeners.find(handle);
@@ -400,6 +412,7 @@ PPC_FUNC(__imp__XNotifyGetNext)
 // XamShowSigninUI(panes, flags): the local profile is already signed in; the "UI" opens and closes.
 PPC_FUNC(__imp__XamShowSigninUI)
 {
+    NFSC_IMPORT_CALL(XamShowSigninUI);
     log("xam: sign-in UI requested (profile already signed in)");
     postNotification(kNotifySystemUi, 1);
     postNotification(kNotifySigninChanged, 1);
@@ -410,6 +423,7 @@ PPC_FUNC(__imp__XamShowSigninUI)
 // XamLoaderGetLaunchDataSize(*size): there is no launch data.
 PPC_FUNC(__imp__XamLoaderGetLaunchDataSize)
 {
+    NFSC_IMPORT_CALL(XamLoaderGetLaunchDataSize);
     if (ctx.r3.u32) guest::store32(ctx.r3.u32, 0);
     ctx.r3.u64 = kErrorNotFound;
 }
@@ -423,6 +437,7 @@ PPC_FUNC(__imp__XamGetSystemVersion) { ctx.r3.u64 = 0x20096B00; }
 // picks the hard drive without showing anything.
 PPC_FUNC(__imp__XamShowDeviceSelectorUI)
 {
+    NFSC_IMPORT_CALL(XamShowDeviceSelectorUI);
     if (ctx.r7.u32) guest::store32(ctx.r7.u32, 1);
     log("xam: device selector: picked the hard drive");
     postNotification(kNotifySystemUi, 1);
@@ -434,6 +449,7 @@ PPC_FUNC(__imp__XamShowDeviceSelectorUI)
 //                   XOVERLAPPED*): the on-screen keyboard. Answers at once with NFSC_ALIAS (default "Player").
 PPC_FUNC(__imp__XamShowKeyboardUI)
 {
+    NFSC_IMPORT_CALL(XamShowKeyboardUI);
     const char* text = std::getenv("NFSC_ALIAS");
     std::string name = text && *text ? text : "Player";
     uint32_t buffer = ctx.r8.u32, length = ctx.r9.u32, overlapped = ctx.r10.u32;
@@ -453,6 +469,7 @@ PPC_FUNC(__imp__XamShowKeyboardUI)
 // picks the focused button.
 PPC_FUNC(__imp__XamShowMessageBoxUI)
 {
+    NFSC_IMPORT_CALL(XamShowMessageBoxUI);
     uint32_t focus = ctx.r8.u32, result = ctx.r10.u32;
     uint32_t overlapped = guest::load32(ctx.r1.u32 + 0x54);
     if (result) guest::store32(result, focus);

@@ -5,6 +5,7 @@
 // driver calls the game's frame callback at the hardware rate and drops the frames it gets. Real audio needs an XMA decoder (e.g. FFmpeg's) and a
 // host audio backend.
 #include "guest.h"
+#include "../import_stats.h"
 #include "objects.h"
 #include "../log.h"
 
@@ -161,6 +162,7 @@ namespace
 // DWORD XMACreateContext(XMA_CONTEXT** Context)
 PPC_FUNC(__imp__XMACreateContext)
 {
+    NFSC_IMPORT_CALL(XMACreateContext);
     static int logged = 0;
     if (logged++ < 4) log("xma: XMACreateContext called");
     guest::setBase(base);
@@ -180,6 +182,7 @@ PPC_FUNC(__imp__XMACreateContext)
 // output block count, work buffer, subframe decode count, channel count, sample rate, loop data.
 PPC_FUNC(__imp__XMAInitializeContext)
 {
+    NFSC_IMPORT_CALL(XMAInitializeContext);
     uint32_t c = ctx.r3.u32, init = ctx.r4.u32;
     editContext(c, [&] {
         std::memset(base + c, 0, kXmaContextSize);
@@ -204,6 +207,7 @@ PPC_FUNC(__imp__XMAInitializeContext)
 
 PPC_FUNC(__imp__XMAReleaseContext)
 {
+    NFSC_IMPORT_CALL(XMAReleaseContext);
     std::lock_guard lock(gXmaLock);
     gXma.erase(ctx.r3.u32);
     ctx.r3.u64 = 0;
@@ -214,6 +218,7 @@ PPC_FUNC(__imp__XMADisableContext) { editContext(ctx.r3.u32, [&] { gXma[ctx.r3.u
 // XMASetInputBuffer0/1(context, buffer, packetCount)
 PPC_FUNC(__imp__XMASetInputBuffer0)
 {
+    NFSC_IMPORT_CALL(XMASetInputBuffer0);
     uint32_t c = ctx.r3.u32;
     editContext(c, [&] {
         guest::store32(c + 20, ctx.r4.u32 & 0x1FFFFFFF);
@@ -223,6 +228,7 @@ PPC_FUNC(__imp__XMASetInputBuffer0)
 }
 PPC_FUNC(__imp__XMASetInputBuffer1)
 {
+    NFSC_IMPORT_CALL(XMASetInputBuffer1);
     uint32_t c = ctx.r3.u32;
     editContext(c, [&] {
         guest::store32(c + 24, ctx.r4.u32 & 0x1FFFFFFF);
@@ -235,6 +241,7 @@ PPC_FUNC(__imp__XMASetInputBuffer1Valid) { uint32_t c = ctx.r3.u32; editContext(
 PPC_FUNC(__imp__XMASetOutputBufferValid) { uint32_t c = ctx.r3.u32; editContext(c, [&] { guest::store32(c + 4, withField(guest::load32(c + 4), 31, 1, 1)); }); ctx.r3.u64 = 0; }
 PPC_FUNC(__imp__XMASetOutputBufferReadOffset)
 {
+    NFSC_IMPORT_CALL(XMASetOutputBufferReadOffset);
     uint32_t c = ctx.r3.u32;
     editContext(c, [&] { guest::store32(c + 36, withField(guest::load32(c + 36), 0, 5, ctx.r4.u32)); });
     ctx.r3.u64 = 0;
@@ -291,6 +298,7 @@ namespace
 // XAUDIO_CALLBACK: { function, argument }.
 PPC_FUNC(__imp__XAudioRegisterRenderDriverClient)
 {
+    NFSC_IMPORT_CALL(XAudioRegisterRenderDriverClient);
     guest::setBase(base);
     static uint32_t driver = 0;
     if (!driver) driver = kernel::AllocateObject(0x20);
@@ -309,6 +317,7 @@ PPC_FUNC(__imp__XAudioSubmitRenderDriverFrame) { ctx.r3.u64 = 0; }
 // Volumes: full volume for every category, nothing changed.
 PPC_FUNC(__imp__XAudioGetVoiceCategoryVolume)
 {
+    NFSC_IMPORT_CALL(XAudioGetVoiceCategoryVolume);
     guest::setBase(base);
     float one = 1.0f;
     uint32_t bits;
@@ -319,6 +328,7 @@ PPC_FUNC(__imp__XAudioGetVoiceCategoryVolume)
 
 PPC_FUNC(__imp__XAudioGetVoiceCategoryVolumeChangeMask)
 {
+    NFSC_IMPORT_CALL(XAudioGetVoiceCategoryVolumeChangeMask);
     guest::setBase(base);
     if (ctx.r4.u32) guest::store32(ctx.r4.u32, 0);
     ctx.r3.u64 = 0;
@@ -326,5 +336,6 @@ PPC_FUNC(__imp__XAudioGetVoiceCategoryVolumeChangeMask)
 
 PPC_FUNC(__imp__XAudioQueryDriverPerformance)
 {
+    NFSC_IMPORT_CALL(XAudioQueryDriverPerformance);
     ctx.r3.u64 = 0;
 }

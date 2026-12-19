@@ -6,6 +6,7 @@
 // folder under the root name the game picks ("save:" and so on), so the game's ordinary file calls
 // read and write real files there. Only the hard drive (device 1) exists.
 #include "files.h"
+#include "../import_stats.h"
 #include "guest.h"
 #include "objects.h"
 #include "../log.h"
@@ -124,6 +125,7 @@ namespace
 // flags & 0xF: 1 create new, 2 create always, 3 open existing, 4 open always, 5 truncate existing.
 PPC_FUNC(__imp__XamContentCreateEx)
 {
+    NFSC_IMPORT_CALL(XamContentCreateEx);
     std::string root = guestString(ctx.r4.u32, 64);
     uint32_t data = ctx.r5.u32, flags = ctx.r6.u32, dispositionPtr = ctx.r7.u32, licensePtr = ctx.r8.u32;
     uint32_t overlapped = guest::load32(ctx.r1.u32 + 0x54);
@@ -171,6 +173,7 @@ PPC_FUNC(__imp__XamContentCreateEx)
 // XamContentClose(rootName, XOVERLAPPED*)
 PPC_FUNC(__imp__XamContentClose)
 {
+    NFSC_IMPORT_CALL(XamContentClose);
     std::string root = guestString(ctx.r3.u32, 64);
     files::Unmount(root);
     {
@@ -186,6 +189,7 @@ PPC_FUNC(__imp__XamContentFlush) { ctx.r3.u64 = complete(ctx.r4.u32, kSuccess); 
 // XamContentDelete(user, XCONTENT_DATA*, XOVERLAPPED*)
 PPC_FUNC(__imp__XamContentDelete)
 {
+    NFSC_IMPORT_CALL(XamContentDelete);
     Package p = packageFor(ctx.r4.u32);
     std::error_code ec;
     bool existed = fs::exists(p.folder, ec);
@@ -198,6 +202,7 @@ PPC_FUNC(__imp__XamContentDelete)
 // XamContentGetCreator(user, XCONTENT_DATA*, BOOL* isCreator, XUID* creator, XOVERLAPPED*)
 PPC_FUNC(__imp__XamContentGetCreator)
 {
+    NFSC_IMPORT_CALL(XamContentGetCreator);
     if (ctx.r5.u32) guest::store32(ctx.r5.u32, 1);
     if (ctx.r6.u32) guest::store64(ctx.r6.u32, kXuid);
     ctx.r3.u64 = complete(ctx.r7.u32, kSuccess);
@@ -206,6 +211,7 @@ PPC_FUNC(__imp__XamContentGetCreator)
 // XamContentGetLicenseMask(DWORD* mask, XOVERLAPPED*)
 PPC_FUNC(__imp__XamContentGetLicenseMask)
 {
+    NFSC_IMPORT_CALL(XamContentGetLicenseMask);
     if (ctx.r3.u32) guest::store32(ctx.r3.u32, 0xFFFFFFFF);
     ctx.r3.u64 = complete(ctx.r4.u32, kSuccess);
 }
@@ -213,6 +219,7 @@ PPC_FUNC(__imp__XamContentGetLicenseMask)
 // XamContentGetThumbnail(user, XCONTENT_DATA*, buffer, DWORD* size, XOVERLAPPED*): kept as thumbnail.png.
 PPC_FUNC(__imp__XamContentGetThumbnail)
 {
+    NFSC_IMPORT_CALL(XamContentGetThumbnail);
     Package p = packageFor(ctx.r4.u32);
     uint32_t buffer = ctx.r5.u32, sizePtr = ctx.r6.u32;
     std::ifstream f(p.folder.string() + ".thumbnail", std::ios::binary);
@@ -227,6 +234,7 @@ PPC_FUNC(__imp__XamContentGetThumbnail)
 // XamContentSetThumbnail(user, XCONTENT_DATA*, buffer, size, XOVERLAPPED*)
 PPC_FUNC(__imp__XamContentSetThumbnail)
 {
+    NFSC_IMPORT_CALL(XamContentSetThumbnail);
     Package p = packageFor(ctx.r4.u32);
     std::error_code ec;
     fs::create_directories(p.folder.parent_path(), ec);
@@ -238,6 +246,7 @@ PPC_FUNC(__imp__XamContentSetThumbnail)
 // XamContentGetDeviceState(device, XOVERLAPPED*)
 PPC_FUNC(__imp__XamContentGetDeviceState)
 {
+    NFSC_IMPORT_CALL(XamContentGetDeviceState);
     uint32_t device = ctx.r3.u32;
     ctx.r3.u64 = complete(ctx.r4.u32, device == kHardDrive ? kSuccess : 0x48F);  // ERROR_DEVICE_NOT_CONNECTED
 }
@@ -245,6 +254,7 @@ PPC_FUNC(__imp__XamContentGetDeviceState)
 // XamContentGetDeviceData(device, XCONTENT_DEVICE_DATA* out)
 PPC_FUNC(__imp__XamContentGetDeviceData)
 {
+    NFSC_IMPORT_CALL(XamContentGetDeviceData);
     if (ctx.r3.u32 != kHardDrive) { ctx.r3.u64 = 0x48F; return; }
     if (ctx.r4.u32) writeDeviceData(ctx.r4.u32);
     ctx.r3.u64 = kSuccess;
@@ -253,6 +263,7 @@ PPC_FUNC(__imp__XamContentGetDeviceData)
 // XamContentGetDeviceName(device, WCHAR* name, capacity)
 PPC_FUNC(__imp__XamContentGetDeviceName)
 {
+    NFSC_IMPORT_CALL(XamContentGetDeviceName);
     if (ctx.r3.u32 != kHardDrive) { ctx.r3.u64 = 0x48F; return; }
     const char name[] = "Hard Drive";
     uint32_t out = ctx.r4.u32, capacity = ctx.r5.u32;
@@ -268,6 +279,7 @@ PPC_FUNC(__imp__XamContentGetDeviceName)
 // XamContentCreateEnumerator(user, device, contentType, flags, itemsPerCall, DWORD* bufferSize, HANDLE* out)
 PPC_FUNC(__imp__XamContentCreateEnumerator)
 {
+    NFSC_IMPORT_CALL(XamContentCreateEnumerator);
     uint32_t device = ctx.r4.u32, type = ctx.r5.u32, items = ctx.r7.u32, sizePtr = ctx.r8.u32, out = ctx.r9.u32;
     Enumerator e;
     if (device == 0 || device == kHardDrive)
@@ -293,6 +305,7 @@ PPC_FUNC(__imp__XamContentCreateEnumerator)
 // XamContentCreateDeviceEnumerator(contentType, flags, maxCount, DWORD* bufferSize, HANDLE* out)
 PPC_FUNC(__imp__XamContentCreateDeviceEnumerator)
 {
+    NFSC_IMPORT_CALL(XamContentCreateDeviceEnumerator);
     Enumerator e;
     e.itemSize = kDeviceDataSize;
     std::vector<uint8_t> device(kDeviceDataSize);
@@ -306,6 +319,7 @@ PPC_FUNC(__imp__XamContentCreateDeviceEnumerator)
 // XamEnumerate(handle, flags, buffer, size, DWORD* itemsReturned, XOVERLAPPED*)
 PPC_FUNC(__imp__XamEnumerate)
 {
+    NFSC_IMPORT_CALL(XamEnumerate);
     uint32_t handle = ctx.r3.u32, buffer = ctx.r5.u32, size = ctx.r6.u32, returned = ctx.r7.u32, overlapped = ctx.r8.u32;
     uint32_t count = 0;
     {

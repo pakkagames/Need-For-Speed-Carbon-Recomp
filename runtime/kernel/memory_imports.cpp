@@ -10,6 +10,7 @@
 // tracked, so queries work and freed or decommitted memory reads as zeros again, like fresh pages
 // on the console. Heaps rely on that: they decommit pages and expect zeros when they commit them again.
 #include "guest.h"
+#include "../import_stats.h"
 #include "../log.h"
 #include "../memory.h"
 
@@ -104,6 +105,7 @@ namespace
 //                                  ULONG Protect, BOOL DebugMemory)
 PPC_FUNC(__imp__NtAllocateVirtualMemory)
 {
+    NFSC_IMPORT_CALL(NtAllocateVirtualMemory);
     nfsc::guest::setBase(base);
     uint32_t baseAddressPtr = ctx.r3.u32;
     uint32_t regionSizePtr = ctx.r4.u32;
@@ -194,6 +196,7 @@ PPC_FUNC(__imp__NtAllocateVirtualMemory)
 // a size of 0 frees the whole allocation; the address space isn't reused yet.
 PPC_FUNC(__imp__NtFreeVirtualMemory)
 {
+    NFSC_IMPORT_CALL(NtFreeVirtualMemory);
     nfsc::guest::setBase(base);
     uint32_t address = nfsc::guest::load32(ctx.r3.u32);
     uint32_t size = ctx.r4.u32 ? nfsc::guest::load32(ctx.r4.u32) : 0;
@@ -231,6 +234,7 @@ PPC_FUNC(__imp__NtFreeVirtualMemory)
 // MEMORY_BASIC_INFORMATION: BaseAddress, AllocationBase, AllocationProtect, RegionSize, State, Protect, Type.
 PPC_FUNC(__imp__NtQueryVirtualMemory)
 {
+    NFSC_IMPORT_CALL(NtQueryVirtualMemory);
     nfsc::guest::setBase(base);
     uint32_t address = ctx.r3.u32, info = ctx.r4.u32;
     std::lock_guard lock(gLock);
@@ -266,6 +270,7 @@ PPC_FUNC(__imp__NtQueryVirtualMemory)
 // Protection is recorded but not enforced: all guest memory stays read/write.
 PPC_FUNC(__imp__NtProtectVirtualMemory)
 {
+    NFSC_IMPORT_CALL(NtProtectVirtualMemory);
     nfsc::guest::setBase(base);
     uint32_t address = nfsc::guest::load32(ctx.r3.u32);
     std::lock_guard lock(gLock);
@@ -279,6 +284,7 @@ PPC_FUNC(__imp__NtProtectVirtualMemory)
 // ULONG MmQueryAddressProtect(void* Address): the page's protection, or 0 if it isn't allocated.
 PPC_FUNC(__imp__MmQueryAddressProtect)
 {
+    NFSC_IMPORT_CALL(MmQueryAddressProtect);
     std::lock_guard lock(gLock);
     uint32_t address = ctx.r3.u32;
     auto it = find(address);
@@ -290,6 +296,7 @@ PPC_FUNC(__imp__MmQueryAddressProtect)
 
 PPC_FUNC(__imp__MmSetAddressProtect)
 {
+    NFSC_IMPORT_CALL(MmSetAddressProtect);
     std::lock_guard lock(gLock);
     auto it = find(ctx.r3.u32);
     if (it != gAllocations.end()) it->second.protect = ctx.r5.u32;
@@ -298,6 +305,7 @@ PPC_FUNC(__imp__MmSetAddressProtect)
 // SIZE_T MmQueryAllocationSize(void* Address)
 PPC_FUNC(__imp__MmQueryAllocationSize)
 {
+    NFSC_IMPORT_CALL(MmQueryAllocationSize);
     std::lock_guard lock(gLock);
     auto it = find(ctx.r3.u32);
     ctx.r3.u64 = it != gAllocations.end() ? it->second.size : 0;
@@ -309,6 +317,7 @@ PPC_FUNC(__imp__MmQueryAllocationSize)
 // virtual, page-table and cache pages), then HighestPhysicalPage. Values follow Xenia's.
 PPC_FUNC(__imp__MmQueryStatistics)
 {
+    NFSC_IMPORT_CALL(MmQueryStatistics);
     nfsc::guest::setBase(base);
     uint32_t s = ctx.r3.u32;
     uint32_t length = nfsc::guest::load32(s);
@@ -346,6 +355,7 @@ PPC_FUNC(__imp__MmQueryStatistics)
 //                                  ULONG_PTR MaxAddress, ULONG_PTR Alignment)
 PPC_FUNC(__imp__MmAllocatePhysicalMemoryEx)
 {
+    NFSC_IMPORT_CALL(MmAllocatePhysicalMemoryEx);
     nfsc::guest::setBase(base);
     uint32_t size = alignUp(ctx.r4.u32, 0x1000);
     uint32_t alignment = ctx.r8.u32 > 0x10000 ? ctx.r8.u32 : 0x10000;
@@ -358,6 +368,7 @@ PPC_FUNC(__imp__MmAllocatePhysicalMemoryEx)
 // void* MmAllocatePhysicalMemory(ULONG Flags, SIZE_T Size, ULONG Protect)
 PPC_FUNC(__imp__MmAllocatePhysicalMemory)
 {
+    NFSC_IMPORT_CALL(MmAllocatePhysicalMemory);
     nfsc::guest::setBase(base);
     uint32_t size = alignUp(ctx.r4.u32, 0x1000);
     ctx.r3.u64 = allocate(gPhysical, size, 0x10000, ctx.r5.u32 ? ctx.r5.u32 : PAGE_READWRITE, gPhysicalBytes);
@@ -366,6 +377,7 @@ PPC_FUNC(__imp__MmAllocatePhysicalMemory)
 // void MmFreePhysicalMemory(ULONG Type, void* Address)
 PPC_FUNC(__imp__MmFreePhysicalMemory)
 {
+    NFSC_IMPORT_CALL(MmFreePhysicalMemory);
     nfsc::guest::setBase(base);
     std::lock_guard lock(gLock);
     auto it = find(ctx.r4.u32);
@@ -381,22 +393,26 @@ PPC_FUNC(__imp__MmFreePhysicalMemory)
 // address is the low 29 bits, as on the console.
 PPC_FUNC(__imp__MmGetPhysicalAddress)
 {
+    NFSC_IMPORT_CALL(MmGetPhysicalAddress);
     ctx.r3.u64 = ctx.r3.u32 & 0x1FFFFFFF;
 }
 
 // void* ExAllocatePoolWithTag(SIZE_T Size, ULONG Tag) / ExAllocatePool(SIZE_T Size)
 PPC_FUNC(__imp__ExAllocatePoolWithTag)
 {
+    NFSC_IMPORT_CALL(ExAllocatePoolWithTag);
     nfsc::guest::setBase(base);
     ctx.r3.u64 = allocate(gVirtual, alignUp(ctx.r3.u32 ? ctx.r3.u32 : 1, 0x10), 0x10, PAGE_READWRITE, gVirtualBytes);
 }
 
 PPC_FUNC(__imp__ExAllocatePool)
 {
+    NFSC_IMPORT_CALL(ExAllocatePool);
     nfsc::guest::setBase(base);
     ctx.r3.u64 = allocate(gVirtual, alignUp(ctx.r3.u32 ? ctx.r3.u32 : 1, 0x10), 0x10, PAGE_READWRITE, gVirtualBytes);
 }
 
 PPC_FUNC(__imp__ExFreePool)
 {
+    NFSC_IMPORT_CALL(ExFreePool);
 }

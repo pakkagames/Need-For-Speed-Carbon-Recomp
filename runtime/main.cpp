@@ -15,6 +15,7 @@
 #include "kernel/threads.h"
 #include "kernel/files.h"
 #include "kernel/gpu.h"
+#include "import_stats.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -116,6 +117,7 @@ int main(int argc, char** argv)
     nfsc::gpu::StartStatusReports();
     nfsc::kernel::StartChangeWatch();
     nfsc::kernel::StartSampler();
+    nfsc::importstats::Start();
     nfsc::log("calling entry point 0x%08zX", image.entry_point);
     entry(*ctx, base);
     nfsc::log("entry point returned (r3 = 0x%08X)", ctx->r3.u32);

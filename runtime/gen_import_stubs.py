@@ -37,6 +37,7 @@ def main():
         '#include "ppc_config.h"',
         '#include "ppc_context.h"',
         '#include "log.h"',
+        '#include "import_stats.h"',
         "#include <atomic>",
         "",
         "static void stubHit(std::atomic<bool>& seen, const char* name)",
@@ -50,6 +51,7 @@ def main():
         out += [
             f"PPC_FUNC(__imp__{n})",
             "{",
+            f"    NFSC_IMPORT_CALL({n});",
             "    static std::atomic<bool> seen{false};",
             f'    stubHit(seen, "{n}");',
             "    ctx.r3.u64 = 0;",

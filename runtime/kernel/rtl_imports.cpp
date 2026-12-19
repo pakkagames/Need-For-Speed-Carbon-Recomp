@@ -1,5 +1,6 @@
 // Runtime-library imports: strings, memory helpers, time conversion, exceptions.
 #include "guest.h"
+#include "../import_stats.h"
 #include "../log.h"
 
 #include <algorithm>
@@ -18,6 +19,7 @@ namespace
 // ANSI_STRING: u16 Length, u16 MaximumLength, char* Buffer.
 PPC_FUNC(__imp__RtlInitAnsiString)
 {
+    NFSC_IMPORT_CALL(RtlInitAnsiString);
     guest::setBase(base);
     uint32_t dest = ctx.r3.u32, source = ctx.r4.u32;
     uint16_t length = source ? uint16_t(std::strlen(reinterpret_cast<const char*>(base + source))) : 0;
@@ -31,6 +33,7 @@ PPC_FUNC(__imp__RtlInitAnsiString)
 // would need structured exception handling, which the runtime doesn't have yet, so it's logged.
 PPC_FUNC(__imp__RtlRaiseException)
 {
+    NFSC_IMPORT_CALL(RtlRaiseException);
     guest::setBase(base);
     uint32_t code = guest::load32(ctx.r3.u32);
     if (code == 0x406D1388)
@@ -47,6 +50,7 @@ PPC_FUNC(__imp__RtlRaiseException)
 // SIZE_T RtlCompareMemory(const void* A, const void* B, SIZE_T Length): number of matching leading bytes.
 PPC_FUNC(__imp__RtlCompareMemory)
 {
+    NFSC_IMPORT_CALL(RtlCompareMemory);
     const uint8_t* a = base + ctx.r3.u32;
     const uint8_t* b = base + ctx.r4.u32;
     uint32_t n = ctx.r5.u32, i = 0;
@@ -57,6 +61,7 @@ PPC_FUNC(__imp__RtlCompareMemory)
 // SIZE_T RtlCompareMemoryUlong(const void* Source, SIZE_T Length, ULONG Pattern)
 PPC_FUNC(__imp__RtlCompareMemoryUlong)
 {
+    NFSC_IMPORT_CALL(RtlCompareMemoryUlong);
     guest::setBase(base);
     uint32_t n = ctx.r4.u32 & ~3u, i = 0;
     while (i < n && guest::load32(ctx.r3.u32 + i) == ctx.r5.u32) i += 4;
@@ -66,6 +71,7 @@ PPC_FUNC(__imp__RtlCompareMemoryUlong)
 // void RtlFillMemoryUlong(void* Destination, SIZE_T Length, ULONG Pattern)
 PPC_FUNC(__imp__RtlFillMemoryUlong)
 {
+    NFSC_IMPORT_CALL(RtlFillMemoryUlong);
     guest::setBase(base);
     for (uint32_t i = 0; i + 4 <= ctx.r4.u32; i += 4)
         guest::store32(ctx.r3.u32 + i, ctx.r5.u32);
@@ -74,6 +80,7 @@ PPC_FUNC(__imp__RtlFillMemoryUlong)
 // ULONG RtlNtStatusToDosError(NTSTATUS Status): the common ones, else ERROR_MR_MID_NOT_FOUND.
 PPC_FUNC(__imp__RtlNtStatusToDosError)
 {
+    NFSC_IMPORT_CALL(RtlNtStatusToDosError);
     uint32_t s = ctx.r3.u32, e;
     switch (s)
     {
@@ -98,6 +105,7 @@ PPC_FUNC(__imp__RtlNtStatusToDosError)
 // Latin-1 widening; the game's strings are ASCII. Guest WCHARs are big-endian.
 PPC_FUNC(__imp__RtlMultiByteToUnicodeN)
 {
+    NFSC_IMPORT_CALL(RtlMultiByteToUnicodeN);
     guest::setBase(base);
     uint32_t count = std::min(ctx.r4.u32 / 2, ctx.r7.u32);
     for (uint32_t i = 0; i < count; i++)
@@ -109,6 +117,7 @@ PPC_FUNC(__imp__RtlMultiByteToUnicodeN)
 // NTSTATUS RtlUnicodeToMultiByteN(char* Dest, ULONG DestBytes, ULONG* ResultBytes, const WCHAR* Src, ULONG SrcBytes)
 PPC_FUNC(__imp__RtlUnicodeToMultiByteN)
 {
+    NFSC_IMPORT_CALL(RtlUnicodeToMultiByteN);
     guest::setBase(base);
     uint32_t count = std::min(ctx.r4.u32, ctx.r7.u32 / 2);
     for (uint32_t i = 0; i < count; i++)
@@ -124,6 +133,7 @@ PPC_FUNC(__imp__RtlUnicodeToMultiByteN)
 // void RtlTimeToTimeFields(const LARGE_INTEGER* Time, TIME_FIELDS* Fields)
 PPC_FUNC(__imp__RtlTimeToTimeFields)
 {
+    NFSC_IMPORT_CALL(RtlTimeToTimeFields);
     guest::setBase(base);
     int64_t t = int64_t(__builtin_bswap64(*guest::ptr<uint64_t>(ctx.r3.u32)));
     constexpr int64_t kEpochDifference = 116444736000000000ll;
@@ -149,6 +159,7 @@ PPC_FUNC(__imp__RtlTimeToTimeFields)
 // BOOLEAN RtlTimeFieldsToTime(const TIME_FIELDS* Fields, LARGE_INTEGER* Time)
 PPC_FUNC(__imp__RtlTimeFieldsToTime)
 {
+    NFSC_IMPORT_CALL(RtlTimeFieldsToTime);
     guest::setBase(base);
     uint32_t f = ctx.r3.u32;
     std::tm tm{};

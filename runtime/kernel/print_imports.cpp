@@ -8,6 +8,7 @@
 // DbgPrint output goes to the log, prefixed "game:", which makes it easy to follow what the game
 // is doing.
 #include "guest.h"
+#include "../import_stats.h"
 #include "../log.h"
 
 #include <algorithm>
@@ -157,6 +158,7 @@ namespace
 // ULONG DbgPrint(const char* Format, ...)
 PPC_FUNC(__imp__DbgPrint)
 {
+    NFSC_IMPORT_CALL(DbgPrint);
     guest::setBase(base);
     std::string text = format(guestString(ctx.r3.u32).c_str(), registerArgs(ctx, 1));
     while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
@@ -167,6 +169,7 @@ PPC_FUNC(__imp__DbgPrint)
 // int sprintf(char* Buffer, const char* Format, ...)
 PPC_FUNC(__imp__sprintf)
 {
+    NFSC_IMPORT_CALL(sprintf);
     guest::setBase(base);
     std::string text = format(guestString(ctx.r4.u32).c_str(), registerArgs(ctx, 2));
     writeOut(ctx.r3.u32, text);
@@ -176,6 +179,7 @@ PPC_FUNC(__imp__sprintf)
 // int vsprintf(char* Buffer, const char* Format, va_list Args)
 PPC_FUNC(__imp__vsprintf)
 {
+    NFSC_IMPORT_CALL(vsprintf);
     guest::setBase(base);
     std::string text = format(guestString(ctx.r4.u32).c_str(), vaListArgs(ctx.r5.u32));
     writeOut(ctx.r3.u32, text);
@@ -186,6 +190,7 @@ PPC_FUNC(__imp__vsprintf)
 // Microsoft semantics: returns -1 (and doesn't terminate) when the text doesn't fit.
 PPC_FUNC(__imp___vsnprintf)
 {
+    NFSC_IMPORT_CALL(_vsnprintf);
     guest::setBase(base);
     std::string text = format(guestString(ctx.r5.u32).c_str(), vaListArgs(ctx.r6.u32));
     uint32_t count = ctx.r4.u32;

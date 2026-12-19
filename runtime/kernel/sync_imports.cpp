@@ -1,6 +1,7 @@
 // Kernel synchronisation imports: events, semaphores, timers, waits, handles, critical sections
 // and spin locks. Dispatcher state lives in guest memory; see objects.h.
 #include "objects.h"
+#include "../import_stats.h"
 #include "threads.h"
 #include "files.h"
 #include "guest.h"
@@ -52,6 +53,7 @@ namespace
 // EVENT_TYPE: 0 = notification (manual reset), 1 = synchronization (auto reset).
 PPC_FUNC(__imp__NtCreateEvent)
 {
+    NFSC_IMPORT_CALL(NtCreateEvent);
     guest::setBase(base);
     uint32_t object = AllocateObject(kHeaderSize);
     InitialiseHeader(object, ctx.r5.u32 == 0 ? EventNotification : EventSynchronization, ctx.r6.u32 ? 1 : 0);
@@ -62,6 +64,7 @@ PPC_FUNC(__imp__NtCreateEvent)
 // NTSTATUS NtSetEvent(HANDLE Event, LONG* PreviousState)
 PPC_FUNC(__imp__NtSetEvent)
 {
+    NFSC_IMPORT_CALL(NtSetEvent);
     guest::setBase(base);
     uint32_t object;
     if (!resolve(ctx, ctx.r3.u32, object)) return;
@@ -72,6 +75,7 @@ PPC_FUNC(__imp__NtSetEvent)
 
 PPC_FUNC(__imp__NtClearEvent)
 {
+    NFSC_IMPORT_CALL(NtClearEvent);
     guest::setBase(base);
     uint32_t object;
     if (!resolve(ctx, ctx.r3.u32, object)) return;
@@ -81,6 +85,7 @@ PPC_FUNC(__imp__NtClearEvent)
 
 PPC_FUNC(__imp__NtPulseEvent)
 {
+    NFSC_IMPORT_CALL(NtPulseEvent);
     guest::setBase(base);
     uint32_t object;
     if (!resolve(ctx, ctx.r3.u32, object)) return;
@@ -92,18 +97,21 @@ PPC_FUNC(__imp__NtPulseEvent)
 // LONG KeSetEvent(KEVENT* Event, KPRIORITY Increment, BOOLEAN Wait)
 PPC_FUNC(__imp__KeSetEvent)
 {
+    NFSC_IMPORT_CALL(KeSetEvent);
     guest::setBase(base);
     ctx.r3.u64 = uint32_t(Signal(ctx.r3.u32));
 }
 
 PPC_FUNC(__imp__KeResetEvent)
 {
+    NFSC_IMPORT_CALL(KeResetEvent);
     guest::setBase(base);
     ctx.r3.u64 = uint32_t(Reset(ctx.r3.u32));
 }
 
 PPC_FUNC(__imp__KePulseEvent)
 {
+    NFSC_IMPORT_CALL(KePulseEvent);
     guest::setBase(base);
     ctx.r3.u64 = uint32_t(Pulse(ctx.r3.u32));
 }
@@ -113,6 +121,7 @@ PPC_FUNC(__imp__KePulseEvent)
 // NTSTATUS NtCreateSemaphore(HANDLE* Handle, OBJECT_ATTRIBUTES* Attributes, LONG InitialCount, LONG MaximumCount)
 PPC_FUNC(__imp__NtCreateSemaphore)
 {
+    NFSC_IMPORT_CALL(NtCreateSemaphore);
     guest::setBase(base);
     uint32_t object = AllocateObject(kHeaderSize);
     InitialiseHeader(object, Semaphore, ctx.r5.s32, ctx.r6.s32);
@@ -123,6 +132,7 @@ PPC_FUNC(__imp__NtCreateSemaphore)
 // NTSTATUS NtReleaseSemaphore(HANDLE Semaphore, LONG ReleaseCount, LONG* PreviousCount)
 PPC_FUNC(__imp__NtReleaseSemaphore)
 {
+    NFSC_IMPORT_CALL(NtReleaseSemaphore);
     guest::setBase(base);
     uint32_t object;
     if (!resolve(ctx, ctx.r3.u32, object)) return;
@@ -134,6 +144,7 @@ PPC_FUNC(__imp__NtReleaseSemaphore)
 // void KeInitializeSemaphore(KSEMAPHORE* Semaphore, LONG Count, LONG Limit)
 PPC_FUNC(__imp__KeInitializeSemaphore)
 {
+    NFSC_IMPORT_CALL(KeInitializeSemaphore);
     guest::setBase(base);
     InitialiseHeader(ctx.r3.u32, Semaphore, ctx.r4.s32, ctx.r5.s32);
 }
@@ -141,6 +152,7 @@ PPC_FUNC(__imp__KeInitializeSemaphore)
 // LONG KeReleaseSemaphore(KSEMAPHORE* Semaphore, KPRIORITY Increment, LONG Adjustment, BOOLEAN Wait)
 PPC_FUNC(__imp__KeReleaseSemaphore)
 {
+    NFSC_IMPORT_CALL(KeReleaseSemaphore);
     guest::setBase(base);
     ctx.r3.u64 = uint32_t(Signal(ctx.r3.u32, ctx.r5.s32));
 }
@@ -170,6 +182,7 @@ namespace
 // NTSTATUS NtCreateTimer(HANDLE* Handle, OBJECT_ATTRIBUTES* Attributes, TIMER_TYPE Type)
 PPC_FUNC(__imp__NtCreateTimer)
 {
+    NFSC_IMPORT_CALL(NtCreateTimer);
     guest::setBase(base);
     uint32_t object = AllocateObject(kHeaderSize);
     InitialiseHeader(object, ctx.r5.u32 == 0 ? TimerNotification : TimerSynchronization, 0);
@@ -182,6 +195,7 @@ PPC_FUNC(__imp__NtCreateTimer)
 // The APC routine isn't called yet; the timer only signals.
 PPC_FUNC(__imp__NtSetTimerEx)
 {
+    NFSC_IMPORT_CALL(NtSetTimerEx);
     guest::setBase(base);
     uint32_t object;
     if (!resolve(ctx, ctx.r3.u32, object)) return;
@@ -209,6 +223,7 @@ PPC_FUNC(__imp__NtSetTimerEx)
 
 PPC_FUNC(__imp__NtCancelTimer)
 {
+    NFSC_IMPORT_CALL(NtCancelTimer);
     guest::setBase(base);
     uint32_t object;
     if (!resolve(ctx, ctx.r3.u32, object)) return;
@@ -223,6 +238,7 @@ PPC_FUNC(__imp__NtCancelTimer)
 //                                BOOLEAN Alertable, LARGE_INTEGER* Timeout)
 PPC_FUNC(__imp__KeWaitForSingleObject)
 {
+    NFSC_IMPORT_CALL(KeWaitForSingleObject);
     guest::setBase(base);
     uint32_t object = ctx.r3.u32;
     ctx.r3.u64 = Wait(&object, 1, false, ReadTimeout(ctx.r7.u32));
@@ -234,6 +250,7 @@ PPC_FUNC(__imp__KeWaitForSingleObject)
 // WAIT_TYPE: 0 = wait all, 1 = wait any.
 PPC_FUNC(__imp__KeWaitForMultipleObjects)
 {
+    NFSC_IMPORT_CALL(KeWaitForMultipleObjects);
     guest::setBase(base);
     uint32_t count = ctx.r3.u32;
     uint32_t objects[64];
@@ -246,6 +263,7 @@ PPC_FUNC(__imp__KeWaitForMultipleObjects)
 // NTSTATUS NtWaitForSingleObjectEx(HANDLE Handle, KPROCESSOR_MODE Mode, BOOLEAN Alertable, LARGE_INTEGER* Timeout)
 PPC_FUNC(__imp__NtWaitForSingleObjectEx)
 {
+    NFSC_IMPORT_CALL(NtWaitForSingleObjectEx);
     guest::setBase(base);
     uint32_t object;
     if (!resolve(ctx, ctx.r3.u32, object)) return;
@@ -256,6 +274,7 @@ PPC_FUNC(__imp__NtWaitForSingleObjectEx)
 //                                     BOOLEAN Alertable, LARGE_INTEGER* Timeout)
 PPC_FUNC(__imp__NtWaitForMultipleObjectsEx)
 {
+    NFSC_IMPORT_CALL(NtWaitForMultipleObjectsEx);
     guest::setBase(base);
     uint32_t count = ctx.r3.u32;
     uint32_t objects[64];
@@ -269,6 +288,7 @@ PPC_FUNC(__imp__NtWaitForMultipleObjectsEx)
 //                                           BOOLEAN Alertable, LARGE_INTEGER* Timeout)
 PPC_FUNC(__imp__NtSignalAndWaitForSingleObjectEx)
 {
+    NFSC_IMPORT_CALL(NtSignalAndWaitForSingleObjectEx);
     guest::setBase(base);
     uint32_t signalObject, waitObject;
     if (!resolve(ctx, ctx.r3.u32, signalObject) || !resolve(ctx, ctx.r4.u32, waitObject)) return;
@@ -280,6 +300,7 @@ PPC_FUNC(__imp__NtSignalAndWaitForSingleObjectEx)
 
 PPC_FUNC(__imp__NtClose)
 {
+    NFSC_IMPORT_CALL(NtClose);
     guest::setBase(base);
     files::OnHandleClosed(ctx.r3.u32);
     ctx.r3.u64 = CloseHandle(ctx.r3.u32) ? STATUS_SUCCESS : STATUS_INVALID_HANDLE;
@@ -288,6 +309,7 @@ PPC_FUNC(__imp__NtClose)
 // NTSTATUS NtDuplicateObject(HANDLE Source, HANDLE* Target, ULONG Options)
 PPC_FUNC(__imp__NtDuplicateObject)
 {
+    NFSC_IMPORT_CALL(NtDuplicateObject);
     guest::setBase(base);
     uint32_t object;
     if (!resolve(ctx, ctx.r3.u32, object)) return;
@@ -300,6 +322,7 @@ PPC_FUNC(__imp__NtDuplicateObject)
 // NTSTATUS ObReferenceObjectByHandle(HANDLE Handle, void* ObjectType, void** Object)
 PPC_FUNC(__imp__ObReferenceObjectByHandle)
 {
+    NFSC_IMPORT_CALL(ObReferenceObjectByHandle);
     guest::setBase(base);
     uint32_t object;
     if (!resolve(ctx, ctx.r3.u32, object)) return;
@@ -309,11 +332,13 @@ PPC_FUNC(__imp__ObReferenceObjectByHandle)
 
 PPC_FUNC(__imp__ObDereferenceObject)
 {
+    NFSC_IMPORT_CALL(ObDereferenceObject);
 }
 
 // NTSTATUS ObOpenObjectByPointer(void* Object, void* ObjectType, HANDLE* Handle)
 PPC_FUNC(__imp__ObOpenObjectByPointer)
 {
+    NFSC_IMPORT_CALL(ObOpenObjectByPointer);
     guest::setBase(base);
     guest::store32(ctx.r5.u32, CreateHandle(ctx.r3.u32));
     ctx.r3.u64 = STATUS_SUCCESS;
@@ -323,22 +348,26 @@ PPC_FUNC(__imp__ObOpenObjectByPointer)
 
 PPC_FUNC(__imp__RtlInitializeCriticalSection)
 {
+    NFSC_IMPORT_CALL(RtlInitializeCriticalSection);
     std::memset(base + ctx.r3.u32, 0, 0x1C);
     lockFor(ctx.r3.u32);
 }
 
 PPC_FUNC(__imp__RtlEnterCriticalSection)
 {
+    NFSC_IMPORT_CALL(RtlEnterCriticalSection);
     lockFor(ctx.r3.u32).lock();
 }
 
 PPC_FUNC(__imp__RtlLeaveCriticalSection)
 {
+    NFSC_IMPORT_CALL(RtlLeaveCriticalSection);
     lockFor(ctx.r3.u32).unlock();
 }
 
 PPC_FUNC(__imp__RtlTryEnterCriticalSection)
 {
+    NFSC_IMPORT_CALL(RtlTryEnterCriticalSection);
     ctx.r3.u64 = lockFor(ctx.r3.u32).try_lock() ? 1 : 0;
 }
 

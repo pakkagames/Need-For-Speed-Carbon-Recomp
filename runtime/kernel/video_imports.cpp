@@ -2,6 +2,7 @@
 //
 // The console is presented as a 720p, widescreen, NTSC, English, North American system.
 #include "gpu.h"
+#include "../import_stats.h"
 #include "guest.h"
 #include "objects.h"
 #include "../log.h"
@@ -34,12 +35,14 @@ namespace
 
 PPC_FUNC(__imp__VdQueryVideoMode)
 {
+    NFSC_IMPORT_CALL(VdQueryVideoMode);
     guest::setBase(base);
     writeVideoMode(ctx.r3.u32);
 }
 
 PPC_FUNC(__imp__XGetVideoMode)
 {
+    NFSC_IMPORT_CALL(XGetVideoMode);
     guest::setBase(base);
     writeVideoMode(ctx.r3.u32);
 }
@@ -63,6 +66,7 @@ PPC_FUNC(__imp__VdInitializeScalerCommandBuffer) { ctx.r3.u64 = 0; }
 // void VdGetSystemCommandBuffer(void** Buffer, DWORD* Value)
 PPC_FUNC(__imp__VdGetSystemCommandBuffer)
 {
+    NFSC_IMPORT_CALL(VdGetSystemCommandBuffer);
     guest::setBase(base);
     static uint32_t buffer = 0;
     if (!buffer) buffer = kernel::AllocateObject(0x100);
@@ -73,6 +77,7 @@ PPC_FUNC(__imp__VdGetSystemCommandBuffer)
 // DWORD VdPersistDisplay(DWORD Unknown, DWORD* Result)
 PPC_FUNC(__imp__VdPersistDisplay)
 {
+    NFSC_IMPORT_CALL(VdPersistDisplay);
     guest::setBase(base);
     if (ctx.r4.u32) guest::store32(ctx.r4.u32, 0);
     ctx.r3.u64 = 1;
@@ -81,6 +86,7 @@ PPC_FUNC(__imp__VdPersistDisplay)
 // void VdGetCurrentDisplayGamma(DWORD* Type, float* Power)
 PPC_FUNC(__imp__VdGetCurrentDisplayGamma)
 {
+    NFSC_IMPORT_CALL(VdGetCurrentDisplayGamma);
     guest::setBase(base);
     if (ctx.r3.u32) guest::store32(ctx.r3.u32, 2);
     if (ctx.r4.u32) guest::store32(ctx.r4.u32, floatBits(2.22222233f));
@@ -89,6 +95,7 @@ PPC_FUNC(__imp__VdGetCurrentDisplayGamma)
 // void VdGetCurrentDisplayInformation(X_DISPLAY_INFO* Info): front buffer and display size.
 PPC_FUNC(__imp__VdGetCurrentDisplayInformation)
 {
+    NFSC_IMPORT_CALL(VdGetCurrentDisplayInformation);
     guest::setBase(base);
     uint32_t out = ctx.r3.u32;
     std::memset(base + out, 0, 0x58);
@@ -103,12 +110,14 @@ PPC_FUNC(__imp__VdGetCurrentDisplayInformation)
 // void VdSetGraphicsInterruptCallback(void (*Callback)(DWORD Source, void* Context), void* Context)
 PPC_FUNC(__imp__VdSetGraphicsInterruptCallback)
 {
+    NFSC_IMPORT_CALL(VdSetGraphicsInterruptCallback);
     gpu::SetInterruptCallback(ctx.r3.u32, ctx.r4.u32);
 }
 
 // void VdInitializeRingBuffer(void* Buffer, DWORD SizeLog2)
 PPC_FUNC(__imp__VdInitializeRingBuffer)
 {
+    NFSC_IMPORT_CALL(VdInitializeRingBuffer);
     guest::setBase(base);
     gpu::InitialiseRingBuffer(ctx.r3.u32, ctx.r4.u32);
 }
@@ -116,6 +125,7 @@ PPC_FUNC(__imp__VdInitializeRingBuffer)
 // void VdEnableRingBufferRPtrWriteBack(void* Address, DWORD BlockLog2)
 PPC_FUNC(__imp__VdEnableRingBufferRPtrWriteBack)
 {
+    NFSC_IMPORT_CALL(VdEnableRingBufferRPtrWriteBack);
     gpu::EnableReadPointerWriteBack(ctx.r3.u32, ctx.r4.u32);
 }
 
@@ -124,6 +134,7 @@ PPC_FUNC(__imp__VdEnableRingBufferRPtrWriteBack)
 // packet, and the frame is counted.
 PPC_FUNC(__imp__VdSwap)
 {
+    NFSC_IMPORT_CALL(VdSwap);
     guest::setBase(base);
     uint32_t buffer = ctx.r3.u32;
     static int logged = 0;
@@ -164,6 +175,7 @@ PPC_FUNC(__imp__XGetLanguage) { ctx.r3.u64 = 1; }
 // Known settings get real values; anything else reads as zeros, which means "default" for most.
 PPC_FUNC(__imp__ExGetXConfigSetting)
 {
+    NFSC_IMPORT_CALL(ExGetXConfigSetting);
     guest::setBase(base);
     uint16_t category = ctx.r3.u16, setting = ctx.r4.u16;
     uint32_t buffer = ctx.r5.u32, size = ctx.r6.u16, required = ctx.r7.u32;

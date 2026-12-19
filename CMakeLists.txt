@@ -64,6 +64,7 @@ add_executable(nfsc
     runtime/imports.cpp
     runtime/compat.cpp
     runtime/crash.cpp
+    runtime/import_stats.cpp
     ${KERNEL_SOURCES}
     ${RENDER_SOURCES}
     ${STUBS})
