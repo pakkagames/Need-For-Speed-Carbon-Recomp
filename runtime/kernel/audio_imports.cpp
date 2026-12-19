@@ -87,10 +87,12 @@ namespace
             codec->sample_rate = sampleRate;
             av_channel_layout_default(&codec->ch_layout, ch);
             codec->block_align = 2048;
-            // An XMA2WAVEFORMATEX's worth of extradata; the decoder only uses its size (one stream per
-            // pair of channels comes from the channel count).
+            // An XMA2WAVEFORMATEX's worth of extradata (34 bytes).
             codec->extradata = static_cast<uint8_t*>(av_mallocz(34 + AV_INPUT_BUFFER_PADDING_SIZE));
             codec->extradata_size = 34;
+            // XMA2WAVEFORMATEX: number of streams (16-bit LE), then the channel mask (32-bit LE).
+            codec->extradata[0] = 1;
+            codec->extradata[2] = ch == 1 ? 0x04 : 0x03;  // front centre, or front left + right
             if (avcodec_open2(codec, xma2, nullptr) < 0) { failed = true; close(); return false; }
             packet = av_packet_alloc();
             frame = av_frame_alloc();
