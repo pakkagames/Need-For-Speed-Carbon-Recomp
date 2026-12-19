@@ -132,6 +132,7 @@ namespace
     struct XmaState
     {
         bool enabled = false; uint32_t packetsConsumed = 0, blocksFromPacket = 0; int32_t packetBlocks = -1;
+        uint32_t starvedSteps = 0;  // decoder steps in a row with no input and room in the output ring
 #ifdef NFSC_HAVE_FFMPEG
         std::shared_ptr<XmaDecoder> decoder;
 #endif
@@ -192,11 +193,33 @@ namespace
             if (!currentValid)
             {
                 bool otherValid = current ? field(d0, 20, 1) : field(d0, 21, 1);
-                if (!otherValid) break;  // nothing to decode
+                if (!otherValid)
+                {
+                    // Out of input. The game's mixer can be waiting for samples that the hardware would
+                    // still have produced from what it was given (the tail of a frame that FFmpeg keeps,
+                    // or a partial block), and then it spins forever and never asks for more data. After
+                    // ~20 ms without input, emit what is left padded with silence, then silent blocks.
+                    if (++st.starvedSteps < 10) break;
+                    if (dec.pending.size() > dec.pendingPos) dec.pending.resize(dec.pendingPos + 256, 0);
+                    else
+                    {
+                        if (out) std::memset(guest::base() + gpu::TranslatePhysical(out + write * 256), 0, 256);
+                        write = (write + 1) % blocks;
+                        freeBlocks--;
+                    }
+                    if (st.starvedSteps == 10)
+                    {
+                        static int logged = 0;
+                        if (logged++ < 20) log("xma: context 0x%08X starved of input; padding its output with silence", c);
+                    }
+                    if (dec.pending.size() > dec.pendingPos) continue;
+                    break;
+                }
                 current ^= 1;
                 d4 = withField(d4, 31, 1, current);
                 st.packetsConsumed = 0;
             }
+            st.starvedSteps = 0;
             uint32_t packets = current ? field(d1, 0, 12) : field(d0, 0, 12);
             uint32_t input = guest::load32(c + (current ? 24 : 20));
             if (input && st.packetsConsumed < packets)
