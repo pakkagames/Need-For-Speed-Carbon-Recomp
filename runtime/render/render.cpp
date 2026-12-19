@@ -781,7 +781,9 @@ namespace nfsc::render
                 // Put such a resolve into the picture of the surface it belongs to.
                 uint32_t key = destBase & 0x1FFFFFFF;
                 int rowOffset = 0;
-                uint32_t bppBytes = wide ? 8 : (destFormat == xn::TextureFormat::k_5_6_5 ? 2 : 4);
+                auto fmt0 = xn::TextureFormat(uint32_t(destInfo.copy_dest_format));
+                uint32_t bppBytes = (fmt0 == xn::TextureFormat::k_16_16_16_16 || fmt0 == xn::TextureFormat::k_16_16_16_16_FLOAT) ? 8
+                                    : (fmt0 == xn::TextureFormat::k_5_6_5 ? 2 : 4);
                 if (!gResolved.count(key))
                 {
                     auto above = gResolved.upper_bound(key);
@@ -802,7 +804,7 @@ namespace nfsc::render
                     if (logged++ < 60)
                         log("render: resolve %d,%d..%d,%d (window offset %d,%d) to 0x%08X pitch %u height %u format %u%s",
                             x0, y0, x1, y1, int(windowOffset.window_x_offset), int(windowOffset.window_y_offset), destBase, dPitch,
-                            dHeight, uint32_t(destFormat), rowOffset ? " (a lower tile of an earlier surface)" : "");
+                            dHeight, uint32_t(fmt0), rowOffset ? " (a lower tile of an earlier surface)" : "");
                 }
                 Image& image = gResolved[key];
                 // Keep what earlier resolves wrote: each tile fills only its own rows.
