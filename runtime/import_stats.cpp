@@ -48,3 +48,17 @@ namespace nfsc::importstats
         }).detach();
     }
 }
+
+// First calls of recompiled functions (runtime/trace_prologue.h). NFSC_TRACE_FIRST_CALLS=seconds logs
+// each function that runs for the first time after that many seconds, with the time it did.
+extern "C" void nfsc_first_call(const char* name)
+{
+    using namespace std::chrono;
+    static const auto start = steady_clock::now();
+    static const long after = [] { const char* v = std::getenv("NFSC_TRACE_FIRST_CALLS"); return v ? std::atol(v) : -1L; }();
+    static std::atomic<int> logged{0};
+    if (after < 0) return;
+    double t = duration<double>(steady_clock::now() - start).count();
+    if (t < double(after) || logged.fetch_add(1) >= 30000) return;
+    nfsc::log("first: %.2f %s", t, name);
+}

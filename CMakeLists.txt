@@ -34,6 +34,9 @@ file(GLOB PPC_SOURCES CONFIGURE_DEPENDS ${PPC_DIR}/ppc_recomp.*.cpp ${PPC_DIR}/p
 add_library(nfsc_ppc STATIC ${PPC_SOURCES})
 target_include_directories(nfsc_ppc PUBLIC ${PPC_DIR} ${XR}/XenonUtils ${XR}/thirdparty/simde)
 target_compile_options(nfsc_ppc PRIVATE -w)
+# Every recompiled function reports its first call (runtime/trace_prologue.h).
+target_compile_options(nfsc_ppc PRIVATE
+    "$<IF:$<STREQUAL:${CMAKE_CXX_COMPILER_FRONTEND_VARIANT},MSVC>,/FI${CMAKE_CURRENT_SOURCE_DIR}/runtime/trace_prologue.h,SHELL:-include ${CMAKE_CURRENT_SOURCE_DIR}/runtime/trace_prologue.h>")
 # Optimising this much generated code is slow; -O1 is a reasonable trade-off while things are in progress.
 target_compile_options(nfsc_ppc PRIVATE $<$<CONFIG:Release>:-O1>)
 
