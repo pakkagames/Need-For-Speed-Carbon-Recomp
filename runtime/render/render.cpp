@@ -1126,12 +1126,12 @@ namespace nfsc::render
 
     bool Capturing()
     {
-        // Ends on its own after a second, in case no finished frame is presented.
+        // Ends on its own after 30 s, in case no finished frame is presented.
         static std::chrono::steady_clock::time_point began;
         static bool seen = false;
         if (gCaptureState != 1) return false;
         if (!seen) { seen = true; began = std::chrono::steady_clock::now(); }
-        if (std::chrono::steady_clock::now() - began > std::chrono::seconds(1)) { gCaptureState = 2; return false; }
+        if (std::chrono::steady_clock::now() - began > std::chrono::seconds(30)) { gCaptureState = 2; return false; }
         return true;
     }
 
