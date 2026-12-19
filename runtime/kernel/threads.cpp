@@ -145,34 +145,63 @@ namespace nfsc::kernel
     // read while the thread runs, so a busy thread's chain can be torn; a blocked thread's is exact.
     // NFSC_SAMPLE_THREAD=id: samples that thread's call chain every 5 ms and, every 10 s, logs the
     // most common chains, to see what a looping thread actually spends its frames on.
+    // NFSC_SAMPLE_THREAD=id[,id...]: samples those threads' call chains every millisecond and, every
+    // 10 s, logs each thread's most common chains (leaving out chains in NFSC_SAMPLE_SKIP, comma-
+    // separated return addresses, such as a GPU wait), to see what looping threads spend time on.
     void StartSampler()
     {
         const char* text = std::getenv("NFSC_SAMPLE_THREAD");
         if (!text) return;
-        uint32_t id = uint32_t(std::strtoul(text, nullptr, 10));
-        std::thread([id] {
-            std::unordered_map<std::string, uint32_t> counts;
+        std::vector<uint32_t> ids;
+        for (const char* p = text; *p;)
+        {
+            char* end;
+            ids.push_back(uint32_t(std::strtoul(p, &end, 10)));
+            p = *end == ',' ? end + 1 : end;
+            if (end == p && *p) break;
+        }
+        std::vector<std::string> skip;
+        if (const char* s = std::getenv("NFSC_SAMPLE_SKIP"))
+        {
+            std::string all = s;
+            for (size_t a = 0; a < all.size();)
+            {
+                size_t b = all.find(',', a);
+                if (b == std::string::npos) b = all.size();
+                skip.push_back(all.substr(a, b - a));
+                a = b + 1;
+            }
+        }
+        std::thread([ids, skip] {
+            std::unordered_map<uint32_t, std::unordered_map<std::string, uint32_t>> counts;
             auto last = std::chrono::steady_clock::now();
             for (;;)
             {
-                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 {
                     std::lock_guard lock(gContextsLock);
-                    auto it = gContexts.find(id);
-                    if (it != gContexts.end())
+                    for (uint32_t id : ids)
                     {
+                        auto it = gContexts.find(id);
+                        if (it == gContexts.end()) continue;
                         char buf[16];
                         std::snprintf(buf, sizeof buf, "%08X", uint32_t(it->second->lr));
-                        counts[buf + guest::Backtrace(it->second->r1.u32, 10)]++;
+                        std::string chain = buf + guest::Backtrace(it->second->r1.u32, 10);
+                        bool skipped = false;
+                        for (auto& k : skip) if (chain.find(k) != std::string::npos) { skipped = true; break; }
+                        counts[id][skipped ? std::string("(skipped)") : chain]++;
                     }
                 }
                 if (std::chrono::steady_clock::now() - last < std::chrono::seconds(10)) continue;
                 last = std::chrono::steady_clock::now();
-                std::vector<std::pair<uint32_t, std::string>> top;
-                for (auto& [chain, n] : counts) top.push_back({ n, chain });
-                std::sort(top.begin(), top.end(), [](auto& a, auto& b) { return a.first > b.first; });
-                for (size_t i = 0; i < top.size() && i < 40; i++)
-                    log("sample: thread %u %4u x %s", id, top[i].first, top[i].second.c_str());
+                for (auto& [id, perThread] : counts)
+                {
+                    std::vector<std::pair<uint32_t, std::string>> top;
+                    for (auto& [chain, n] : perThread) top.push_back({ n, chain });
+                    std::sort(top.begin(), top.end(), [](auto& a, auto& b) { return a.first > b.first; });
+                    for (size_t i = 0; i < top.size() && i < 25; i++)
+                        log("sample: thread %u %5u x %s", id, top[i].first, top[i].second.c_str());
+                }
                 counts.clear();
             }
         }).detach();
