@@ -139,6 +139,9 @@ namespace
         uint32_t starvedSteps = 0;  // decoder steps in a row with no input and room in the output ring
 #ifdef NFSC_HAVE_FFMPEG
         std::shared_ptr<XmaDecoder> decoder;
+        // When the decoder last decoded a packet. FFmpeg's XMA2 decoder is ~6 MB, and the game keeps
+        // 256 contexts alive, so decoders of contexts that have gone quiet are freed (see xmaThread).
+        std::chrono::steady_clock::time_point lastDecode{};
 #endif
     };
 
@@ -165,11 +168,14 @@ namespace
         XmaDecoder& dec = *st.decoder;
         if (dec.failed) return false;
         if (!dec.codec || dec.channels != channels || dec.rate != rate)
+        {
             if (!dec.open(channels, rate))
             {
                 log("xma: FFmpeg's XMA2 decoder could not be opened; using silence");
                 return false;
             }
+            st.lastDecode = std::chrono::steady_clock::now();
+        }
         if (!field(d1, 31, 1)) return true;  // output ring full: the decoder waits, as the hardware does
         uint32_t blocks = field(d0, 22, 5);
         if (!blocks) blocks = 32;
@@ -229,7 +235,10 @@ namespace
             uint32_t packets = current ? field(d1, 0, 12) : field(d0, 0, 12);
             uint32_t input = guest::load32(c + (current ? 24 : 20));
             if (input && st.packetsConsumed < packets)
+            {
                 dec.decode(guest::base() + gpu::TranslatePhysical(input + st.packetsConsumed * 2048));
+                st.lastDecode = std::chrono::steady_clock::now();
+            }
             if (++st.packetsConsumed >= std::max<uint32_t>(packets, 1))
             {
                 d0 = withField(d0, current ? 21 : 20, 1, 0);  // buffer consumed
@@ -320,6 +329,26 @@ namespace
             std::lock_guard lock(gXmaLock);
             for (auto& [c, st] : gXma)
                 if (st.enabled) xmaDecodeStep(c, st);
+#ifdef NFSC_HAVE_FFMPEG
+            // Free the decoders of contexts that have decoded nothing for 3 s (a finished or paused
+            // sound). One that starts again reopens its decoder at the next packet.
+            static auto lastSweep = std::chrono::steady_clock::now();
+            auto now = std::chrono::steady_clock::now();
+            if (now - lastSweep > std::chrono::seconds(1))
+            {
+                lastSweep = now;
+                size_t live = 0, freed = 0;
+                for (auto& [c, st] : gXma)
+                {
+                    if (!st.decoder) continue;
+                    if (now - st.lastDecode > std::chrono::seconds(3)) { st.decoder.reset(); freed++; }
+                    else live++;
+                }
+                static size_t peak = 0;
+                if (live > peak) { peak = live; log("xma: %zu live decoders (new peak)", live); }
+                (void)freed;
+            }
+#endif
             if (std::chrono::steady_clock::now() - lastReport > std::chrono::seconds(10))
             {
                 lastReport = std::chrono::steady_clock::now();
