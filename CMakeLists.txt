@@ -74,6 +74,9 @@ target_include_directories(nfsc PRIVATE runtime)
 target_compile_options(nfsc PRIVATE $<$<STREQUAL:${CMAKE_CXX_COMPILER_FRONTEND_VARIANT},MSVC>:/EHsc>)
 target_link_libraries(nfsc PRIVATE nfsc_ppc XenonUtils xenia_d3d12)
 target_compile_definitions(nfsc PRIVATE NFSC_HAVE_D3D12)
+if (WIN32)
+    target_link_options(nfsc PRIVATE /errorlimit:0)  # list every missing symbol
+endif()
 # Xenia's headers expect these on Windows (only the file that drives Xenia includes its GPU headers).
 set_source_files_properties(runtime/kernel/gpu_d3d12.cpp PROPERTIES COMPILE_DEFINITIONS "NOMINMAX;WIN32_LEAN_AND_MEAN;UNICODE;_UNICODE" COMPILE_OPTIONS "/arch:AVX")
 # FFmpeg (include, lib, bin), for real XMA audio decoding; without it audio is silence.
