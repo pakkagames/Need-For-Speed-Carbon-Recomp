@@ -330,7 +330,7 @@ namespace
             for (auto& [c, st] : gXma)
                 if (st.enabled) xmaDecodeStep(c, st);
 #ifdef NFSC_HAVE_FFMPEG
-            // Free the decoders of contexts that have decoded nothing for 3 s (a finished or paused
+            // Free the decoders of contexts that have decoded nothing for 10 s (a finished or paused
             // sound). One that starts again reopens its decoder at the next packet.
             static auto lastSweep = std::chrono::steady_clock::now();
             auto now = std::chrono::steady_clock::now();
@@ -341,7 +341,7 @@ namespace
                 for (auto& [c, st] : gXma)
                 {
                     if (!st.decoder) continue;
-                    if (now - st.lastDecode > std::chrono::seconds(3)) { st.decoder.reset(); freed++; }
+                    if (now - st.lastDecode > std::chrono::seconds(10)) { st.decoder.reset(); freed++; }
                     else live++;
                 }
                 static size_t peak = 0;

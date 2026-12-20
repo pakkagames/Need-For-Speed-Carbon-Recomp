@@ -18,7 +18,7 @@
   - NetDll_WSAWaitForMultipleEvents no longer spins.
 
 ## Next
-1. Memory still grows about 150 MB/10 s in the race. The log line "heap growth in 30 s" shows 3744071 B and 131143 B blocks, about 3 per second in the race. Find where they're allocated.
+1. Race memory growth, found: it's FFmpeg's XMA2 decoder, one per XMA context (a HeapAlloc import-table hook traced the 3744071 B blocks to avcodec_alloc_context3 and the 131143 B ones to avcodec_open2's audio FIFOs). Each decoder is about 6 MB because FFmpeg allocates state and FIFOs for 8 streams (XMA_MAX_STREAMS) though a context uses 1. The game keeps 256 contexts and about 200 are fed at once in the race, so growth is bounded at about 1.5 GB, not a true leak. `xmaThread` now frees decoders idle for 10 s. Real fix: build FFmpeg with XMA_MAX_STREAMS 1 (we download BtbN's prebuilt LGPL DLLs today), or write our own XMA decoder as Xenia canary does.
 2. The audio thread spins on XMAIsInputBuffer0Valid and XMAGetOutputBuffer*Offset; it could yield.
 3. Race fps is still low: profile it.
 4. Re-time `NFSC_AUTO_INPUT` in `run-env.txt` (the race starts earlier now).
