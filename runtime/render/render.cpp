@@ -675,11 +675,19 @@ namespace nfsc::render
             uint64_t generation_ = 0;
         };
 
+        RowPool& rowPool() { static RowPool pool; return pool; }
+
+        // While a whole draw is split into bands of rows (see Draw), each worker only fills the rows of
+        // its band, and every band goes through all of the draw's triangles in order, so pixels are still
+        // written in submission order.
+        thread_local int tlBandY0 = 0, tlBandY1 = 1 << 30;
+        thread_local bool tlInBand = false;
+
         template<class F> void parallelRows(int y0, int y1, int pixels, F&& rows)
         {
-            static RowPool pool;
+            RowPool& pool = rowPool();
             int height = y1 - y0;
-            if (pixels < 8192 || height < 8) { rows(y0, y1); return; }
+            if (tlInBand || pixels < 8192 || height < 8) { rows(y0, y1); return; }
             int bands = std::min(height / 4, pool.Workers() * 4);
             std::function<void(int)> job = [&](int band) {
                 int start = y0 + height * band / bands, end = y0 + height * (band + 1) / bands;
@@ -1112,6 +1120,7 @@ namespace nfsc::render
             int x1 = std::min(d.scissorX1, int(std::ceil(std::max({ a.sx, b.sx, c.sx }))) + 1);
             int y0 = std::max(d.scissorY0, int(std::floor(std::min({ a.sy, b.sy, c.sy }))));
             int y1 = std::min(d.scissorY1, int(std::ceil(std::max({ a.sy, b.sy, c.sy }))) + 1);
+            y0 = std::max(y0, tlBandY0); y1 = std::min(y1, tlBandY1);
             const Vertex* v[3] = { &a, &b, &c };
             if (x1 <= x0 || y1 <= y0) return;
             parallelRows(y0, y1, (x1 - x0) * (y1 - y0), [&](int yStart, int yEnd) {
@@ -1217,9 +1226,12 @@ namespace nfsc::render
             return ms;
         }
 
+        double gLastFrameMs = 0;
         void nextFrame(bool drewThisFrame)
         {
             auto now = std::chrono::steady_clock::now();
+            if (drewThisFrame)
+                gLastFrameMs = double(std::chrono::duration_cast<std::chrono::microseconds>(now - gFrameStart).count()) / 1000.0;
             if (drewThisFrame)
                 gNextDraw = now + std::max<std::chrono::steady_clock::duration>(std::chrono::milliseconds(intervalMs()),
                                                                                   3 * (now - gFrameStart));
@@ -1400,6 +1412,7 @@ namespace nfsc::render
             }
         }
 
+        auto emit = [&] {
         switch (initiator.prim_type)
         {
         case xn::PrimitiveType::kTriangleList:
@@ -1438,6 +1451,26 @@ namespace nfsc::render
         default:
             break;  // points and lines: not drawn yet
         }
+        };
+        // Draws with many triangles: shade all vertices first, then let every worker run the whole draw
+        // for its own band of rows (small triangles are otherwise drawn one after another on one thread).
+        RowPool& pool = rowPool();
+        int bandTop = std::max(0, d.scissorY0), bandBottom = std::min(d.scissorY1, 4096);
+        if (count >= 48 && pool.Workers() > 1 && bandBottom - bandTop >= 64 && initiator.prim_type != xn::PrimitiveType::kRectangleList)
+        {
+            for (uint32_t i = 0; i < count; i++) vertex(i);
+            int bands = std::min(pool.Workers() * 2, (bandBottom - bandTop) / 16);
+            std::function<void(int)> job = [&](int band) {
+                tlBandY0 = bandTop + (bandBottom - bandTop) * band / bands;
+                tlBandY1 = bandTop + (bandBottom - bandTop) * (band + 1) / bands;
+                tlInBand = true;
+                emit();
+                tlInBand = false; tlBandY0 = 0; tlBandY1 = 1 << 30;
+            };
+            pool.Run(bands, job);
+        }
+        else
+            emit();
         gDrawsDone++;
     }
 
@@ -1484,8 +1517,8 @@ namespace nfsc::render
         char name[32];
         std::snprintf(name, sizeof name, "frame_%03d.bmp", saved++ % 50);
         for (auto path : { dir / name, dir / "latest.bmp" }) writeBmp(path, image.rgba.data(), w, h, image.width);
-        log("render: frame saved (%u x %u); %llu frames drawn, %llu skipped; %llu draws, %llu pixels, %llu resolves, %zu shaders", w, h,
+        log("render: frame saved (%u x %u); %llu frames drawn, %llu skipped; %llu draws, %llu pixels, %llu resolves, %zu shaders; last drawn frame took %.0f ms", w, h,
             (unsigned long long)gFramesDrawn.load(), (unsigned long long)gFramesSkipped.load(),
-            (unsigned long long)gDrawsDone.load(), (unsigned long long)gPixels.load(), (unsigned long long)gResolves.load(), gPrograms.size());
+            (unsigned long long)gDrawsDone.load(), (unsigned long long)gPixels.load(), (unsigned long long)gResolves.load(), gPrograms.size(), gLastFrameMs);
     }
 }
