@@ -200,7 +200,9 @@ PPC_FUNC(__imp__NtSetTimerEx)
     uint32_t object;
     if (!resolve(ctx, ctx.r3.u32, object)) return;
     auto due = ReadTimeout(ctx.r4.u32).value_or(0);
-    uint32_t periodMs = guest::load32(ctx.r1.u32 + 0x54);  // 8th argument is passed on the stack
+    // Period is the 7th argument (r9). It was read from the stack before, which gave garbage periods:
+    // every timer thread then slept for ages and never exited (about 60 threads leaked a second).
+    uint32_t periodMs = ctx.r9.u32;
     if (ctx.r5.u32)
         log("NtSetTimerEx: APC routines aren't supported yet; the timer only signals");
 
