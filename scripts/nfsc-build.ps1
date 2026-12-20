@@ -207,6 +207,24 @@ try {
     # FFmpeg's DLLs next to nfsc.exe.
     Get-ChildItem -Path (Join-Path $ffmpegDir "bin") -Filter *.dll | ForEach-Object { Copy-Item $_.FullName $build -Force }
 
+    # ---- 5b. The Direct3D 12 renderer library (work in progress): built when run-env.txt asks for it.
+    # Its errors go to nfsc-d3d12-build.log and do not stop the run; NFSC_D3D12_ONLY=1 skips the game run.
+    if ((Test-Path $runEnvFile) -and (Select-String -Path $runEnvFile -Pattern '^\s*NFSC_BUILD_D3D12=1' -Quiet)) {
+        Step "5b Building the Direct3D 12 renderer (xenia_d3d12)"
+        $d3dLog = Join-Path $Root "nfsc-d3d12-build.log"
+        $ErrorActionPreference = "Continue"
+        & ninja -C $build -k 0 xenia_d3d12 2>&1 | Out-File -FilePath $d3dLog -Encoding utf8
+        $d3dCode = $LASTEXITCODE
+        $ErrorActionPreference = "Stop"
+        $errors = (Select-String -Path $d3dLog -Pattern 'error:' | Measure-Object).Count
+        Step "5b xenia_d3d12: exit code $d3dCode, $errors error lines (nfsc-d3d12-build.log)"
+        if (Select-String -Path $runEnvFile -Pattern '^\s*NFSC_D3D12_ONLY=1' -Quiet) {
+            Step "DONE"
+            try { Stop-Transcript | Out-Null } catch {}
+            return
+        }
+    }
+
     # ---- 6. Run ----
     Step "6/6 Running nfsc.exe (90 s, or NFSC_RUN_SECONDS from run-env.txt)"
     $env:NFSC_GAME_DIR = $GameDir

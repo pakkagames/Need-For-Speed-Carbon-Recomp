@@ -93,3 +93,10 @@ if (WIN32)
     # recompiled function that crashed.
     target_link_options(nfsc PRIVATE $<$<STREQUAL:${CMAKE_CXX_COMPILER_FRONTEND_VARIANT},MSVC>:/DEBUG>)
 endif()
+
+# Xenia's Direct3D 12 GPU backend (work in progress, docs/gpu-renderer-plan.md): not part of nfsc.exe
+# yet; built on its own with `ninja xenia_d3d12`.
+if(WIN32)
+    add_subdirectory(third_party/xenia-gpu EXCLUDE_FROM_ALL)
+endif()
+

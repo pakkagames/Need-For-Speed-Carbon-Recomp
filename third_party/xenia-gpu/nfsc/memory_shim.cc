@@ -1,0 +1,205 @@
+// nfsc: guest memory for Xenia's GPU code (see shim/xenia/memory.h).
+//
+// Physical memory is one section mapped three times (0xA0000000, 0xC0000000, 0xE0000000 views), so a
+// watched page is protected in all three views. Write watches use read-only pages; read watches (the
+// GPU providing data on first access, used for resolve read-back) use no-access pages. A vectored
+// exception handler catches the faults, runs the callbacks and makes the pages accessible again.
+
+#include "xenia/memory.h"
+
+#include <algorithm>
+
+#include "xenia/base/platform_win.h"
+
+namespace xe {
+namespace {
+
+constexpr uint32_t kPhysicalSize = 0x20000000;
+constexpr uint32_t kViews[] = {0xA0000000u, 0xC0000000u, 0xE0000000u};
+constexpr uint8_t kWatchWrite = 1, kWatchRead = 2;
+
+Memory* g_memory = nullptr;
+
+LONG CALLBACK FaultHandler(PEXCEPTION_POINTERS info) {
+  if (!g_memory || info->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION ||
+      info->ExceptionRecord->NumberParameters < 2) {
+    return EXCEPTION_CONTINUE_SEARCH;
+  }
+  void* address = reinterpret_cast<void*>(info->ExceptionRecord->ExceptionInformation[1]);
+  return g_memory->HandleWriteFault(address) ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
+}
+
+}  // namespace
+
+bool VirtualHeap::QueryRegionInfo(uint32_t base_address, HeapAllocationInfo* out_info) {
+  // All of physical memory is committed and read-write as far as the GPU code is concerned.
+  out_info->base_address = base_address & ~0xFFFu;
+  out_info->allocation_base = base_address & ~0xFFFFu;
+  out_info->allocation_protect = kMemoryProtectRead | kMemoryProtectWrite;
+  out_info->allocation_size = 0x10000;
+  out_info->region_size = 0x1000;
+  out_info->state = kMemoryAllocationReserve | kMemoryAllocationCommit;
+  out_info->protect = kMemoryProtectRead | kMemoryProtectWrite;
+  return true;
+}
+
+Memory::Memory(uint8_t* guest_base)
+    : virtual_membase_(guest_base), physical_membase_(guest_base + kViews[0]), physical_heap_(this) {
+  SYSTEM_INFO system_info;
+  GetSystemInfo(&system_info);
+  page_size_ = system_info.dwPageSize;
+  watched_.assign(kPhysicalSize / page_size_, 0);
+  g_memory = this;
+  fault_handler_ = AddVectoredExceptionHandler(1, FaultHandler);
+}
+
+Memory::~Memory() {
+  if (fault_handler_) RemoveVectoredExceptionHandler(fault_handler_);
+  if (g_memory == this) g_memory = nullptr;
+  for (auto* entry : invalidation_callbacks_) delete entry;
+  for (auto* entry : read_callbacks_) delete entry;
+}
+
+bool Memory::AddVirtualMappedRange(uint32_t, uint32_t, uint32_t, void* context, cpu::MMIOReadCallback read_callback,
+                                   cpu::MMIOWriteCallback write_callback) {
+  mmio_context_ = context;
+  mmio_read_ = read_callback;
+  mmio_write_ = write_callback;
+  return true;
+}
+
+void* Memory::RegisterPhysicalMemoryInvalidationCallback(PhysicalMemoryInvalidationCallback callback,
+                                                         void* callback_context) {
+  auto lock = global_critical_region::Acquire();
+  auto* entry = new std::pair<PhysicalMemoryInvalidationCallback, void*>(callback, callback_context);
+  invalidation_callbacks_.push_back(entry);
+  return entry;
+}
+
+void Memory::UnregisterPhysicalMemoryInvalidationCallback(void* callback_handle) {
+  auto lock = global_critical_region::Acquire();
+  auto* entry = static_cast<std::pair<PhysicalMemoryInvalidationCallback, void*>*>(callback_handle);
+  invalidation_callbacks_.erase(std::remove(invalidation_callbacks_.begin(), invalidation_callbacks_.end(), entry),
+                                invalidation_callbacks_.end());
+  delete entry;
+}
+
+void* Memory::RegisterPhysicalMemoryReadCallback(PhysicalMemoryReadCallback callback, void* callback_context) {
+  auto lock = global_critical_region::Acquire();
+  auto* entry = new std::pair<PhysicalMemoryReadCallback, void*>(callback, callback_context);
+  read_callbacks_.push_back(entry);
+  return entry;
+}
+
+void Memory::UnregisterPhysicalMemoryReadCallback(void* callback_handle) {
+  auto lock = global_critical_region::Acquire();
+  auto* entry = static_cast<std::pair<PhysicalMemoryReadCallback, void*>*>(callback_handle);
+  read_callbacks_.erase(std::remove(read_callbacks_.begin(), read_callbacks_.end(), entry), read_callbacks_.end());
+  delete entry;
+}
+
+void Memory::SetProtection(uint32_t page_first, uint32_t page_count, bool) {
+  // Pages with the same watch state are protected together.
+  uint32_t end = page_first + page_count;
+  for (uint32_t run = page_first; run < end;) {
+    uint8_t state = watched_[run];
+    uint32_t run_end = run + 1;
+    while (run_end < end && watched_[run_end] == state) run_end++;
+    DWORD protect = (state & kWatchRead) ? PAGE_NOACCESS : (state & kWatchWrite) ? PAGE_READONLY : PAGE_READWRITE;
+    for (uint32_t view : kViews) {
+      DWORD old;
+      VirtualProtect(virtual_membase_ + view + size_t(run) * page_size_, size_t(run_end - run) * page_size_, protect,
+                     &old);
+    }
+    run = run_end;
+  }
+}
+
+void Memory::EnablePhysicalMemoryAccessCallbacks(uint32_t physical_address, uint32_t length,
+                                                 bool enable_invalidation_notifications, bool enable_data_providers) {
+  physical_address &= 0x1FFFFFFF;
+  if (!length || physical_address >= kPhysicalSize) return;
+  length = std::min(length, kPhysicalSize - physical_address);
+  uint8_t add = (enable_invalidation_notifications ? kWatchWrite : 0) | (enable_data_providers ? kWatchRead : 0);
+  if (!add) return;
+  auto lock = global_critical_region::Acquire();
+  uint32_t first = physical_address / page_size_, last = (physical_address + length - 1) / page_size_;
+  bool changed = false;
+  for (uint32_t page = first; page <= last; page++) {
+    if ((watched_[page] & add) != add) {
+      watched_[page] |= add;
+      changed = true;
+    }
+  }
+  if (changed) SetProtection(first, last - first + 1, true);
+}
+
+void Memory::UnwatchPhysicalMemoryReads(uint32_t physical_address, uint32_t length) {
+  physical_address &= 0x1FFFFFFF;
+  if (!length || physical_address >= kPhysicalSize) return;
+  length = std::min(length, kPhysicalSize - physical_address);
+  uint32_t first = physical_address / page_size_, last = (physical_address + length - 1) / page_size_;
+  for (uint32_t page = first; page <= last; page++) watched_[page] &= ~kWatchRead;
+  SetProtection(first, last - first + 1, false);
+}
+
+void Memory::InvalidateRange(uint32_t physical_start, uint32_t length) {
+  // Called with the global lock held. Read watches first (the GPU writes its data into the pages),
+  // then write watches; the range every callback agrees can be unwatched is released.
+  uint32_t first = physical_start / page_size_, last = (physical_start + length - 1) / page_size_;
+  bool read_watched = false;
+  for (uint32_t page = first; page <= last; page++) read_watched |= (watched_[page] & kWatchRead) != 0;
+  if (read_watched) {
+    uint32_t page_start = first * page_size_, page_bytes = (last - first + 1) * page_size_;
+    // The GPU code writes into the pages, so they are writable while it does.
+    for (uint32_t page = first; page <= last; page++) watched_[page] &= ~kWatchRead;
+    std::vector<uint8_t> write_state(watched_.begin() + first, watched_.begin() + last + 1);
+    for (uint32_t page = first; page <= last; page++) watched_[page] = 0;
+    SetProtection(first, last - first + 1, false);
+    for (auto* entry : read_callbacks_) entry->first(entry->second, page_start, page_bytes);
+    for (uint32_t page = first; page <= last; page++) watched_[page] = write_state[page - first];
+    SetProtection(first, last - first + 1, true);
+  }
+  bool write_watched = false;
+  for (uint32_t page = first; page <= last; page++) write_watched |= (watched_[page] & kWatchWrite) != 0;
+  if (!write_watched) return;
+  uint64_t unwatch_start = 0, unwatch_end = kPhysicalSize;
+  for (auto* entry : invalidation_callbacks_) {
+    std::pair<uint32_t, uint32_t> range = entry->first(entry->second, physical_start, length, false);
+    unwatch_start = std::max<uint64_t>(unwatch_start, range.first);
+    unwatch_end = std::min<uint64_t>(unwatch_end, uint64_t(range.first) + range.second);
+  }
+  // Always release at least the pages that were written.
+  uint32_t release_first = first, release_last = last;
+  if (unwatch_end > unwatch_start) {
+    release_first = std::min<uint32_t>(release_first, uint32_t(unwatch_start / page_size_));
+    release_last = std::max<uint32_t>(release_last, uint32_t((unwatch_end - 1) / page_size_));
+  }
+  release_last = std::min<uint32_t>(release_last, uint32_t(watched_.size() - 1));
+  for (uint32_t page = release_first; page <= release_last; page++) watched_[page] &= ~kWatchWrite;
+  SetProtection(release_first, release_last - release_first + 1, false);
+}
+
+void Memory::TriggerPhysicalWrite(uint32_t physical_address, uint32_t length) {
+  physical_address &= 0x1FFFFFFF;
+  if (!length || physical_address >= kPhysicalSize) return;
+  length = std::min(length, kPhysicalSize - physical_address);
+  auto lock = global_critical_region::Acquire();
+  InvalidateRange(physical_address, length);
+}
+
+bool Memory::HandleWriteFault(void* host_address) {
+  auto* address = static_cast<uint8_t*>(host_address);
+  for (uint32_t view : kViews) {
+    uint8_t* view_base = virtual_membase_ + view;
+    if (address < view_base || address >= view_base + kPhysicalSize) continue;
+    uint32_t physical = uint32_t(address - view_base);
+    auto lock = global_critical_region::Acquire();
+    if (!watched_[physical / page_size_]) return false;
+    InvalidateRange(physical & ~(page_size_ - 1), page_size_);
+    return true;
+  }
+  return false;
+}
+
+}  // namespace xe
