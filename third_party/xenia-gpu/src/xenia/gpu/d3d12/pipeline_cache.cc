@@ -8,6 +8,7 @@
  */
 
 #include "xenia/gpu/d3d12/pipeline_cache.h"
+#include "xenia/nfsc_stats.h"
 
 #include <cmath>
 #include <cstring>
@@ -638,6 +639,7 @@ D3D12Shader* PipelineCache::LoadShader(xenos::ShaderType shader_type,
   D3D12Shader* shader =
       new D3D12Shader(shader_type, data_hash, host_address, dword_count);
   shaders_.emplace(data_hash, shader);
+  nfsc_stats::shaders = shaders_.size();
   return shader;
 }
 
@@ -899,6 +901,7 @@ bool PipelineCache::ConfigurePipeline(
   std::memcpy(&new_pipeline->description, &runtime_description,
               sizeof(runtime_description));
   pipelines_.emplace(hash, new_pipeline);
+  nfsc_stats::pipelines = pipelines_.size();
   COUNT_profile_set("gpu/pipeline_cache/pipelines", pipelines_.size());
 
   if (use_async) {

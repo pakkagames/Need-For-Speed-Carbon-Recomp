@@ -157,6 +157,12 @@ namespace nfsc::gpu::d3d12
             (unsigned long long)st::upload_pages.load(), double(st::upload_page_bytes) / 1048576.0,
             double(st::readback_bytes) / 1048576.0, (unsigned long long)st::texture_count.load(),
             double(st::texture_bytes) / 1048576.0);
+        HEAP_SUMMARY heap{};
+        heap.cb = sizeof(heap);
+        HeapSummary(GetProcessHeap(), 0, &heap);
+        log("d3d12: pipelines %llu, shaders %llu, process heap %.0f MB allocated / %.0f MB committed",
+            (unsigned long long)st::pipelines.load(), (unsigned long long)st::shaders.load(),
+            double(heap.cbAllocated) / 1048576.0, double(heap.cbCommitted) / 1048576.0);
         lastCount = count; lastNs = ns;
     }
 
