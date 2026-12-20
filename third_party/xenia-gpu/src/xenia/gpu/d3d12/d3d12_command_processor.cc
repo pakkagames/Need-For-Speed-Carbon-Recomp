@@ -2251,6 +2251,96 @@ void D3D12CommandProcessor::OnGammaRampPWLValueWritten() {
   gamma_ramp_pwl_up_to_date_ = false;
 }
 
+// nfsc: without a presenter, the swap texture is copied to a readback buffer and handed to the
+// runtime's window (nfsc_stats::swap_output) once the GPU has finished with it.
+namespace {
+struct NfscSwapReadback {
+  ID3D12Resource* buffer = nullptr;
+  uint64_t size = 0, submission = 0;
+  uint32_t width = 0, height = 0, pitch = 0, format = 0;
+  bool pending = false;
+};
+NfscSwapReadback nfsc_swap_readbacks[3];
+}  // namespace
+
+void D3D12CommandProcessor::NfscCaptureSwapTexture() {
+  if (!nfsc_stats::swap_output) return;
+  // Deliver the newest finished copy.
+  CheckSubmissionCompletion(0);
+  NfscSwapReadback* newest = nullptr;
+  for (auto& slot : nfsc_swap_readbacks) {
+    if (slot.pending && slot.submission <= GetCompletedSubmission()) {
+      if (!newest || slot.submission > newest->submission) {
+        if (newest) newest->pending = false;
+        newest = &slot;
+      } else {
+        slot.pending = false;
+      }
+    }
+  }
+  if (newest) {
+    newest->pending = false;
+    D3D12_RANGE read_range = {0, SIZE_T(newest->size)};
+    void* mapping;
+    if (SUCCEEDED(newest->buffer->Map(0, &read_range, &mapping))) {
+      nfsc_stats::swap_output(mapping, newest->width, newest->height, newest->pitch, newest->format);
+      D3D12_RANGE write_range = {};
+      newest->buffer->Unmap(0, &write_range);
+    }
+  }
+  NfscSwapReadback* slot = nullptr;
+  for (auto& candidate : nfsc_swap_readbacks) {
+    if (!candidate.pending) {
+      slot = &candidate;
+      break;
+    }
+  }
+  if (!slot) return;
+  D3D12_SHADER_RESOURCE_VIEW_DESC srv_desc;
+  xenos::TextureFormat frontbuffer_format;
+  ID3D12Resource* texture = texture_cache_->RequestSwapTexture(srv_desc, frontbuffer_format);
+  if (!texture) return;
+  D3D12_RESOURCE_DESC desc = texture->GetDesc();
+  if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D) return;
+  ID3D12Device* device = GetD3D12Provider().GetDevice();
+  D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint;
+  UINT rows;
+  UINT64 row_size, total;
+  device->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, &rows, &row_size, &total);
+  if (row_size > footprint.Footprint.RowPitch || footprint.Footprint.Width * 4 > footprint.Footprint.RowPitch) return;
+  if (total > slot->size) {
+    if (slot->buffer) slot->buffer->Release();
+    slot->buffer = nullptr;
+    slot->size = 0;
+    D3D12_RESOURCE_DESC buffer_desc;
+    ui::d3d12::util::FillBufferResourceDesc(buffer_desc, total, D3D12_RESOURCE_FLAG_NONE);
+    if (FAILED(device->CreateCommittedResource(&ui::d3d12::util::kHeapPropertiesReadback, D3D12_HEAP_FLAG_NONE,
+                                               &buffer_desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                               IID_PPV_ARGS(&slot->buffer)))) {
+      return;
+    }
+    slot->size = total;
+  }
+  PushTransitionBarrier(texture, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE);
+  SubmitBarriers();
+  D3D12_TEXTURE_COPY_LOCATION dst, src;
+  dst.pResource = slot->buffer;
+  dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+  dst.PlacedFootprint = footprint;
+  src.pResource = texture;
+  src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+  src.SubresourceIndex = 0;
+  deferred_command_list_.D3DCopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+  PushTransitionBarrier(texture, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+  SubmitBarriers();
+  slot->submission = GetCurrentSubmission();
+  slot->width = footprint.Footprint.Width;
+  slot->height = footprint.Footprint.Height;
+  slot->pitch = footprint.Footprint.RowPitch;
+  slot->format = uint32_t(srv_desc.Format);
+  slot->pending = true;
+}
+
 void D3D12CommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
                                       uint32_t frontbuffer_width,
                                       uint32_t frontbuffer_height) {
@@ -2262,6 +2352,7 @@ void D3D12CommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
     // nfsc: no presenter (the runtime shows the front buffer itself), but the frame must still end,
     // or the per-frame pools (constant buffers, descriptors) are never reclaimed.
     if (BeginSubmission(true)) {
+      NfscCaptureSwapTexture();
       EndSubmission(true);
     }
     return;

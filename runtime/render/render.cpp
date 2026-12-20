@@ -1561,4 +1561,50 @@ namespace nfsc::render
         writeBmp(dir / "latest.bmp", rgba.data(), width, height, width);
         if (saved++ % 15 == 0) log("render: d3d12 front buffer saved (%u x %u, format %u, at 0x%08X)", width, height, format, physicalAddress);
     }
+
+    void ShowHostFrame(const void* data, uint32_t width, uint32_t height, uint32_t pitchBytes, uint32_t dxgiFormat)
+    {
+        // The D3D12 renderer's swap texture, read back (one frame late). Shown and saved like the
+        // guest front buffer above.
+        static auto lastShown = std::chrono::steady_clock::now() - std::chrono::seconds(10);
+        static auto last = std::chrono::steady_clock::now() - std::chrono::seconds(10);
+        static uint64_t saved = 0;
+        auto now = std::chrono::steady_clock::now();
+        if (now - lastShown < std::chrono::milliseconds(16) || !width || !height || width > 8192 || height > 8192) return;
+        lastShown = now;
+        bool save = now - last >= std::chrono::seconds(2);
+        if (save) last = now;
+        std::vector<uint32_t> rgba(size_t(width) * height);
+        for (uint32_t y = 0; y < height; y++)
+        {
+            auto* row = reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(data) + size_t(y) * pitchBytes);
+            for (uint32_t x = 0; x < width; x++)
+            {
+                uint32_t v = row[x], r, g, b;
+                if (dxgiFormat == 24 || dxgiFormat == 23 || dxgiFormat == 25)
+                {
+                    // R10G10B10A2.
+                    r = (v & 0x3FF) >> 2; g = ((v >> 10) & 0x3FF) >> 2; b = ((v >> 20) & 0x3FF) >> 2;
+                }
+                else if (dxgiFormat >= 87 && dxgiFormat <= 93)
+                {
+                    // B8G8R8A8 / B8G8R8X8.
+                    b = v & 0xFF; g = (v >> 8) & 0xFF; r = (v >> 16) & 0xFF;
+                }
+                else
+                {
+                    // R8G8B8A8.
+                    r = v & 0xFF; g = (v >> 8) & 0xFF; b = (v >> 16) & 0xFF;
+                }
+                rgba[size_t(y) * width + x] = r | (g << 8) | (b << 16) | 0xFF000000u;
+            }
+        }
+        window::Show(rgba.data(), width, height, width);
+        if (!save) return;
+        auto dir = files::DataDir() / "frames";
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        writeBmp(dir / "latest.bmp", rgba.data(), width, height, width);
+        if (saved++ % 15 == 0) log("render: d3d12 swap texture saved (%u x %u, DXGI format %u)", width, height, dxgiFormat);
+    }
 }

@@ -1,6 +1,7 @@
 // Video and console-settings imports: Vd* (video driver), XGetVideoMode and friends, ExGetXConfigSetting.
 //
 // The console is presented as a 720p, widescreen, NTSC, English, North American system.
+#include <cstdlib>
 #include "gpu.h"
 #include "../render/render.h"
 #include "../import_stats.h"
@@ -165,7 +166,10 @@ PPC_FUNC(__imp__VdSwap)
         guest::store32(buffer + 4 * i++, width);
         guest::store32(buffer + 4 * i++, height);
         for (; i < 64; i++) guest::store32(buffer + 4 * i, 0x80000000u);  // type-2 no-op
-        render::SaveGuestFrontBuffer(physical, width, height, words[1] & 0x3F);
+        // The window normally shows the renderer's own swap texture (gpu_d3d12.cpp); the front
+        // buffer in guest memory can be shown instead for comparison.
+        static const bool guestFrontBuffer = std::getenv("NFSC_GUEST_FRONTBUFFER") != nullptr;
+        if (guestFrontBuffer) render::SaveGuestFrontBuffer(physical, width, height, words[1] & 0x3F);
     }
     else if (buffer)
     {

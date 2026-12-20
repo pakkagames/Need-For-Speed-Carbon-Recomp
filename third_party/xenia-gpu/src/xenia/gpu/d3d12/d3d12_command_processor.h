@@ -322,6 +322,7 @@ class D3D12CommandProcessor final : public CommandProcessor {
 
   void IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontbuffer_width,
                  uint32_t frontbuffer_height) override;
+  void NfscCaptureSwapTexture();
 
   void OnPrimaryBufferEnd() override;
 
