@@ -982,6 +982,7 @@ namespace nfsc::render
         struct DrawState
         {
             uint32_t pitch, colorBase, depthBase, colorFormat, msaa = 0;
+            int nearClip = 1;  // 0 none, 1 Direct3D (z >= 0), 2 OpenGL (z >= -w)
             uint64_t vsHash;
             bool depthTest, depthWrite; uint32_t depthFunc;
             reg::RB_BLENDCONTROL blend; bool blendOn;
@@ -1137,36 +1138,44 @@ namespace nfsc::render
         }
 
         // indexAddress is a guest address (the command processor has translated it already).
-        // Clips a triangle against the near W plane (w > epsilon), then projects and rasterizes the pieces.
+        // Clips a triangle against the near plane (z >= 0 in Direct3D clip space, z >= -w in OpenGL's, and
+        // always w > epsilon), then projects and rasterizes the pieces. Without the z plane, triangles that
+        // reach behind the camera (a sky dome, the road) project to huge coordinates and get garbage depth.
         void rasterize(const DrawState& d, Env& env, const Program& ps, const Vertex& a, const Vertex& b, const Vertex& c)
         {
             if (!a.valid || !b.valid || !c.valid) return;
             constexpr float kNear = 1e-5f;
-            if (a.cw > kNear && b.cw > kNear && c.cw > kNear)
+            auto zPlane = [&](const Vertex& v) { return d.nearClip == 1 ? v.cz : d.nearClip == 2 ? v.cz + v.cw : 1.0f; };
+            auto inside = [&](const Vertex& v) { return v.cw > kNear && zPlane(v) >= 0.0f; };
+            if (inside(a) && inside(b) && inside(c))
             {
                 rasterizeProjected(d, env, ps, a, b, c);
                 return;
             }
-            Vertex in[3] = { a, b, c };
-            Vertex out[4];
-            int n = 0;
-            for (int i = 0; i < 3; i++)
+            Vertex poly[6] = { a, b, c };
+            int n = 3;
+            for (int plane = 0; plane < 2; plane++)
             {
-                const Vertex& p = in[i];
-                const Vertex& q = in[(i + 1) % 3];
-                bool pIn = p.cw > kNear, qIn = q.cw > kNear;
-                if (pIn) out[n++] = p;
-                if (pIn != qIn && n < 4)
+                auto dist = [&](const Vertex& v) { return plane == 0 ? v.cw - kNear : zPlane(v); };
+                Vertex out[6];
+                int m = 0;
+                for (int i = 0; i < n; i++)
                 {
-                    float t = (kNear - p.cw) / (q.cw - p.cw);
-                    out[n++] = lerpVertex(p, q, t);
+                    const Vertex& p = poly[i];
+                    const Vertex& q = poly[(i + 1) % n];
+                    float dp = dist(p), dq = dist(q);
+                    if (dp >= 0) { if (m < 6) out[m++] = p; }
+                    if ((dp >= 0) != (dq >= 0) && m < 6) out[m++] = lerpVertex(p, q, dp / (dp - dq));
                 }
+                n = m;
+                for (int i = 0; i < n; i++) poly[i] = out[i];
+                if (n < 3) return;
             }
-            if (n < 3) return;
-            for (int i = 0; i < n; i++) project(d, out[i]);
-            for (int i = 1; i + 1 < n; i++) rasterizeProjected(d, env, ps, out[0], out[i], out[i + 1]);
+            for (int i = 0; i < n; i++) project(d, poly[i]);
+            for (int i = 1; i + 1 < n; i++) rasterizeProjected(d, env, ps, poly[0], poly[i], poly[i + 1]);
         }
 
+        // indexAddress is a guest address (the command processor has translated it already).
         uint32_t readIndex(uint32_t indexAddress, uint32_t endian, bool is32, uint32_t i)
         {
             if (is32) return loadGpu(guest::base() + indexAddress + i * 4, endian);
@@ -1279,6 +1288,10 @@ namespace nfsc::render
         auto surface = regAs<reg::RB_SURFACE_INFO>(XE_GPU_REG_RB_SURFACE_INFO);
         d.pitch = std::max<uint32_t>(surface.surface_pitch, 1);
         d.msaa = uint32_t(surface.msaa_samples);
+        {
+            auto clip = regAs<reg::PA_CL_CLIP_CNTL>(XE_GPU_REG_PA_CL_CLIP_CNTL);
+            d.nearClip = clip.clip_disable ? 0 : clip.dx_clip_space_def ? 1 : 2;
+        }
         auto ci = regAs<reg::RB_COLOR_INFO>(XE_GPU_REG_RB_COLOR_INFO);
         d.colorBase = ci.color_base | (ci.color_base_bit_11 << 11);
         d.colorFormat = uint32_t(ci.color_format);
