@@ -33,11 +33,13 @@ LONG CALLBACK FaultHandler(PEXCEPTION_POINTERS info) {
 
 bool VirtualHeap::QueryRegionInfo(uint32_t base_address, HeapAllocationInfo* out_info) {
   // All of physical memory is committed and read-write as far as the GPU code is concerned.
-  out_info->base_address = base_address & ~0xFFFu;
-  out_info->allocation_base = base_address & ~0xFFFFu;
+  // One region from the page to the end of physical memory (callers check that a write fits in it).
+  uint32_t page = (base_address & 0x1FFFFFFF) & ~0xFFFu;
+  out_info->base_address = page;
+  out_info->allocation_base = 0;
   out_info->allocation_protect = kMemoryProtectRead | kMemoryProtectWrite;
-  out_info->allocation_size = 0x10000;
-  out_info->region_size = 0x1000;
+  out_info->allocation_size = kPhysicalSize;
+  out_info->region_size = kPhysicalSize - page;
   out_info->state = kMemoryAllocationReserve | kMemoryAllocationCommit;
   out_info->protect = kMemoryProtectRead | kMemoryProtectWrite;
   return true;
