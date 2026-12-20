@@ -15,6 +15,7 @@
 #include <windows.h>
 #include <dbghelp.h>
 #include <malloc.h>
+#include <psapi.h>
 
 namespace
 {
@@ -71,6 +72,74 @@ namespace
     }
 }
 
+namespace
+{
+    // HeapAlloc hook, patched into the import tables of every loaded module (drivers included), for the
+    // full block sizes as the heap sees them.
+    using HeapAllocFn = LPVOID(WINAPI*)(HANDLE, DWORD, SIZE_T);
+    HeapAllocFn gRealHeapAlloc = nullptr;
+    std::atomic<int> gHeapSeen[2];
+
+    LPVOID WINAPI hookedHeapAlloc(HANDLE heap, DWORD flags, SIZE_T size)
+    {
+        int slot = size == 3744071 ? 0 : size == 131143 ? 1 : -1;
+        if (slot >= 0 && gHeapSeen[slot].fetch_add(1) < kPerSize)
+        {
+            int i = gNext.fetch_add(1);
+            if (i < kRecords)
+            {
+                Record& r = gRecords[i];
+                r.size = size;
+                r.align = 0;
+                r.frames = CaptureStackBackTrace(1, kFrames, r.stack, nullptr);
+                gReady.fetch_add(1);
+            }
+        }
+        return gRealHeapAlloc(heap, flags, size);
+    }
+
+    int patchModule(HMODULE module)
+    {
+        auto* base = reinterpret_cast<uint8_t*>(module);
+        auto* dos = reinterpret_cast<IMAGE_DOS_HEADER*>(base);
+        if (dos->e_magic != IMAGE_DOS_SIGNATURE) return 0;
+        auto* nt = reinterpret_cast<IMAGE_NT_HEADERS*>(base + dos->e_lfanew);
+        auto& dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+        if (!dir.VirtualAddress) return 0;
+        int patched = 0;
+        for (auto* imp = reinterpret_cast<IMAGE_IMPORT_DESCRIPTOR*>(base + dir.VirtualAddress); imp->Name; imp++)
+        {
+            for (auto* thunk = reinterpret_cast<IMAGE_THUNK_DATA*>(base + imp->FirstThunk); thunk->u1.Function; thunk++)
+            {
+                if (thunk->u1.Function != ULONG_PTR(gRealHeapAlloc)) continue;
+                DWORD old;
+                if (VirtualProtect(&thunk->u1.Function, sizeof(ULONG_PTR), PAGE_READWRITE, &old))
+                {
+                    thunk->u1.Function = ULONG_PTR(&hookedHeapAlloc);
+                    VirtualProtect(&thunk->u1.Function, sizeof(ULONG_PTR), old, &old);
+                    patched++;
+                }
+            }
+        }
+        return patched;
+    }
+
+    void hookAllModules()
+    {
+        if (!gRealHeapAlloc)
+            gRealHeapAlloc = reinterpret_cast<HeapAllocFn>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "HeapAlloc"));
+        if (!gRealHeapAlloc) return;
+        HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+        HMODULE modules[1024];
+        DWORD needed = 0;
+        if (!EnumProcessModules(GetCurrentProcess(), modules, sizeof(modules), &needed)) return;
+        int total = 0, count = int(needed / sizeof(HMODULE));
+        for (int m = 0; m < count && m < 1024; m++)
+            if (modules[m] != ntdll) total += patchModule(modules[m]);
+        if (total) log("alloc-trace: hooked HeapAlloc in %d more import slots (%d modules)", total, count);
+    }
+}
+
 void* operator new(size_t size, std::align_val_t align) { return alloc(size, size_t(align), false); }
 void* operator new[](size_t size, std::align_val_t align) { return alloc(size, size_t(align), false); }
 void* operator new(size_t size, std::align_val_t align, const std::nothrow_t&) noexcept { return alloc(size, size_t(align), true); }
@@ -86,6 +155,8 @@ namespace nfsc
 {
     void DumpAllocTraces()
     {
+        hookAllModules();
+        log("alloc-trace: HeapAlloc watched sizes seen 3744071 x%d, 131143 x%d", gHeapSeen[0].load(), gHeapSeen[1].load());
         log("alloc-trace: aligned new: watched sizes seen 3744000 x%d, 131072 x%d, 65536 x%d, 32768 x%d, 640 x%d, >=1MB x%d",
             gSeen[0].load(), gSeen[1].load(), gSeen[2].load(), gSeen[3].load(), gSeen[4].load(), gSeen[5].load());
         int ready = gReady.load();
