@@ -25,5 +25,5 @@ namespace nfsc::render
 
     // With the Direct3D 12 renderer: every 2 seconds, saves the front buffer (8_8_8_8, tiled, at a
     // physical address; Xenia copies resolves back to guest memory) as nfsc-data/frames/latest.bmp.
-    void SaveGuestFrontBuffer(uint32_t physicalAddress, uint32_t width, uint32_t height);
+    void SaveGuestFrontBuffer(uint32_t physicalAddress, uint32_t width, uint32_t height, uint32_t format);
 }

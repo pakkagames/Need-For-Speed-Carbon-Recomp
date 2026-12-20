@@ -165,7 +165,7 @@ PPC_FUNC(__imp__VdSwap)
         guest::store32(buffer + 4 * i++, width);
         guest::store32(buffer + 4 * i++, height);
         for (; i < 64; i++) guest::store32(buffer + 4 * i, 0x80000000u);  // type-2 no-op
-        render::SaveGuestFrontBuffer(physical, width, height);
+        render::SaveGuestFrontBuffer(physical, width, height, words[1] & 0x3F);
     }
     else if (buffer)
     {

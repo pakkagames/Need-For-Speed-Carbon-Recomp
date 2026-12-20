@@ -1522,7 +1522,7 @@ namespace nfsc::render
             (unsigned long long)gDrawsDone.load(), (unsigned long long)gPixels.load(), (unsigned long long)gResolves.load(), gPrograms.size(), gLastFrameMs);
     }
 
-    void SaveGuestFrontBuffer(uint32_t physicalAddress, uint32_t width, uint32_t height)
+    void SaveGuestFrontBuffer(uint32_t physicalAddress, uint32_t width, uint32_t height, uint32_t format)
     {
         static auto last = std::chrono::steady_clock::now() - std::chrono::seconds(10);
         static uint64_t saved = 0;
@@ -1536,14 +1536,23 @@ namespace nfsc::render
             for (uint32_t x = 0; x < width; x++)
             {
                 uint32_t v = guest::load32(guestBase + uint32_t(xe::gpu::texture_address::Tiled2D(x, y, pitch, 2)));
-                // A8R8G8B8 as the CPU reads it.
-                uint32_t r = (v >> 16) & 0xFF, g = (v >> 8) & 0xFF, b = v & 0xFF;
+                uint32_t r, g, b;
+                if (format == 6)
+                {
+                    // k_8_8_8_8: A8R8G8B8 as the CPU reads it.
+                    r = (v >> 16) & 0xFF; g = (v >> 8) & 0xFF; b = v & 0xFF;
+                }
+                else
+                {
+                    // k_2_10_10_10 (and its AS_16_16_16_16 form): R in the low 10 bits, then G, B, A2.
+                    r = (v & 0x3FF) >> 2; g = ((v >> 10) & 0x3FF) >> 2; b = ((v >> 20) & 0x3FF) >> 2;
+                }
                 rgba[size_t(y) * width + x] = r | (g << 8) | (b << 16) | 0xFF000000u;
             }
         auto dir = files::DataDir() / "frames";
         std::error_code ec;
         std::filesystem::create_directories(dir, ec);
         writeBmp(dir / "latest.bmp", rgba.data(), width, height, width);
-        if (saved++ % 15 == 0) log("render: d3d12 front buffer saved (%u x %u at 0x%08X)", width, height, physicalAddress);
+        if (saved++ % 15 == 0) log("render: d3d12 front buffer saved (%u x %u, format %u, at 0x%08X)", width, height, format, physicalAddress);
     }
 }
