@@ -25,6 +25,8 @@
 #include "xenia/gpu/d3d12/d3d12_graphics_system.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/memory.h"
+#include "xenia/ui/d3d12/d3d12_provider.h"
+#include <psapi.h>
 
 DECLARE_path(log_file);
 DECLARE_bool(log_to_stdout);
@@ -97,7 +99,7 @@ namespace nfsc::gpu::d3d12
         // Resolves are copied back to guest memory too, so frames can be saved from the front buffer
         // (and for games that read their render targets with the CPU).
         xe::gpu::SetReadbackResolveMode("full");
-        gMemory = std::make_unique<xe::Memory>(guest::base(), nfsc::HostPhysicalView());
+        gMemory = std::make_unique<xe::Memory>(guest::base(), std::getenv("NFSC_GPU_PROTECTED_VIEW") ? nullptr : nfsc::HostPhysicalView());
         gProcessor = std::make_unique<xe::cpu::Processor>(gMemory.get());
         gKernel = std::make_unique<xe::kernel::KernelState>(gMemory.get(), onInterrupt, nullptr);
         gGraphics = std::make_unique<xe::gpu::d3d12::D3D12GraphicsSystem>();
@@ -136,6 +138,15 @@ namespace nfsc::gpu::d3d12
         log("d3d12: %llu watched-memory faults in the last 10 s, %.0f ms handling them",
             (unsigned long long)(count - lastCount), double(ns - lastNs) / 1e6);
         log("d3d12: faults: %s", gMemory->FaultReport().c_str());
+        PROCESS_MEMORY_COUNTERS_EX pmc{};
+        pmc.cb = sizeof(pmc);
+        GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc), sizeof(pmc));
+        HRESULT removed = S_OK;
+        if (auto* provider = static_cast<xe::ui::d3d12::D3D12Provider*>(gGraphics ? gGraphics->provider() : nullptr))
+            removed = provider->GetDevice()->GetDeviceRemovedReason();
+        log("d3d12: device %s (0x%08lX), process private memory %.0f MB, host physical view %p",
+            removed == S_OK ? "ok" : "REMOVED", (unsigned long)removed, double(pmc.PrivateUsage) / 1048576.0,
+            (void*)nfsc::HostPhysicalView());
         lastCount = count; lastNs = ns;
     }
 

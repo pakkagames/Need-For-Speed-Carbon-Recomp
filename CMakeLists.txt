@@ -88,7 +88,7 @@ if (FFMPEG_DIR)
     target_compile_definitions(nfsc PRIVATE NFSC_HAVE_FFMPEG)
 endif()
 if (WIN32)
-    target_link_libraries(nfsc PRIVATE dbghelp winmm)
+    target_link_libraries(nfsc PRIVATE dbghelp winmm psapi)
     # Write function names into nfsc.pdb (no full debug info needed), so crash reports name the
     # recompiled function that crashed.
     target_link_options(nfsc PRIVATE $<$<STREQUAL:${CMAKE_CXX_COMPILER_FRONTEND_VARIANT},MSVC>:/DEBUG>)
