@@ -4,6 +4,7 @@
 // packets and writes silence, so sounds play through and finish. The render
 // driver calls the game's frame callback at the hardware rate and drops the frames it gets. Real audio needs an XMA decoder (e.g. FFmpeg's) and a
 // host audio backend.
+#include <cstdlib>
 #include "guest.h"
 #include "../import_stats.h"
 #ifdef NFSC_HAVE_FFMPEG
@@ -80,6 +81,9 @@ namespace
         {
             close();
             failed = false;
+            static std::atomic<uint64_t> opens{0};
+            uint64_t n = ++opens;
+            if ((n & (n - 1)) == 0) log("xma: decoder opened %llu times", (unsigned long long)n);
             channels = ch; rate = sampleRate;
             const AVCodec* xma2 = avcodec_find_decoder(AV_CODEC_ID_XMA2);
             if (!xma2) { failed = true; return false; }
@@ -155,6 +159,8 @@ namespace
         uint32_t d0 = guest::load32(c), d1 = guest::load32(c + 4), d4 = guest::load32(c + 16);
         static const int kRates[4] = { 24000, 32000, 44100, 48000 };
         int channels = field(d1, 29, 1) ? 2 : 1, rate = kRates[field(d1, 27, 2)];
+        static const bool silence = std::getenv("NFSC_XMA_SILENCE") != nullptr;
+        if (silence) return false;
         if (!st.decoder) st.decoder = std::make_shared<XmaDecoder>();
         XmaDecoder& dec = *st.decoder;
         if (dec.failed) return false;
