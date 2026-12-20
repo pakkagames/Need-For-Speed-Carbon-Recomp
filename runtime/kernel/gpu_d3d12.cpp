@@ -8,6 +8,11 @@
 #include "gpu.h"
 
 #include <atomic>
+#include <cstdio>
+#include <algorithm>
+#include <string>
+#include <vector>
+#include <unordered_map>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
@@ -163,6 +168,37 @@ namespace nfsc::gpu::d3d12
         log("d3d12: pipelines %llu, shaders %llu, process heap %.0f MB allocated / %.0f MB committed",
             (unsigned long long)st::pipelines.load(), (unsigned long long)st::shaders.load(),
             double(heap.cbAllocated) / 1048576.0, double(heap.cbCommitted) / 1048576.0);
+        // Every 30 s: which block sizes grew in the process heap (to find a leak by its size).
+        static int walks = 0;
+        static std::unordered_map<size_t, uint64_t> lastCounts;
+        if (walks++ % 3 == 0)
+        {
+            std::unordered_map<size_t, uint64_t> counts;
+            HANDLE h = GetProcessHeap();
+            if (HeapLock(h))
+            {
+                PROCESS_HEAP_ENTRY entry{};
+                while (HeapWalk(h, &entry))
+                    if (entry.wFlags & PROCESS_HEAP_ENTRY_BUSY) counts[entry.cbData]++;
+                HeapUnlock(h);
+            }
+            std::vector<std::pair<int64_t, size_t>> growth;
+            for (auto& [size, n] : counts)
+            {
+                int64_t delta = int64_t(n) - int64_t(lastCounts.count(size) ? lastCounts[size] : 0);
+                if (delta > 0) growth.push_back({ delta * int64_t(size), size });
+            }
+            std::sort(growth.begin(), growth.end(), [](auto& a, auto& b) { return a.first > b.first; });
+            std::string text;
+            for (size_t i = 0; i < growth.size() && i < 8; i++)
+            {
+                char buf[64];
+                std::snprintf(buf, sizeof buf, " %zu B x +%lld", growth[i].second, (long long)(growth[i].first / int64_t(growth[i].second)));
+                text += buf;
+            }
+            if (!lastCounts.empty()) log("d3d12: heap growth in 30 s:%s", text.c_str());
+            lastCounts = std::move(counts);
+        }
         lastCount = count; lastNs = ns;
     }
 
