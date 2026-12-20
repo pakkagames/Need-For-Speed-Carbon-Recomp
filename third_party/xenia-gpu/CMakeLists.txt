@@ -76,5 +76,6 @@ target_compile_definitions(xenia_d3d12
     XE_OPTION_PROFILING_UI=0
     UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS FMT_NO_CONSTEVAL)
 # Xenia is written for MSVC; with clang-cl, quiet the warnings it was never built against.
-target_compile_options(xenia_d3d12 PRIVATE -w /EHsc)
+# Xenia needs AVX (as Xenia itself does).
+target_compile_options(xenia_d3d12 PRIVATE -w /EHsc /arch:AVX)
 target_link_libraries(xenia_d3d12 PUBLIC d3d12 dxgi dxguid shcore dwmapi winmm shlwapi version)
