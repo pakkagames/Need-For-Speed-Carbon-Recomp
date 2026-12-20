@@ -134,6 +134,7 @@ namespace nfsc::gpu::d3d12
         uint64_t count = gMemory->fault_count(), ns = gMemory->fault_nanoseconds();
         log("d3d12: %llu watched-memory faults in the last 10 s, %.0f ms handling them",
             (unsigned long long)(count - lastCount), double(ns - lastNs) / 1e6);
+        log("d3d12: faults: %s", gMemory->FaultReport().c_str());
         lastCount = count; lastNs = ns;
     }
 

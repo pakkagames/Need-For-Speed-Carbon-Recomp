@@ -10,6 +10,8 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <iterator>
+#include <string>
 
 #include "xenia/base/platform_win.h"
 
@@ -22,6 +24,9 @@ constexpr uint8_t kWatchWrite = 1, kWatchRead = 2;
 
 Memory* g_memory = nullptr;
 std::atomic<uint64_t> g_fault_count{0}, g_fault_ns{0};
+// Fault statistics since the last FaultReport (updated under the global lock).
+uint64_t g_region_faults[kPhysicalSize >> 22], g_read_faults, g_write_faults, g_released_pages, g_releases,
+    g_rewatched_pages;
 
 LONG CALLBACK FaultHandler(PEXCEPTION_POINTERS info) {
   if (!g_memory || info->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION ||
@@ -58,6 +63,26 @@ LONG CALLBACK FaultHandler(PEXCEPTION_POINTERS info) {
 
 uint64_t Memory::fault_count() const { return g_fault_count; }
 uint64_t Memory::fault_nanoseconds() const { return g_fault_ns; }
+
+std::string Memory::FaultReport() {
+  auto lock = global_critical_region::Acquire();
+  char text[512];
+  int n = std::snprintf(text, sizeof(text), "%llu write, %llu read; %llu releases of %.1f pages avg; %llu pages watched; top 4 MB regions:",
+                        (unsigned long long)g_write_faults, (unsigned long long)g_read_faults,
+                        (unsigned long long)g_releases, g_releases ? double(g_released_pages) / g_releases : 0.0,
+                        (unsigned long long)g_rewatched_pages);
+  for (int k = 0; k < 6; k++) {
+    size_t best = 0;
+    for (size_t i = 1; i < std::size(g_region_faults); i++)
+      if (g_region_faults[i] > g_region_faults[best]) best = i;
+    if (!g_region_faults[best]) break;
+    n += std::snprintf(text + n, sizeof(text) - n, " %08zX=%llu", best << 22, (unsigned long long)g_region_faults[best]);
+    g_region_faults[best] = 0;
+  }
+  std::fill(std::begin(g_region_faults), std::end(g_region_faults), 0);
+  g_read_faults = g_write_faults = g_released_pages = g_releases = g_rewatched_pages = 0;
+  return text;
+}
 
 bool VirtualHeap::QueryRegionInfo(uint32_t base_address, HeapAllocationInfo* out_info) {
   // All of physical memory is committed and read-write as far as the GPU code is concerned.
@@ -158,6 +183,7 @@ void Memory::EnablePhysicalMemoryAccessCallbacks(uint32_t physical_address, uint
   for (uint32_t page = first; page <= last; page++) {
     if ((watched_[page] & add) != add) {
       watched_[page] |= add;
+      g_rewatched_pages++;
       changed = true;
     }
   }
@@ -215,6 +241,8 @@ void Memory::InvalidateRange(uint32_t physical_start, uint32_t length, bool writ
   }
   release_last = std::min<uint32_t>(release_last, page_count - 1);
   for (uint32_t page = release_first; page <= release_last; page++) watched_[page] &= ~kWatchWrite;
+  g_releases++;
+  g_released_pages += release_last - release_first + 1;
   SetProtection(release_first, release_last - release_first + 1, false);
 }
 
@@ -234,6 +262,8 @@ bool Memory::HandleWriteFault(void* host_address, bool write) {
     uint32_t physical = uint32_t(address - view_base);
     auto lock = global_critical_region::Acquire();
     if (!watched_[physical / page_size_]) return false;
+    g_region_faults[physical >> 22]++;
+    (write ? g_write_faults : g_read_faults)++;
     InvalidateRange(physical & ~(page_size_ - 1), page_size_, write);
     return true;
   }

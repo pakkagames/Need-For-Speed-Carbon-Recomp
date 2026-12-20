@@ -5,6 +5,7 @@
 #ifndef XENIA_MEMORY_H_
 #define XENIA_MEMORY_H_
 
+#include <string>
 #include <cstdint>
 #include <mutex>
 #include <utility>
@@ -113,6 +114,7 @@ class Memory {
   // Watched-page faults so far and the time spent handling them (for the status report).
   uint64_t fault_count() const;
   uint64_t fault_nanoseconds() const;
+  std::string FaultReport();
 
   // Handles an access fault at host_address; true if it was a watched page (now accessible).
   bool HandleWriteFault(void* host_address, bool write);
