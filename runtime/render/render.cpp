@@ -785,6 +785,18 @@ namespace nfsc::render
             auto windowOffset = regAs<reg::PA_SC_WINDOW_OFFSET>(XE_GPU_REG_PA_SC_WINDOW_OFFSET);
             int x0 = std::max(0, int(minX) + windowOffset.window_x_offset), y0 = std::max(0, int(minY) + windowOffset.window_y_offset);
             int x1 = std::min(int(pitch), int(maxX) + windowOffset.window_x_offset), y1 = std::min(4096, int(maxY) + windowOffset.window_y_offset);
+            {
+                // Like the hardware (and Xenia), a resolve only covers the scissor rectangle. With
+                // predicated tiling Direct3D asks for the whole screen and the scissor limits it to the
+                // current tile; without this, rows past the tile wrap around EDRAM and get cleared.
+                uint32_t tl = reg(XE_GPU_REG_PA_SC_WINDOW_SCISSOR_TL), br = reg(XE_GPU_REG_PA_SC_WINDOW_SCISSOR_BR);
+                uint32_t stl = reg(XE_GPU_REG_PA_SC_SCREEN_SCISSOR_TL), sbr = reg(XE_GPU_REG_PA_SC_SCREEN_SCISSOR_BR);
+                int wox = (tl >> 31) ? 0 : windowOffset.window_x_offset, woy = (tl >> 31) ? 0 : windowOffset.window_y_offset;
+                x0 = std::max({ x0, int(tl & 0x7FFF) + wox, int(stl & 0x7FFF) });
+                y0 = std::max({ y0, int((tl >> 16) & 0x7FFF) + woy, int((stl >> 16) & 0x7FFF) });
+                x1 = std::min({ x1, int(br & 0x7FFF) + wox, int(sbr & 0x7FFF) });
+                y1 = std::min({ y1, int((br >> 16) & 0x7FFF) + woy, int((sbr >> 16) & 0x7FFF) });
+            }
             if (x1 <= x0 || y1 <= y0) return;
 
             auto destInfo = regAs<reg::RB_COPY_DEST_INFO>(XE_GPU_REG_RB_COPY_DEST_INFO);
