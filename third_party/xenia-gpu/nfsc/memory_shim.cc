@@ -8,6 +8,8 @@
 #include "xenia/memory.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cstdio>
 
 #include "xenia/base/platform_win.h"
 
@@ -26,7 +28,19 @@ LONG CALLBACK FaultHandler(PEXCEPTION_POINTERS info) {
     return EXCEPTION_CONTINUE_SEARCH;
   }
   void* address = reinterpret_cast<void*>(info->ExceptionRecord->ExceptionInformation[1]);
-  return g_memory->HandleWriteFault(address) ? EXCEPTION_CONTINUE_EXECUTION : EXCEPTION_CONTINUE_SEARCH;
+  if (g_memory->HandleWriteFault(address)) return EXCEPTION_CONTINUE_EXECUTION;
+  // Not a watched page: say so (the crash handler may not get to), then let it crash as before.
+  static std::atomic<int> reported{0};
+  if (reported++ < 8) {
+    uint8_t* base = g_memory->virtual_membase();
+    auto* a = static_cast<uint8_t*>(address);
+    std::fprintf(stderr, "[nfsc] memory: access violation (%s) at host %p (guest 0x%08llX) from %p\n",
+                 info->ExceptionRecord->ExceptionInformation[0] == 1 ? "write" : info->ExceptionRecord->ExceptionInformation[0] == 8 ? "execute" : "read",
+                 address, (unsigned long long)(a >= base && a < base + 0x100000000ull ? a - base : 0),
+                 info->ExceptionRecord->ExceptionAddress);
+    std::fflush(stderr);
+  }
+  return EXCEPTION_CONTINUE_SEARCH;
 }
 
 }  // namespace
@@ -198,6 +212,11 @@ bool Memory::HandleWriteFault(void* host_address) {
     uint32_t physical = uint32_t(address - view_base);
     auto lock = global_critical_region::Acquire();
     if (!watched_[physical / page_size_]) return false;
+    static std::atomic<uint64_t> faults{0};
+    uint64_t n = ++faults;
+    if (n <= 3 || (n & (n - 1)) == 0)
+      std::fprintf(stderr, "[nfsc] memory: watched page fault %llu at physical 0x%08X (state %u)\n", (unsigned long long)n,
+                   physical, watched_[physical / page_size_]);
     InvalidateRange(physical & ~(page_size_ - 1), page_size_);
     return true;
   }
