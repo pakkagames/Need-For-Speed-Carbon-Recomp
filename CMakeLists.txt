@@ -55,15 +55,9 @@ add_custom_command(OUTPUT ${STUBS}
 file(GLOB KERNEL_SOURCES CONFIGURE_DEPENDS runtime/kernel/*.cpp)
 file(GLOB RENDER_SOURCES CONFIGURE_DEPENDS runtime/render/*.cpp)
 
-# Xenia's GPU definitions and shader microcode front end (BSD license, see third_party/xenia).
-add_library(xenia_gpu STATIC
-    third_party/xenia/xenia/gpu/ucode.cc
-    third_party/xenia/xenia/gpu/shader.cc
-    third_party/xenia/xenia/gpu/shader_translator.cc
-    third_party/xenia/xenia/gpu/shader_translator_disasm.cc
-    third_party/xenia/xenia/base/string_buffer.cc)
-target_include_directories(xenia_gpu PUBLIC third_party/xenia ${XR}/thirdparty/fmt/include)
-target_compile_definitions(xenia_gpu PUBLIC FMT_HEADER_ONLY NDEBUG)
+# Xenia's GPU code (BSD licence, third_party/xenia-gpu): its shader microcode front end is used by the
+# software renderer, and its Direct3D 12 backend is the NFSC_GPU=d3d12 renderer.
+add_subdirectory(third_party/xenia-gpu)
 add_custom_command(OUTPUT ${STUBS} APPEND DEPENDS ${KERNEL_SOURCES})
 add_executable(nfsc
     runtime/main.cpp
@@ -78,7 +72,10 @@ add_executable(nfsc
 target_include_directories(nfsc PRIVATE runtime)
 # ExTerminateThread ends a guest thread with a C++ exception; clang-cl needs /EHsc for that.
 target_compile_options(nfsc PRIVATE $<$<STREQUAL:${CMAKE_CXX_COMPILER_FRONTEND_VARIANT},MSVC>:/EHsc>)
-target_link_libraries(nfsc PRIVATE nfsc_ppc XenonUtils xenia_gpu)
+target_link_libraries(nfsc PRIVATE nfsc_ppc XenonUtils xenia_d3d12)
+target_compile_definitions(nfsc PRIVATE NFSC_HAVE_D3D12)
+# Xenia's headers expect these on Windows (only the file that drives Xenia includes its GPU headers).
+set_source_files_properties(runtime/kernel/gpu_d3d12.cpp PROPERTIES COMPILE_DEFINITIONS "NOMINMAX;WIN32_LEAN_AND_MEAN;UNICODE;_UNICODE" COMPILE_OPTIONS "/arch:AVX")
 # FFmpeg (include, lib, bin), for real XMA audio decoding; without it audio is silence.
 set(FFMPEG_DIR "" CACHE PATH "FFmpeg development folder")
 if (FFMPEG_DIR)
@@ -93,10 +90,3 @@ if (WIN32)
     # recompiled function that crashed.
     target_link_options(nfsc PRIVATE $<$<STREQUAL:${CMAKE_CXX_COMPILER_FRONTEND_VARIANT},MSVC>:/DEBUG>)
 endif()
-
-# Xenia's Direct3D 12 GPU backend (work in progress, docs/gpu-renderer-plan.md): not part of nfsc.exe
-# yet; built on its own with `ninja xenia_d3d12`.
-if(WIN32)
-    add_subdirectory(third_party/xenia-gpu EXCLUDE_FROM_ALL)
-endif()
-

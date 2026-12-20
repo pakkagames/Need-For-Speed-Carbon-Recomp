@@ -1,0 +1,146 @@
+// The Direct3D 12 renderer: Xenia's GPU backend (third_party/xenia-gpu) driven by the game's command
+// buffer. Chosen with NFSC_GPU=d3d12; the software command processor and renderer are used otherwise.
+//
+// The runtime still owns the things the console's kernel does: the Vd* imports forward the ring buffer
+// setup here, interrupts go to the game's callback through the runtime's interrupt thread, and GPU
+// registers the CPU writes (it writes them as plain memory) are passed on: only CP_RB_WPTR matters.
+
+#include "gpu.h"
+
+#include <atomic>
+#include <chrono>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <thread>
+
+#include "guest.h"
+#include "../log.h"
+
+#ifdef NFSC_HAVE_D3D12
+#include "xenia/base/logging.h"
+#include "xenia/cpu/processor.h"
+#include "xenia/gpu/command_processor.h"
+#include "xenia/gpu/d3d12/d3d12_graphics_system.h"
+#include "xenia/kernel/kernel_state.h"
+#include "xenia/memory.h"
+
+DECLARE_path(log_file);
+DECLARE_bool(log_to_stdout);
+#endif
+
+namespace nfsc::gpu::d3d12
+{
+#ifdef NFSC_HAVE_D3D12
+    namespace
+    {
+        std::unique_ptr<xe::Memory> gMemory;
+        std::unique_ptr<xe::cpu::Processor> gProcessor;
+        std::unique_ptr<xe::kernel::KernelState> gKernel;
+        std::unique_ptr<xe::gpu::d3d12::D3D12GraphicsSystem> gGraphics;
+        std::atomic<bool> gActive{false};
+
+        // Xenia dispatches interrupts on its own threads and expects them handled before it goes on
+        // (the game's callback reads a record that the next packets reset), like the runtime's own
+        // command processor does.
+        void onInterrupt(void*, uint32_t, uint32_t, uint32_t source, uint32_t cpu)
+        {
+            RaiseInterrupt(source, cpu, source == 1);
+        }
+
+        // The CPU writes CP_RB_WPTR into register memory; tell Xenia when it changes.
+        void writePointerThread()
+        {
+            constexpr uint32_t CP_RB_WPTR = 0x01C5;
+            uint32_t last = 0;
+            while (gActive)
+            {
+                uint32_t value = Register(CP_RB_WPTR);
+                if (value != last)
+                {
+                    last = value;
+                    // Through the MMIO callback GraphicsSystem registered (its WriteRegister is protected).
+                    if (auto write = gMemory->mmio_write_callback())
+                        write(nullptr, gMemory->mmio_context(), kRegisterBase + CP_RB_WPTR * 4, value);
+                }
+                std::this_thread::sleep_for(std::chrono::microseconds(50));
+            }
+        }
+    }
+
+    bool Requested()
+    {
+        static bool requested = [] {
+            const char* v = std::getenv("NFSC_GPU");
+            return v && std::strcmp(v, "d3d12") == 0;
+        }();
+        return requested;
+    }
+
+    bool Active() { return gActive; }
+
+    bool Start()
+    {
+        if (gActive) return true;
+        if (!Requested()) return false;
+        // Xenia's log goes to its own file next to nfsc's.
+        if (const char* dir = std::getenv("NFSC_DATA_DIR"))
+            cvars::log_file = std::filesystem::path(dir) / "xenia-gpu.log";
+        cvars::log_to_stdout = false;
+        xe::InitializeLogging("nfsc");
+        if (!xe::gpu::d3d12::D3D12GraphicsSystem::IsAvailable())
+        {
+            log("d3d12: Direct3D 12 is not available; using the software renderer");
+            return false;
+        }
+        // Resolves are copied back to guest memory too, so frames can be saved from the front buffer
+        // (and for games that read their render targets with the CPU).
+        xe::gpu::SetReadbackResolveMode("full");
+        gMemory = std::make_unique<xe::Memory>(guest::base());
+        gProcessor = std::make_unique<xe::cpu::Processor>(gMemory.get());
+        gKernel = std::make_unique<xe::kernel::KernelState>(gMemory.get(), onInterrupt, nullptr);
+        gGraphics = std::make_unique<xe::gpu::d3d12::D3D12GraphicsSystem>();
+        if (gGraphics->Setup(gProcessor.get(), gKernel.get(), nullptr, false) != 0)
+        {
+            log("d3d12: setting up Xenia's Direct3D 12 GPU failed (see xenia-gpu.log); using the software renderer");
+            gGraphics.reset();
+            return false;
+        }
+        gActive = true;
+        std::thread(writePointerThread).detach();
+        log("d3d12: Xenia's Direct3D 12 renderer is running");
+        return true;
+    }
+
+    void SetInterruptCallback(uint32_t callback, uint32_t userData)
+    {
+        if (gGraphics) gGraphics->SetInterruptCallback(callback, userData);
+    }
+
+    void InitialiseRingBuffer(uint32_t address, uint32_t sizeLog2)
+    {
+        if (gGraphics) gGraphics->InitializeRingBuffer(address, sizeLog2);
+    }
+
+    void EnableReadPointerWriteBack(uint32_t address, uint32_t blockLog2)
+    {
+        if (gGraphics) gGraphics->EnableReadPointerWriteBack(address, blockLog2);
+    }
+
+    void BeforeHostWrite(uint32_t guestAddress, uint32_t length)
+    {
+        // Physical memory views are 0xA0000000 and up; watched pages there must be released before the
+        // host writes them other than with CPU stores (ReadFile would fail on a protected page).
+        if (gActive && gMemory && guestAddress >= 0xA0000000u)
+            gMemory->TriggerPhysicalWrite(guestAddress & 0x1FFFFFFF, length);
+    }
+#else
+    bool Requested() { return false; }
+    bool Active() { return false; }
+    bool Start() { return false; }
+    void SetInterruptCallback(uint32_t, uint32_t) {}
+    void InitialiseRingBuffer(uint32_t, uint32_t) {}
+    void EnableReadPointerWriteBack(uint32_t, uint32_t) {}
+    void BeforeHostWrite(uint32_t, uint32_t) {}
+#endif
+}

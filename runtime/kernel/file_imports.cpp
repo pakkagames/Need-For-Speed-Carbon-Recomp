@@ -13,6 +13,7 @@
 #include "iso.h"
 #include "objects.h"
 #include "guest.h"
+#include "gpu.h"
 #include "../log.h"
 
 #include <algorithm>
@@ -471,6 +472,7 @@ PPC_FUNC(__imp__NtReadFile)
 #else
         fseeko(f->file, off_t(f->position), SEEK_SET);
 #endif
+        gpu::d3d12::BeforeHostWrite(buffer, length);  // ReadFile can't write pages the GPU watches
         got = std::fread(base + buffer, 1, length, f->file);
         {
             // Every 10 s, report how much was read and from which file last.

@@ -2,6 +2,7 @@
 //
 // The console is presented as a 720p, widescreen, NTSC, English, North American system.
 #include "gpu.h"
+#include "../render/render.h"
 #include "../import_stats.h"
 #include "guest.h"
 #include "objects.h"
@@ -142,7 +143,31 @@ PPC_FUNC(__imp__VdSwap)
         log("VdSwap: buffer 0x%08X, fetch 0x%08X, front buffer ptr 0x%08X (-> 0x%08X), width ptr 0x%08X, height ptr 0x%08X",
             buffer, ctx.r4.u32, ctx.r8.u32, ctx.r8.u32 ? guest::load32(ctx.r8.u32) : 0, guest::load32(ctx.r1.u32 + 0x54),
             guest::load32(ctx.r1.u32 + 0x5C));
-    if (buffer)
+    if (buffer && gpu::d3d12::Active())
+    {
+        // Xenia's command processor: the front buffer's texture fetch constant into fetch constant 0
+        // (a type-0 packet of 6 registers from SHADER_CONSTANT_FETCH_00_0 = 0x4800), then Xenia's swap
+        // packet: 'SWAP', the front buffer's physical address, width, height; type-2 no-ops after it.
+        uint32_t fetch = ctx.r4.u32;
+        uint32_t front = ctx.r8.u32 ? guest::load32(ctx.r8.u32) : 0;
+        uint32_t widthPtr = guest::load32(ctx.r1.u32 + 0x54), heightPtr = guest::load32(ctx.r1.u32 + 0x5C);
+        uint32_t width = widthPtr ? guest::load32(widthPtr) : 1280, height = heightPtr ? guest::load32(heightPtr) : 720;
+        uint32_t words[6];
+        for (int i = 0; i < 6; i++) words[i] = fetch ? guest::load32(fetch + i * 4) : 0;
+        uint32_t physical = front & 0x1FFFFFFF;
+        words[1] = (words[1] & 0xFFFu) | (physical & ~0xFFFu);  // base address: physical, in 4 KB units
+        uint32_t i = 0;
+        guest::store32(buffer + 4 * i++, (0u << 30) | ((6u - 1) << 16) | 0x4800u);
+        for (uint32_t w : words) guest::store32(buffer + 4 * i++, w);
+        guest::store32(buffer + 4 * i++, 0xC0000000u | ((4u - 1) << 16) | (gpu::kSwapOpcode << 8));
+        guest::store32(buffer + 4 * i++, 0x53574150);  // 'SWAP'
+        guest::store32(buffer + 4 * i++, physical);
+        guest::store32(buffer + 4 * i++, width);
+        guest::store32(buffer + 4 * i++, height);
+        for (; i < 64; i++) guest::store32(buffer + 4 * i, 0x80000000u);  // type-2 no-op
+        render::SaveGuestFrontBuffer(physical, width, height);
+    }
+    else if (buffer)
     {
         // A swap marker for the command processor (as Xenia does): type 3 packet with 63 data dwords,
         // "SWAP", then the front buffer's physical address, width and height. The frame is presented

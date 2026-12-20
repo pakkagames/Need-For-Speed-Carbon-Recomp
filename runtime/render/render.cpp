@@ -769,12 +769,12 @@ namespace nfsc::render
             bool depth = copyControl.copy_src_select >= 4;
             bool srcWide = false;
             uint32_t base;
-            if (depth) { auto di = regAs<reg::RB_DEPTH_INFO>(XE_GPU_REG_RB_DEPTH_INFO); base = di.depth_base | (di.depth_base_bit_11 << 11); }
+            if (depth) { auto di = regAs<reg::RB_DEPTH_INFO>(XE_GPU_REG_RB_DEPTH_INFO); base = (di.depth_base & 0xFFF); }
             else
             {
                 static const uint32_t infos[4] = { XE_GPU_REG_RB_COLOR_INFO, XE_GPU_REG_RB_COLOR1_INFO, XE_GPU_REG_RB_COLOR2_INFO, XE_GPU_REG_RB_COLOR3_INFO };
                 auto ci = regAs<reg::RB_COLOR_INFO>(infos[copyControl.copy_src_select & 3]);
-                base = ci.color_base | (ci.color_base_bit_11 << 11);
+                base = (ci.color_base & 0xFFF);
                 srcWide = isWideFormat(uint32_t(ci.color_format));
             }
 
@@ -813,7 +813,7 @@ namespace nfsc::render
             uint32_t dPitch = std::max<uint32_t>(destPitch.copy_dest_pitch, 1), dHeight = std::max<uint32_t>(destPitch.copy_dest_height, 1);
             uint32_t pitchAligned = (dPitch + 31) & ~31u;
 
-            if (copyControl.copy_command != xn::CopyCommand::kNull && copyControl.copy_command != xn::CopyCommand::kConstantOne &&
+            if (copyControl.copy_command != xn::CopyCommand::kNull && copyControl.copy_command != xn::CopyCommand::kConvertTo1111 &&
                 copyControl.copy_command != xn::CopyCommand::kNull && destBase)
             {
                 // With predicated tiling, Direct3D resolves each tile with the destination base moved down
@@ -962,7 +962,7 @@ namespace nfsc::render
             if (copyControl.depth_clear_enable)
             {
                 auto di = regAs<reg::RB_DEPTH_INFO>(XE_GPU_REG_RB_DEPTH_INFO);
-                uint32_t dbase = di.depth_base | (di.depth_base_bit_11 << 11);
+                uint32_t dbase = (di.depth_base & 0xFFF);
                 uint32_t clear = reg(XE_GPU_REG_RB_DEPTH_CLEAR);
                 for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) *edramPixel(dbase, pitch, x, y, false, msaaSamples) = clear;
             }
@@ -1305,7 +1305,7 @@ namespace nfsc::render
             d.nearClip = clip.clip_disable ? 0 : clip.dx_clip_space_def ? 1 : 2;
         }
         auto ci = regAs<reg::RB_COLOR_INFO>(XE_GPU_REG_RB_COLOR_INFO);
-        d.colorBase = ci.color_base | (ci.color_base_bit_11 << 11);
+        d.colorBase = (ci.color_base & 0xFFF);
         d.colorFormat = uint32_t(ci.color_format);
         d.vsHash = vs ? vs->hash : 0;
         {
@@ -1314,7 +1314,7 @@ namespace nfsc::render
             if (!seen[d.colorFormat & 15]) { seen[d.colorFormat & 15] = true; log("render: first draw into a render target of format %u", d.colorFormat); }
         }
         auto di = regAs<reg::RB_DEPTH_INFO>(XE_GPU_REG_RB_DEPTH_INFO);
-        d.depthBase = di.depth_base | (di.depth_base_bit_11 << 11);
+        d.depthBase = (di.depth_base & 0xFFF);
         {
             static std::mutex sl; static std::unordered_map<uint64_t, bool> seenSurfaces;
             std::lock_guard g(sl);
@@ -1520,5 +1520,30 @@ namespace nfsc::render
         log("render: frame saved (%u x %u); %llu frames drawn, %llu skipped; %llu draws, %llu pixels, %llu resolves, %zu shaders; last drawn frame took %.0f ms", w, h,
             (unsigned long long)gFramesDrawn.load(), (unsigned long long)gFramesSkipped.load(),
             (unsigned long long)gDrawsDone.load(), (unsigned long long)gPixels.load(), (unsigned long long)gResolves.load(), gPrograms.size(), gLastFrameMs);
+    }
+
+    void SaveGuestFrontBuffer(uint32_t physicalAddress, uint32_t width, uint32_t height)
+    {
+        static auto last = std::chrono::steady_clock::now() - std::chrono::seconds(10);
+        static uint64_t saved = 0;
+        auto now = std::chrono::steady_clock::now();
+        if (now - last < std::chrono::seconds(2) || !width || !height || width > 4096 || height > 4096) return;
+        last = now;
+        uint32_t pitch = (width + 31) & ~31u;
+        std::vector<uint32_t> rgba(size_t(width) * height);
+        const uint32_t guestBase = 0xA0000000u + (physicalAddress & 0x1FFFFFFF);
+        for (uint32_t y = 0; y < height; y++)
+            for (uint32_t x = 0; x < width; x++)
+            {
+                uint32_t v = guest::load32(guestBase + uint32_t(xe::gpu::texture_address::Tiled2D(x, y, pitch, 2)));
+                // A8R8G8B8 as the CPU reads it.
+                uint32_t r = (v >> 16) & 0xFF, g = (v >> 8) & 0xFF, b = v & 0xFF;
+                rgba[size_t(y) * width + x] = r | (g << 8) | (b << 16) | 0xFF000000u;
+            }
+        auto dir = files::DataDir() / "frames";
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        writeBmp(dir / "latest.bmp", rgba.data(), width, height, width);
+        if (saved++ % 15 == 0) log("render: d3d12 front buffer saved (%u x %u at 0x%08X)", width, height, physicalAddress);
     }
 }

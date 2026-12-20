@@ -699,7 +699,7 @@ namespace nfsc::gpu
                 // The game's interrupt handler only does its vblank work when this bit is set
                 // (it reads the register at 0x7FC86544 on every source-0 interrupt).
                 writeRegister(D1MODE_VBLANK_STATUS, readRegister(D1MODE_VBLANK_STATUS) | 1);
-                raiseInterrupt(0, 2);
+                if (!d3d12::Active()) raiseInterrupt(0, 2);  // Xenia raises its own vblank interrupts
             }
         }
     }
@@ -790,10 +790,20 @@ namespace nfsc::gpu
         return (address & 0x1FFFFFFF) + 0xA0000000;
     }
 
+    void RaiseInterrupt(uint32_t source, uint32_t cpu, bool wait)
+    {
+        uint64_t ticket = raiseInterrupt(source, cpu);
+        auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        while (wait && ticket && gInterruptsDone.load() < ticket && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::yield();
+    }
+
     void SetInterruptCallback(uint32_t callback, uint32_t userData)
     {
         gCallbackData = userData;
         gCallback = callback;
+        d3d12::Start();
+        d3d12::SetInterruptCallback(callback, userData);
         static std::once_flag started;
         std::call_once(started, [] {
             initialiseDisplayRegisters();
@@ -815,12 +825,24 @@ namespace nfsc::gpu
         gRingDwords = (1u << (sizeLog2 + 3)) / 4;
         gRingGeneration++;
         log("gpu: ring buffer at 0x%08X, %u dwords", gRingBase.load(), gRingDwords.load());
+        if (d3d12::Start())
+        {
+            // Xenia's command processor reads the ring.
+            d3d12::InitialiseRingBuffer(address, sizeLog2);
+            return;
+        }
         if (!gRunning.exchange(true))
             std::thread(commandProcessorThread).detach();
     }
 
     void EnableReadPointerWriteBack(uint32_t address, uint32_t blockLog2)
     {
+        if (d3d12::Active())
+        {
+            d3d12::EnableReadPointerWriteBack(address, blockLog2);
+            log("gpu: read pointer written back to 0x%08X (by Xenia's command processor)", TranslatePhysical(address));
+            return;
+        }
         gReadPointerWriteBack = address;
         guest::store32(TranslatePhysical(address), gReadPointerNow.load());
         log("gpu: read pointer written back to 0x%08X", TranslatePhysical(address));
