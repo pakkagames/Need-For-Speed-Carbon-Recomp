@@ -110,11 +110,11 @@ class Memory {
 
   VirtualHeap* GetPhysicalHeap() { return &physical_heap_; }
 
-  // Handles a write fault at host_address; true if it was a watched page (now writable again).
-  bool HandleWriteFault(void* host_address);
+  // Handles an access fault at host_address; true if it was a watched page (now accessible).
+  bool HandleWriteFault(void* host_address, bool write);
 
  private:
-  void InvalidateRange(uint32_t physical_start, uint32_t length);
+  void InvalidateRange(uint32_t physical_start, uint32_t length, bool write);
   void SetProtection(uint32_t page_first, uint32_t page_count, bool watched);
 
   uint8_t* virtual_membase_;

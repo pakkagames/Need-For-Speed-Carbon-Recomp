@@ -28,7 +28,8 @@ LONG CALLBACK FaultHandler(PEXCEPTION_POINTERS info) {
     return EXCEPTION_CONTINUE_SEARCH;
   }
   void* address = reinterpret_cast<void*>(info->ExceptionRecord->ExceptionInformation[1]);
-  if (g_memory->HandleWriteFault(address)) return EXCEPTION_CONTINUE_EXECUTION;
+  bool write = info->ExceptionRecord->ExceptionInformation[0] == 1;
+  if (g_memory->HandleWriteFault(address, write)) return EXCEPTION_CONTINUE_EXECUTION;
   // Not a watched page: say so (the crash handler may not get to), then let it crash as before.
   static std::atomic<int> reported{0};
   if (reported++ < 8) {
@@ -159,39 +160,47 @@ void Memory::UnwatchPhysicalMemoryReads(uint32_t physical_address, uint32_t leng
   SetProtection(first, last - first + 1, false);
 }
 
-void Memory::InvalidateRange(uint32_t physical_start, uint32_t length) {
-  // Called with the global lock held. Read watches first (the GPU writes its data into the pages),
-  // then write watches; the range every callback agrees can be unwatched is released.
+void Memory::InvalidateRange(uint32_t physical_start, uint32_t length, bool write) {
+  // Called with the global lock held.
+  uint32_t page_count = uint32_t(watched_.size());
   uint32_t first = physical_start / page_size_, last = (physical_start + length - 1) / page_size_;
   bool read_watched = false;
   for (uint32_t page = first; page <= last; page++) read_watched |= (watched_[page] & kWatchRead) != 0;
   if (read_watched) {
-    uint32_t page_start = first * page_size_, page_bytes = (last - first + 1) * page_size_;
-    // The GPU code writes into the pages, so they are writable while it does.
-    for (uint32_t page = first; page <= last; page++) watched_[page] &= ~kWatchRead;
-    std::vector<uint8_t> write_state(watched_.begin() + first, watched_.begin() + last + 1);
-    for (uint32_t page = first; page <= last; page++) watched_[page] = 0;
-    SetProtection(first, last - first + 1, false);
-    for (auto* entry : read_callbacks_) entry->first(entry->second, page_start, page_bytes);
-    for (uint32_t page = first; page <= last; page++) watched_[page] = write_state[page - first];
-    SetProtection(first, last - first + 1, true);
+    // Read watches: the GPU provides the data. It copies a whole resolve at once, so the whole run of
+    // read-watched pages around the access is opened up first (otherwise every page it touches would
+    // fault again, inside this handler).
+    uint32_t run_first = first, run_last = last;
+    while (run_first > 0 && (watched_[run_first - 1] & kWatchRead)) run_first--;
+    while (run_last + 1 < page_count && (watched_[run_last + 1] & kWatchRead)) run_last++;
+    std::vector<uint8_t> write_state(watched_.begin() + run_first, watched_.begin() + run_last + 1);
+    for (uint32_t page = run_first; page <= run_last; page++) watched_[page] = 0;
+    SetProtection(run_first, run_last - run_first + 1, false);
+    for (auto* entry : read_callbacks_)
+      entry->first(entry->second, run_first * page_size_, (run_last - run_first + 1) * page_size_);
+    // Write watches stay (the data provided is what the texture cache expects to be there).
+    for (uint32_t page = run_first; page <= run_last; page++)
+      watched_[page] |= write_state[page - run_first] & kWatchWrite;
+    SetProtection(run_first, run_last - run_first + 1, true);
   }
+  if (!write) return;
   bool write_watched = false;
   for (uint32_t page = first; page <= last; page++) write_watched |= (watched_[page] & kWatchWrite) != 0;
   if (!write_watched) return;
+  // Write watches: tell the caches, then release what every one of them agrees can be unwatched (and
+  // at least the pages written).
   uint64_t unwatch_start = 0, unwatch_end = kPhysicalSize;
   for (auto* entry : invalidation_callbacks_) {
     std::pair<uint32_t, uint32_t> range = entry->first(entry->second, physical_start, length, false);
     unwatch_start = std::max<uint64_t>(unwatch_start, range.first);
     unwatch_end = std::min<uint64_t>(unwatch_end, uint64_t(range.first) + range.second);
   }
-  // Always release at least the pages that were written.
   uint32_t release_first = first, release_last = last;
   if (unwatch_end > unwatch_start) {
     release_first = std::min<uint32_t>(release_first, uint32_t(unwatch_start / page_size_));
     release_last = std::max<uint32_t>(release_last, uint32_t((unwatch_end - 1) / page_size_));
   }
-  release_last = std::min<uint32_t>(release_last, uint32_t(watched_.size() - 1));
+  release_last = std::min<uint32_t>(release_last, page_count - 1);
   for (uint32_t page = release_first; page <= release_last; page++) watched_[page] &= ~kWatchWrite;
   SetProtection(release_first, release_last - release_first + 1, false);
 }
@@ -201,10 +210,10 @@ void Memory::TriggerPhysicalWrite(uint32_t physical_address, uint32_t length) {
   if (!length || physical_address >= kPhysicalSize) return;
   length = std::min(length, kPhysicalSize - physical_address);
   auto lock = global_critical_region::Acquire();
-  InvalidateRange(physical_address, length);
+  InvalidateRange(physical_address, length, true);
 }
 
-bool Memory::HandleWriteFault(void* host_address) {
+bool Memory::HandleWriteFault(void* host_address, bool write) {
   auto* address = static_cast<uint8_t*>(host_address);
   for (uint32_t view : kViews) {
     uint8_t* view_base = virtual_membase_ + view;
@@ -217,7 +226,7 @@ bool Memory::HandleWriteFault(void* host_address) {
     if (n <= 3 || (n & (n - 1)) == 0)
       std::fprintf(stderr, "[nfsc] memory: watched page fault %llu at physical 0x%08X (state %u)\n", (unsigned long long)n,
                    physical, watched_[physical / page_size_]);
-    InvalidateRange(physical & ~(page_size_ - 1), page_size_);
+    InvalidateRange(physical & ~(page_size_ - 1), page_size_, write);
     return true;
   }
   return false;
