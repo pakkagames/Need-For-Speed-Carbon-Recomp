@@ -16,3 +16,4 @@ nfsc's changes:
 
 `CMakeLists.txt` builds Xenia's shaders with FXC from the Windows SDK, as `xb buildshaders` does.
 `scripts/check-xenia-gpu.sh` syntax-checks the sources with mingw-w64 (MSVC-only code gives false errors).
+- d3d12_command_processor.cc: IssueSwap ends the frame without a presenter (per-frame pools were never reclaimed).

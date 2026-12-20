@@ -2259,6 +2259,11 @@ void D3D12CommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
 
   ui::Presenter* presenter = graphics_system_->presenter();
   if (!presenter) {
+    // nfsc: no presenter (the runtime shows the front buffer itself), but the frame must still end,
+    // or the per-frame pools (constant buffers, descriptors) are never reclaimed.
+    if (BeginSubmission(true)) {
+      EndSubmission(true);
+    }
     return;
   }
 
@@ -2274,6 +2279,7 @@ void D3D12CommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
   ID3D12Resource* swap_texture_resource = texture_cache_->RequestSwapTexture(
       swap_texture_srv_desc, frontbuffer_format);
   if (!swap_texture_resource) {
+    EndSubmission(true);
     return;
   }
   D3D12_RESOURCE_DESC swap_texture_desc = swap_texture_resource->GetDesc();
