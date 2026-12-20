@@ -49,6 +49,8 @@ class VirtualHeap {
  public:
   explicit VirtualHeap(Memory* memory) : memory_(memory) {}
   bool QueryRegionInfo(uint32_t base_address, HeapAllocationInfo* out_info);
+  // Physical memory is always mapped read-write.
+  xe::memory::PageAccess QueryRangeAccess(uint32_t, uint32_t) { return xe::memory::PageAccess::kReadWrite; }
 
  private:
   Memory* memory_;

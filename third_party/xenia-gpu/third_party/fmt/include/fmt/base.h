@@ -111,7 +111,10 @@
 #endif
 
 // Detect consteval, C++20 constexpr extensions and std::is_constant_evaluated.
-#if !defined(__cpp_lib_is_constant_evaluated)
+// nfsc: FMT_NO_CONSTEVAL turns compile-time format checks off (they fail with clang-cl and FMT_STRING).
+#if defined(FMT_NO_CONSTEVAL)
+#  define FMT_USE_CONSTEVAL 0
+#elif !defined(__cpp_lib_is_constant_evaluated)
 #  define FMT_USE_CONSTEVAL 0
 #elif FMT_CPLUSPLUS < 201709L
 #  define FMT_USE_CONSTEVAL 0
