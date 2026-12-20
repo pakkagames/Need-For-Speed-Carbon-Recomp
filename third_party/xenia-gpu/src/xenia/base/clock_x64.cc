@@ -8,6 +8,8 @@
  */
 
 #include "xenia/base/clock.h"
+
+#include <cassert>  // nfsc
 #include "xenia/base/platform.h"
 
 #if XE_ARCH_AMD64 && XE_CLOCK_RAW_AVAILABLE
