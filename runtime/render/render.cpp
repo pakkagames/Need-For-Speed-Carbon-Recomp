@@ -960,6 +960,24 @@ namespace nfsc::render
             }
         }
 
+        // NFSC_WATCH_PIXELS=x,y;x,y...: EDRAM pixels whose writes are logged during a frame capture.
+        bool isWatched(int x, int y)
+        {
+            static std::vector<std::pair<int, int>> watch = [] {
+                std::vector<std::pair<int, int>> w;
+                if (const char* v = std::getenv("NFSC_WATCH_PIXELS"))
+                    for (const char* q = v; *q;)
+                    {
+                        int px, py, n = 0;
+                        if (std::sscanf(q, "%d,%d%n", &px, &py, &n) != 2) break;
+                        w.emplace_back(px, py); q += n; if (*q == ';') q++;
+                    }
+                return w;
+            }();
+            for (auto& [wx, wy] : watch) if (wx == x && wy == y) return true;
+            return false;
+        }
+
         // ---- Drawing ----
         struct DrawState
         {
@@ -1004,7 +1022,13 @@ namespace nfsc::render
             if (d.depthTest)
             {
                 float stored = float(*depthPixel >> 8) / 16777215.0f;
-                if (!compare(d.depthFunc, z, stored)) return false;
+                if (!compare(d.depthFunc, z, stored))
+                {
+                    if (gCaptureState == 1 && isWatched(x, y))
+                        log("watch %d,%d: draw %llu ps %016llX failed the depth test (func %u, z %.4f, stored %.4f)", x, y,
+                            (unsigned long long)gDrawsDone.load(), (unsigned long long)ps.hash, d.depthFunc, z, stored);
+                    return false;
+                }
             }
             ShaderState s;
             s.ClearRegisters(ps.registerCount);
@@ -1065,19 +1089,7 @@ namespace nfsc::render
             // NFSC_WATCH_PIXELS=x,y;x,y...: during a frame capture, log every write to those EDRAM pixels.
             if (gCaptureState == 1)
             {
-                static std::vector<std::pair<int, int>> watch = [] {
-                    std::vector<std::pair<int, int>> w;
-                    if (const char* v = std::getenv("NFSC_WATCH_PIXELS"))
-                        for (const char* q = v; *q;)
-                        {
-                            int px, py, n = 0;
-                            if (std::sscanf(q, "%d,%d%n", &px, &py, &n) != 2) break;
-                            w.emplace_back(px, py); q += n; if (*q == ';') q++;
-                        }
-                    return w;
-                }();
-                for (auto& [wx, wy] : watch)
-                    if (wx == x && wy == y)
+                if (isWatched(x, y))
                         log("watch %d,%d: draw %llu ps %016llX vs %016llX base %u pitch %u fmt %u z %.4f src (%.3f %.3f %.3f %.3f) -> (%.3f %.3f %.3f %.3f)%s mask %X",
                             x, y, (unsigned long long)gDrawsDone.load(), (unsigned long long)ps.hash, (unsigned long long)d.vsHash,
                             d.colorBase, d.pitch, d.colorFormat, z, color[0], color[1], color[2], color[3], out[0], out[1], out[2], out[3],
