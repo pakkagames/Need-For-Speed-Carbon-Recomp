@@ -5,7 +5,10 @@
 #include "../log.h"
 
 #include <ppc_context.h>
+#include <algorithm>
+#include <chrono>
 #include <cstring>
+#include <thread>
 
 using namespace nfsc;
 
@@ -63,3 +66,18 @@ PPC_FUNC(__imp__NetDll_WSAStartup)
 PPC_FUNC(__imp__NetDll_WSACleanup) { NFSC_IMPORT_CALL(NetDll_WSACleanup); ctx.r3.u64 = 0; }
 // No cable: the game treats the network as unavailable and stays offline.
 PPC_FUNC(__imp__NetDll_XNetGetEthernetLinkStatus) { NFSC_IMPORT_CALL(NetDll_XNetGetEthernetLinkStatus); ctx.r3.u64 = 0; }
+
+// DWORD WSAWaitForMultipleEvents(DWORD Caller, DWORD Count, HANDLE* Events, BOOL WaitAll, DWORD Timeout,
+// BOOL Alertable): there is no network, so nothing is ever signalled. Wait out the timeout (at most
+// 100 ms at a time) and report WSA_WAIT_TIMEOUT; returning at once made the game's network thread spin
+// on a core (millions of calls a second).
+PPC_FUNC(__imp__NetDll_WSAWaitForMultipleEvents)
+{
+    NFSC_IMPORT_CALL(NetDll_WSAWaitForMultipleEvents);
+    uint32_t timeout = ctx.r7.u32;
+    std::this_thread::sleep_for(std::chrono::milliseconds(timeout == 0 ? 1 : std::min<uint32_t>(timeout, 100)));
+    ctx.r3.u64 = 0x102;  // WSA_WAIT_TIMEOUT
+}
+
+// BOOL WSAResetEvent(DWORD Caller, HANDLE Event)
+PPC_FUNC(__imp__NetDll_WSAResetEvent) { NFSC_IMPORT_CALL(NetDll_WSAResetEvent); ctx.r3.u64 = 1; }
