@@ -136,7 +136,7 @@ namespace
         int total = 0, count = int(needed / sizeof(HMODULE));
         for (int m = 0; m < count && m < 1024; m++)
             if (modules[m] != ntdll) total += patchModule(modules[m]);
-        if (total) log("alloc-trace: hooked HeapAlloc in %d more import slots (%d modules)", total, count);
+        if (total) nfsc::log("alloc-trace: hooked HeapAlloc in %d more import slots (%d modules)", total, count);
     }
 }
 
