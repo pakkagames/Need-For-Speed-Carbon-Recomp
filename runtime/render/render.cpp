@@ -1524,11 +1524,15 @@ namespace nfsc::render
 
     void SaveGuestFrontBuffer(uint32_t physicalAddress, uint32_t width, uint32_t height, uint32_t format)
     {
+        // Shown in the window up to 30 times a second; saved as a BMP every 2 seconds.
+        static auto lastShown = std::chrono::steady_clock::now() - std::chrono::seconds(10);
         static auto last = std::chrono::steady_clock::now() - std::chrono::seconds(10);
         static uint64_t saved = 0;
         auto now = std::chrono::steady_clock::now();
-        if (now - last < std::chrono::seconds(2) || !width || !height || width > 4096 || height > 4096) return;
-        last = now;
+        if (now - lastShown < std::chrono::milliseconds(33) || !width || !height || width > 4096 || height > 4096) return;
+        lastShown = now;
+        bool save = now - last >= std::chrono::seconds(2);
+        if (save) last = now;
         uint32_t pitch = (width + 31) & ~31u;
         std::vector<uint32_t> rgba(size_t(width) * height);
         const uint32_t guestBase = 0xA0000000u + (physicalAddress & 0x1FFFFFFF);
@@ -1549,6 +1553,8 @@ namespace nfsc::render
                 }
                 rgba[size_t(y) * width + x] = r | (g << 8) | (b << 16) | 0xFF000000u;
             }
+        window::Show(rgba.data(), width, height, width);
+        if (!save) return;
         auto dir = files::DataDir() / "frames";
         std::error_code ec;
         std::filesystem::create_directories(dir, ec);

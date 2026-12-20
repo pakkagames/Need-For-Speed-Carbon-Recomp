@@ -110,6 +110,10 @@ class Memory {
 
   VirtualHeap* GetPhysicalHeap() { return &physical_heap_; }
 
+  // Watched-page faults so far and the time spent handling them (for the status report).
+  uint64_t fault_count() const;
+  uint64_t fault_nanoseconds() const;
+
   // Handles an access fault at host_address; true if it was a watched page (now accessible).
   bool HandleWriteFault(void* host_address, bool write);
 

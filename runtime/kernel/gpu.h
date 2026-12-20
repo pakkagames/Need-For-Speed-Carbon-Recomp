@@ -37,6 +37,7 @@ namespace nfsc::gpu
         void EnableReadPointerWriteBack(uint32_t address, uint32_t blockLog2);
         // Before the host writes guest memory other than with CPU stores (file reads into guest buffers).
         void BeforeHostWrite(uint32_t guestAddress, uint32_t length);
+        void Report();  // one status line (with the runtime's status every 10 s)
     }
 
     // Translates a GPU (physical) address to a guest address in the first physical view (see memory.cpp).

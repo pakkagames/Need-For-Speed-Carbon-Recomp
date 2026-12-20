@@ -723,6 +723,7 @@ namespace nfsc::gpu
                     (unsigned long long)gPredicatedSkips.load(), (unsigned long long)gDraws.load(),
                     (unsigned long long)gShaderLoads.load(), gShadersSeen.size());
                 log("status: type-3 opcodes seen:%s", ops.c_str());
+                d3d12::Report();
                 kernel::DumpWaits(2.0);
                 kernel::ReportActivity();
                 kernel::ReportPositions();

@@ -127,6 +127,16 @@ namespace nfsc::gpu::d3d12
         if (gGraphics) gGraphics->EnableReadPointerWriteBack(address, blockLog2);
     }
 
+    void Report()
+    {
+        static uint64_t lastCount = 0, lastNs = 0;
+        if (!gActive || !gMemory) return;
+        uint64_t count = gMemory->fault_count(), ns = gMemory->fault_nanoseconds();
+        log("d3d12: %llu watched-memory faults in the last 10 s, %.0f ms handling them",
+            (unsigned long long)(count - lastCount), double(ns - lastNs) / 1e6);
+        lastCount = count; lastNs = ns;
+    }
+
     void BeforeHostWrite(uint32_t guestAddress, uint32_t length)
     {
         // Physical memory views are 0xA0000000 and up; watched pages there must be released before the
@@ -142,5 +152,6 @@ namespace nfsc::gpu::d3d12
     void InitialiseRingBuffer(uint32_t, uint32_t) {}
     void EnableReadPointerWriteBack(uint32_t, uint32_t) {}
     void BeforeHostWrite(uint32_t, uint32_t) {}
+    void Report() {}
 #endif
 }

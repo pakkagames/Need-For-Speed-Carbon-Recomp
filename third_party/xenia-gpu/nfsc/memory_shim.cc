@@ -21,6 +21,7 @@ constexpr uint32_t kViews[] = {0xA0000000u, 0xC0000000u, 0xE0000000u};
 constexpr uint8_t kWatchWrite = 1, kWatchRead = 2;
 
 Memory* g_memory = nullptr;
+std::atomic<uint64_t> g_fault_count{0}, g_fault_ns{0};
 
 LONG CALLBACK FaultHandler(PEXCEPTION_POINTERS info) {
   if (!g_memory || info->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION ||
@@ -29,7 +30,16 @@ LONG CALLBACK FaultHandler(PEXCEPTION_POINTERS info) {
   }
   void* address = reinterpret_cast<void*>(info->ExceptionRecord->ExceptionInformation[1]);
   bool write = info->ExceptionRecord->ExceptionInformation[0] == 1;
-  if (g_memory->HandleWriteFault(address, write)) return EXCEPTION_CONTINUE_EXECUTION;
+  LARGE_INTEGER t0, t1, f;
+  QueryPerformanceCounter(&t0);
+  bool handled = g_memory->HandleWriteFault(address, write);
+  if (handled) {
+    QueryPerformanceCounter(&t1);
+    QueryPerformanceFrequency(&f);
+    g_fault_count++;
+    g_fault_ns += uint64_t((t1.QuadPart - t0.QuadPart) * 1000000000.0 / double(f.QuadPart));
+    return EXCEPTION_CONTINUE_EXECUTION;
+  }
   // Not a watched page: say so (the crash handler may not get to), then let it crash as before.
   static std::atomic<int> reported{0};
   if (reported++ < 8) {
@@ -45,6 +55,9 @@ LONG CALLBACK FaultHandler(PEXCEPTION_POINTERS info) {
 }
 
 }  // namespace
+
+uint64_t Memory::fault_count() const { return g_fault_count; }
+uint64_t Memory::fault_nanoseconds() const { return g_fault_ns; }
 
 bool VirtualHeap::QueryRegionInfo(uint32_t base_address, HeapAllocationInfo* out_info) {
   // All of physical memory is committed and read-write as far as the GPU code is concerned.
@@ -221,11 +234,6 @@ bool Memory::HandleWriteFault(void* host_address, bool write) {
     uint32_t physical = uint32_t(address - view_base);
     auto lock = global_critical_region::Acquire();
     if (!watched_[physical / page_size_]) return false;
-    static std::atomic<uint64_t> faults{0};
-    uint64_t n = ++faults;
-    if (n <= 3 || (n & (n - 1)) == 0)
-      std::fprintf(stderr, "[nfsc] memory: watched page fault %llu at physical 0x%08X (state %u)\n", (unsigned long long)n,
-                   physical, watched_[physical / page_size_]);
     InvalidateRange(physical & ~(page_size_ - 1), page_size_, write);
     return true;
   }

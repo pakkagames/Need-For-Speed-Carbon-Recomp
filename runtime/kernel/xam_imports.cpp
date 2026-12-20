@@ -21,6 +21,7 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <xinput.h>
 #endif
 
 using namespace nfsc;
@@ -54,7 +55,10 @@ namespace
     // NFSC_AUTO_INPUT="start@20,a@30,down@31": press a button at each time (seconds after start). A press
     // is held for at least 0.2 s and until the game has read the controller 4 times during it, so a game
     // slowed down by the software renderer still sees it.
-    struct Press { uint16_t button; double at; int reads = 0; bool done = false; };
+    // Also gas, brake (triggers) and steerleft, steerright (left stick), and "+seconds" to hold a press
+    // for that long: "gas@300+20".
+    enum class PressKind { Button, Gas, Brake, SteerLeft, SteerRight };
+    struct Press { uint16_t button; double at; int reads = 0; bool done = false; PressKind kind = PressKind::Button; double hold = 0; };
     std::vector<Press>& autoPresses()
     {
         static std::vector<Press> presses = [] {
@@ -72,8 +76,17 @@ namespace
                 std::string item = all.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
                 size_t at = item.find('@');
                 if (at != std::string::npos)
+                {
+                    std::string name = item.substr(0, at);
+                    double when = std::atof(item.c_str() + at + 1), hold = 0;
+                    if (size_t plus = item.find('+', at); plus != std::string::npos) hold = std::atof(item.c_str() + plus + 1);
                     for (auto& n : names)
-                        if (item.substr(0, at) == n.name) out.push_back({ n.bit, std::atof(item.c_str() + at + 1) });
+                        if (name == n.name) { Press p{ n.bit, when }; p.hold = hold; out.push_back(p); }
+                    struct { const char* name; PressKind kind; } analog[] = {
+                        {"gas", PressKind::Gas}, {"brake", PressKind::Brake}, {"steerleft", PressKind::SteerLeft}, {"steerright", PressKind::SteerRight} };
+                    for (auto& a : analog)
+                        if (name == a.name) { Press p{ 0, when }; p.kind = a.kind; p.hold = hold; out.push_back(p); }
+                }
                 if (comma == std::string::npos) break;
                 pos = comma + 1;
             }
@@ -99,8 +112,15 @@ namespace
             for (auto& p : autoPresses())
             {
                 if (p.done || now < p.at) continue;
-                pad.buttons |= p.button;
-                if (++p.reads >= 4 && now >= p.at + 0.2) p.done = true;
+                switch (p.kind)
+                {
+                case PressKind::Button: pad.buttons |= p.button; break;
+                case PressKind::Gas: pad.rightTrigger = 255; break;
+                case PressKind::Brake: pad.leftTrigger = 255; break;
+                case PressKind::SteerLeft: pad.lx = -32767; break;
+                case PressKind::SteerRight: pad.lx = 32767; break;
+                }
+                if (++p.reads >= 4 && now >= p.at + std::max(0.2, p.hold)) p.done = true;
             }
         }
 #if defined(_WIN32)
@@ -123,6 +143,27 @@ namespace
         if (down('S')) pad.leftTrigger = 255;
         if (down('A')) pad.lx = -32767;
         if (down('D')) pad.lx = 32767;
+        // A controller on the PC (XInput, the first one connected), on top of the keyboard.
+        {
+            static auto getState = [] {
+                using Fn = DWORD(WINAPI*)(DWORD, XINPUT_STATE*);
+                HMODULE lib = LoadLibraryW(L"xinput1_4.dll");
+                if (!lib) lib = LoadLibraryW(L"xinput9_1_0.dll");
+                return lib ? reinterpret_cast<Fn>(GetProcAddress(lib, "XInputGetState")) : Fn(nullptr);
+            }();
+            XINPUT_STATE state{};
+            for (DWORD user = 0; getState && user < 4; user++)
+                if (getState(user, &state) == ERROR_SUCCESS)
+                {
+                    const XINPUT_GAMEPAD& g = state.Gamepad;
+                    pad.buttons |= g.wButtons;
+                    pad.leftTrigger = std::max(pad.leftTrigger, g.bLeftTrigger);
+                    pad.rightTrigger = std::max(pad.rightTrigger, g.bRightTrigger);
+                    if (std::abs(g.sThumbLX) > XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE) pad.lx = g.sThumbLX;
+                    if (std::abs(g.sThumbLY) > XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE) pad.ly = g.sThumbLY;
+                    break;
+                }
+        }
 #endif
         return pad;
     }
