@@ -98,8 +98,8 @@ bool VirtualHeap::QueryRegionInfo(uint32_t base_address, HeapAllocationInfo* out
   return true;
 }
 
-Memory::Memory(uint8_t* guest_base)
-    : virtual_membase_(guest_base), physical_membase_(guest_base + kViews[0]), physical_heap_(this) {
+Memory::Memory(uint8_t* guest_base, uint8_t* physical_view)
+    : virtual_membase_(guest_base), physical_membase_(physical_view ? physical_view : guest_base + kViews[0]), physical_heap_(this) {
   SYSTEM_INFO system_info;
   GetSystemInfo(&system_info);
   page_size_ = system_info.dwPageSize;

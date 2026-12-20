@@ -61,7 +61,9 @@ class Memory {
  public:
   // guest_base: host address of guest address 0. The physical memory views are at guest_base +
   // 0xA0000000, + 0xC0000000 and + 0xE0000000.
-  explicit Memory(uint8_t* guest_base);
+  // physical_view: an unprotected view of physical memory for host access (or nullptr to use the
+  // 0xA0000000 guest view).
+  explicit Memory(uint8_t* guest_base, uint8_t* physical_view = nullptr);
   ~Memory();
 
   inline uint8_t* virtual_membase() const { return virtual_membase_; }

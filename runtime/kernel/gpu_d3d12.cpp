@@ -16,6 +16,7 @@
 
 #include "guest.h"
 #include "../log.h"
+#include "../memory.h"
 
 #ifdef NFSC_HAVE_D3D12
 #include "xenia/base/logging.h"
@@ -96,7 +97,7 @@ namespace nfsc::gpu::d3d12
         // Resolves are copied back to guest memory too, so frames can be saved from the front buffer
         // (and for games that read their render targets with the CPU).
         xe::gpu::SetReadbackResolveMode("full");
-        gMemory = std::make_unique<xe::Memory>(guest::base());
+        gMemory = std::make_unique<xe::Memory>(guest::base(), nfsc::HostPhysicalView());
         gProcessor = std::make_unique<xe::cpu::Processor>(gMemory.get());
         gKernel = std::make_unique<xe::kernel::KernelState>(gMemory.get(), onInterrupt, nullptr);
         gGraphics = std::make_unique<xe::gpu::d3d12::D3D12GraphicsSystem>();

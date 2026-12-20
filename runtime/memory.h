@@ -9,6 +9,8 @@ namespace nfsc
     uint8_t* ReserveGuestMemory();
 
     // Makes a range of guest memory usable (zero-filled, read/write).
+    // An unprotected host-only view of physical memory (Windows; nullptr elsewhere).
+    uint8_t* HostPhysicalView();
     bool CommitGuestMemory(uint8_t* base, uint64_t guestAddress, uint64_t size);
 
     constexpr uint64_t kGuestMemorySize = 0x100000000ull;

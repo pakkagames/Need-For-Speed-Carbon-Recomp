@@ -24,7 +24,10 @@ namespace nfsc
     {
         constexpr uint64_t kLowSize = kPhysicalViewBase;
         constexpr uint64_t kViewAddresses[] = { 0xA0000000ull, 0xC0000000ull, 0xE0000000ull };
+        uint8_t* gHostPhysicalView = nullptr;
     }
+
+    uint8_t* HostPhysicalView() { return gHostPhysicalView; }
 
     uint8_t* ReserveGuestMemory()
     {
@@ -50,7 +53,13 @@ namespace nfsc
             for (; ok && views < 3; views++)
                 ok = MapViewOfFileEx(section, FILE_MAP_ALL_ACCESS, 0, 0, kPhysicalMemorySize, probe + kViewAddresses[views]) != nullptr;
             if (ok)
+            {
+                // A fourth view outside the guest range that is never protected, for host code (the
+                // GPU) to read and write physical memory without tripping the watched-page faults.
+                gHostPhysicalView = static_cast<uint8_t*>(
+                    MapViewOfFile(section, FILE_MAP_ALL_ACCESS, 0, 0, kPhysicalMemorySize));
                 return probe;
+            }
 
             // Undo and retry somewhere else.
             for (size_t v = 0; v < views; v++) UnmapViewOfFile(probe + kViewAddresses[v]);
