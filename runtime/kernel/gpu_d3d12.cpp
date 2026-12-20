@@ -25,6 +25,7 @@
 #include "xenia/gpu/d3d12/d3d12_graphics_system.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/memory.h"
+#include "xenia/nfsc_stats.h"
 #include "xenia/ui/d3d12/d3d12_provider.h"
 #include <psapi.h>
 
@@ -147,6 +148,11 @@ namespace nfsc::gpu::d3d12
         log("d3d12: device %s (0x%08lX), process private memory %.0f MB, host physical view %p",
             removed == S_OK ? "ok" : "REMOVED", (unsigned long)removed, double(pmc.PrivateUsage) / 1048576.0,
             (void*)nfsc::HostPhysicalView());
+        namespace st = xe::nfsc_stats;
+        log("d3d12: upload pages %llu (%.0f MB), readback buffers %.0f MB, textures %llu (%.0f MB)",
+            (unsigned long long)st::upload_pages.load(), double(st::upload_page_bytes) / 1048576.0,
+            double(st::readback_bytes) / 1048576.0, (unsigned long long)st::texture_count.load(),
+            double(st::texture_bytes) / 1048576.0);
         lastCount = count; lastNs = ns;
     }
 

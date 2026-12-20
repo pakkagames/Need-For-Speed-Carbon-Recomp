@@ -8,6 +8,7 @@
  */
 
 #include "xenia/ui/graphics_upload_buffer_pool.h"
+#include "xenia/nfsc_stats.h"
 
 #include "xenia/base/assert.h"
 #include "xenia/base/math.h"
@@ -124,6 +125,8 @@ GraphicsUploadBufferPool::Page* GraphicsUploadBufferPool::Request(
         // Failed to create.
         return nullptr;
       }
+      nfsc_stats::upload_pages++;
+      nfsc_stats::upload_page_bytes += page_size_;
       writable_first_->last_submission_index_ = submission_index;
       writable_first_->next_ = nullptr;
       writable_last_ = writable_first_;

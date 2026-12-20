@@ -8,6 +8,7 @@
  */
 
 #include "xenia/gpu/texture_cache.h"
+#include "xenia/nfsc_stats.h"
 
 #include "xenia/base/clock.h"
 #include "xenia/base/cvar.h"
@@ -1105,6 +1106,8 @@ void TextureCache::UpdateTexturesTotalHostMemoryUsage(uint64_t add,
                                                       uint64_t subtract) {
   textures_total_host_memory_usage_ =
       textures_total_host_memory_usage_ - subtract + add;
+  nfsc_stats::texture_bytes = textures_total_host_memory_usage_;
+  nfsc_stats::texture_count = textures_.size();
   COUNT_profile_set("gpu/texture_cache/total_host_memory_usage_mb",
                     uint32_t((textures_total_host_memory_usage_ +
                               ((UINT32_C(1) << 20) - 1)) >>

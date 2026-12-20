@@ -8,6 +8,7 @@
  */
 
 #include "xenia/gpu/d3d12/d3d12_command_processor.h"
+#include "xenia/nfsc_stats.h"
 #include <chrono>
 #include <cstring>
 #include <sstream>
@@ -3494,6 +3495,7 @@ bool D3D12CommandProcessor::IssueCopy_ReadbackResolvePath() {
         rb.buffers[write_index]->Release();
       }
       rb.buffers[write_index] = buffer;
+      nfsc_stats::readback_bytes += size - rb.sizes[write_index];
       rb.sizes[write_index] = size;
     } else {
       XELOGE("Failed to create a {} MB readback buffer", size >> 20);
