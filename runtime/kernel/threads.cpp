@@ -158,8 +158,10 @@ namespace nfsc::kernel
         std::lock_guard lock(gContextsLock);
         auto it = gContexts.find(id);
         if (it == gContexts.end()) return "(unknown)";
-        char buf[16];
-        std::snprintf(buf, sizeof buf, "%08X", uint32_t(it->second->lr));
+        // ctr: the target of the last indirect call (bctrl), so a thread inside a virtual call shows it.
+        char buf[64];
+        std::snprintf(buf, sizeof buf, "[ctr %08X r3 %08X] %08X", uint32_t(it->second->ctr.u32), it->second->r3.u32,
+                      uint32_t(it->second->lr));
         return buf + guest::Backtrace(it->second->r1.u32, 12);
     }
 
