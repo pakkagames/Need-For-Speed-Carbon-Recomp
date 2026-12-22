@@ -33,6 +33,8 @@ namespace nfsc::kernel
     void ReportPositions();
     void StartChangeWatch();
     void StartSampler();
+    // Called at each swap with the frame time; logs the sampled chains of a frame of 250 ms or more.
+    void SamplerFrameEnd(double frameMs);
     void StartSnapshot();
 
     // Called by ExTerminateThread: unwinds the guest thread back to its host entry point.

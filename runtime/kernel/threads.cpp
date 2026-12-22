@@ -153,6 +153,28 @@ namespace nfsc::kernel
     // NFSC_SAMPLE_THREAD=id[,id...]: samples those threads' call chains every millisecond and, every
     // 10 s, logs each thread's most common chains (leaving out chains in NFSC_SAMPLE_SKIP, comma-
     // separated return addresses, such as a GPU wait), to see what looping threads spend time on.
+    // Samples since the last frame, for SamplerFrameEnd (a slow frame's dominant chains).
+    std::mutex gFrameSamplesLock;
+    std::unordered_map<uint32_t, std::unordered_map<std::string, uint32_t>> gFrameSamples;
+
+    void SamplerFrameEnd(double frameMs)
+    {
+        std::lock_guard lock(gFrameSamplesLock);
+        if (frameMs >= 250)
+        {
+            log("hitch: %.0f ms frame", frameMs);
+            for (auto& [id, chains] : gFrameSamples)
+            {
+                std::vector<std::pair<uint32_t, const std::string*>> top;
+                for (auto& [chain, n] : chains) top.push_back({ n, &chain });
+                std::sort(top.begin(), top.end(), [](auto& a, auto& b) { return a.first > b.first; });
+                for (size_t i = 0; i < top.size() && i < 3; i++)
+                    log("hitch:   thread %u %4u x %s", id, top[i].first, top[i].second->c_str());
+            }
+        }
+        gFrameSamples.clear();
+    }
+
     void StartSampler()
     {
         const char* text = std::getenv("NFSC_SAMPLE_THREAD");
@@ -192,6 +214,13 @@ namespace nfsc::kernel
                         char buf[16];
                         std::snprintf(buf, sizeof buf, "%08X", uint32_t(it->second->lr));
                         std::string chain = buf + guest::Backtrace(it->second->r1.u32, 10);
+                        if (id < 64)
+                            if (const char* in = importstats::gCurrentImport[id].load(std::memory_order_relaxed))
+                                chain = std::string("[") + in + "] " + chain;
+                        {
+                            std::lock_guard frameLock(gFrameSamplesLock);
+                            gFrameSamples[id][chain]++;
+                        }
                         bool skipped = false;
                         for (auto& k : skip) if (chain.find(k) != std::string::npos) { skipped = true; break; }
                         counts[id][skipped ? std::string("(skipped)") : chain]++;
