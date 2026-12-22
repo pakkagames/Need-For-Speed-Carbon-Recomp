@@ -162,7 +162,11 @@ namespace nfsc::kernel
 
     void SamplerFrameEnd(double frameMs)
     {
-        std::lock_guard lock(gFrameSamplesLock);
+        std::unordered_map<uint32_t, std::unordered_map<std::string, uint32_t>> frame;
+        {
+            std::lock_guard lock(gFrameSamplesLock);
+            frame.swap(gFrameSamples);
+        }
         static uint64_t lastTicks = 0, lastFaults = 0, lastFaultNs = 0;
         uint64_t ticks = gSamplerTicks.load(), faults, faultNs;
         gpu::d3d12::FaultTotals(faults, faultNs);
@@ -172,7 +176,7 @@ namespace nfsc::kernel
             log("hitch: %.0f ms frame: %llu sampler ticks, %llu watched-memory faults taking %.0f ms", frameMs,
                 (unsigned long long)(ticks - lastTicks), (unsigned long long)(faults - lastFaults),
                 double(faultNs - lastFaultNs) / 1e6);
-            for (auto& [id, chains] : gFrameSamples)
+            for (auto& [id, chains] : frame)
             {
                 std::vector<std::pair<uint32_t, const std::string*>> top;
                 for (auto& [chain, n] : chains) top.push_back({ n, &chain });
@@ -181,7 +185,6 @@ namespace nfsc::kernel
                     log("hitch:   thread %u %4u x %s", id, top[i].first, top[i].second->c_str());
             }
         }
-        gFrameSamples.clear();
         lastTicks = ticks; lastFaults = faults; lastFaultNs = faultNs;
     }
 
@@ -216,6 +219,7 @@ namespace nfsc::kernel
             {
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 gSamplerTicks++;
+                std::vector<std::pair<uint32_t, std::string>> frameBatch;
                 {
                     std::lock_guard lock(gContextsLock);
                     for (uint32_t id : ids)
@@ -228,14 +232,18 @@ namespace nfsc::kernel
                         if (id < 64)
                             if (const char* in = importstats::gCurrentImport[id].load(std::memory_order_relaxed))
                                 chain = std::string("[") + in + "] " + chain;
-                        {
-                            std::lock_guard frameLock(gFrameSamplesLock);
-                            gFrameSamples[id][chain]++;
-                        }
+                        frameBatch.push_back({ id, chain });
                         bool skipped = false;
                         for (auto& k : skip) if (chain.find(k) != std::string::npos) { skipped = true; break; }
                         counts[id][skipped ? std::string("(skipped)") : chain]++;
                     }
+                }
+                // Into the per-frame samples outside the contexts lock, and never waiting on the hitch log.
+                if (!frameBatch.empty())
+                {
+                    std::unique_lock frameLock(gFrameSamplesLock, std::try_to_lock);
+                    if (frameLock.owns_lock())
+                        for (auto& [id, chain] : frameBatch) gFrameSamples[id][chain]++;
                 }
                 if (std::chrono::steady_clock::now() - last < std::chrono::seconds(10)) continue;
                 last = std::chrono::steady_clock::now();
