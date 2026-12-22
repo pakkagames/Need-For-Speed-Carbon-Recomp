@@ -161,10 +161,18 @@ namespace
     // each of ~250 contexts in a row) steps aside while one waits: std::mutex is not fair, and a game
     // thread could otherwise lose every handoff for 300 ms (while holding the game's audio lock).
     std::atomic<int> gXmaImportWaiters{ 0 };
+    // Longest time gXmaLock was held, by holder kind (logged with the xma report).
+    std::atomic<uint64_t> gXmaHoldImportUs{ 0 }, gXmaHoldSweepUs{ 0 };
+    inline void noteMax(std::atomic<uint64_t>& m, uint64_t v) { if (v > m.load(std::memory_order_relaxed)) m.store(v, std::memory_order_relaxed); }
     struct XmaImportLock
     {
         std::unique_lock<std::mutex> lock;
-        XmaImportLock() : lock((gXmaImportWaiters++, gXmaLock)) { gXmaImportWaiters--; }
+        std::chrono::steady_clock::time_point held;
+        XmaImportLock() : lock((gXmaImportWaiters++, gXmaLock)), held(std::chrono::steady_clock::now()) { gXmaImportWaiters--; }
+        ~XmaImportLock()
+        {
+            noteMax(gXmaHoldImportUs, uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - held).count()));
+        }
     };
 
     // The game's audio thread polls the XMA query imports in a tight loop while it waits for the decoder
@@ -389,6 +397,11 @@ namespace
                 if (ms > longestPassMs) longestPassMs = ms;
             }
             std::lock_guard lock(gXmaLock);  // for the decoder sweep and the report below
+            struct SweepTimer
+            {
+                std::chrono::steady_clock::time_point t = std::chrono::steady_clock::now();
+                ~SweepTimer() { noteMax(gXmaHoldSweepUs, uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t).count())); }
+            } sweepTimer;
             {
                 std::lock_guard stepLock(gXmaStepLock);
                 gXmaStep++;
@@ -428,8 +441,8 @@ namespace
                         field(d1, 31, 1) ? "valid" : "not valid", field(d0, 22, 5), guest::load32(c + 28),
                         field(d0, 27, 5), guest::load32(c + 36) & 31);
                 }
-                log("xma: %zu contexts; longest decode pass %.1f ms, longest single-context step %.1f ms (lock held)",
-                    gXma.size(), longestPassMs, longestStepMs);
+                log("xma: %zu contexts; longest decode pass %.1f ms, longest single-context step %.1f ms; lock held longest by a game call %.1f ms, by the sweep %.1f ms",
+                    gXma.size(), longestPassMs, longestStepMs, gXmaHoldImportUs.exchange(0) / 1000.0, gXmaHoldSweepUs.exchange(0) / 1000.0);
                 longestStepMs = longestPassMs = 0;
             }
         }
