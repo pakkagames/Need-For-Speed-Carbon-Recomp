@@ -528,8 +528,32 @@ PPC_FUNC(__imp__XMASetOutputBufferReadOffset)
     editContext(c, [&] { guest::store32(c + 36, withField(guest::load32(c + 36), 0, 5, ctx.r4.u32)); });
     ctx.r3.u64 = 0;
 }
-PPC_FUNC(__imp__XMAIsInputBuffer0Valid) { NFSC_IMPORT_CALL(XMAIsInputBuffer0Valid); ctx.r3.u64 = xmaPoll<0>(ctx.r3.u32, field(guest::load32(ctx.r3.u32), 20, 1)); }
-PPC_FUNC(__imp__XMAIsInputBuffer1Valid) { NFSC_IMPORT_CALL(XMAIsInputBuffer1Valid); ctx.r3.u64 = xmaPoll<1>(ctx.r3.u32, field(guest::load32(ctx.r3.u32), 21, 1)); }
+namespace
+{
+    // The game's mixer holds its audio lock and loops on "is this input buffer still in use?" until the
+    // XMA hardware has consumed it, then submits the next data. Real hardware consumes it at once; our
+    // decoder thread only steps every 2 ms over ~250 contexts, so the mixer held the lock for up to 1-2 s
+    // and the main loop waited on it (the race hitches). While the buffer is still valid, step that
+    // context's decoder right here.
+    uint32_t xmaInputValidNow(uint32_t context, int bit)
+    {
+        uint32_t valid = field(guest::load32(context), bit, 1);
+        if (!valid) return 0;
+#ifdef NFSC_HAVE_FFMPEG
+        std::lock_guard lock(gXmaLock);
+        auto it = gXma.find(context);
+        if (it != gXma.end() && it->second.enabled)
+        {
+            xmaDecodeStep(context, it->second);
+            valid = field(guest::load32(context), bit, 1);
+        }
+#endif
+        return valid;
+    }
+}
+
+PPC_FUNC(__imp__XMAIsInputBuffer0Valid) { NFSC_IMPORT_CALL(XMAIsInputBuffer0Valid); guest::setBase(base); ctx.r3.u64 = xmaPoll<0>(ctx.r3.u32, xmaInputValidNow(ctx.r3.u32, 20)); }
+PPC_FUNC(__imp__XMAIsInputBuffer1Valid) { NFSC_IMPORT_CALL(XMAIsInputBuffer1Valid); guest::setBase(base); ctx.r3.u64 = xmaPoll<1>(ctx.r3.u32, xmaInputValidNow(ctx.r3.u32, 21)); }
 PPC_FUNC(__imp__XMAIsOutputBufferValid) { NFSC_IMPORT_CALL(XMAIsOutputBufferValid); ctx.r3.u64 = xmaPoll<2>(ctx.r3.u32, field(guest::load32(ctx.r3.u32 + 4), 31, 1)); }
 PPC_FUNC(__imp__XMAGetOutputBufferReadOffset) { NFSC_IMPORT_CALL(XMAGetOutputBufferReadOffset); ctx.r3.u64 = xmaPoll<3>(ctx.r3.u32, guest::load32(ctx.r3.u32 + 36) & 31); }
 PPC_FUNC(__imp__XMAGetOutputBufferWriteOffset) { NFSC_IMPORT_CALL(XMAGetOutputBufferWriteOffset); ctx.r3.u64 = xmaPoll<4>(ctx.r3.u32, field(guest::load32(ctx.r3.u32), 27, 5)); }
