@@ -90,6 +90,7 @@ namespace nfsc
             if (record->ExceptionCode == 0xE06D7363)
                 return EXCEPTION_CONTINUE_SEARCH;
 
+            LogSync();
             log("crash: exception 0x%08lX at 0x%016llX", record->ExceptionCode, (unsigned long long)record->ExceptionAddress);
             if (record->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && record->NumberParameters >= 2)
             {
