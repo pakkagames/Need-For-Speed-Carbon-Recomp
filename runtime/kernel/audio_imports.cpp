@@ -396,6 +396,11 @@ namespace
                 double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - passStart).count();
                 if (ms > longestPassMs) longestPassMs = ms;
             }
+#ifdef NFSC_HAVE_FFMPEG
+            // Decoders the sweep retires: declared before the lock, so they're destroyed after it's
+            // released. Freeing them under the lock held it for 250-450 ms (game XMA calls waited).
+            std::vector<std::shared_ptr<XmaDecoder>> retired;
+#endif
             std::lock_guard lock(gXmaLock);  // for the decoder sweep and the report below
             struct SweepTimer
             {
@@ -419,7 +424,7 @@ namespace
                 for (auto& [c, st] : gXma)
                 {
                     if (!st.decoder) continue;
-                    if (now - st.lastDecode > std::chrono::seconds(10)) { st.decoder.reset(); freed++; }
+                    if (now - st.lastDecode > std::chrono::seconds(10)) { retired.push_back(std::move(st.decoder)); freed++; }
                     else live++;
                 }
                 static size_t peak = 0;
