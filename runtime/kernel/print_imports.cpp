@@ -160,7 +160,7 @@ PPC_FUNC(__imp__DbgPrint)
 {
     NFSC_IMPORT_CALL(DbgPrint);
     guest::setBase(base);
-    std::string text = format(guestString(ctx.r3.u32).c_str(), registerArgs(ctx, 1));
+    std::string text = ::format(guestString(ctx.r3.u32).c_str(), registerArgs(ctx, 1));
     while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
     log("game: %s", text.c_str());
     ctx.r3.u64 = 0;
@@ -171,7 +171,7 @@ PPC_FUNC(__imp__sprintf)
 {
     NFSC_IMPORT_CALL(sprintf);
     guest::setBase(base);
-    std::string text = format(guestString(ctx.r4.u32).c_str(), registerArgs(ctx, 2));
+    std::string text = ::format(guestString(ctx.r4.u32).c_str(), registerArgs(ctx, 2));
     writeOut(ctx.r3.u32, text);
     ctx.r3.u64 = uint32_t(text.size());
 }
@@ -181,7 +181,7 @@ PPC_FUNC(__imp__vsprintf)
 {
     NFSC_IMPORT_CALL(vsprintf);
     guest::setBase(base);
-    std::string text = format(guestString(ctx.r4.u32).c_str(), vaListArgs(ctx.r5.u32));
+    std::string text = ::format(guestString(ctx.r4.u32).c_str(), vaListArgs(ctx.r5.u32));
     writeOut(ctx.r3.u32, text);
     ctx.r3.u64 = uint32_t(text.size());
 }
@@ -192,7 +192,7 @@ PPC_FUNC(__imp___vsnprintf)
 {
     NFSC_IMPORT_CALL(_vsnprintf);
     guest::setBase(base);
-    std::string text = format(guestString(ctx.r5.u32).c_str(), vaListArgs(ctx.r6.u32));
+    std::string text = ::format(guestString(ctx.r5.u32).c_str(), vaListArgs(ctx.r6.u32));
     uint32_t count = ctx.r4.u32;
     writeOut(ctx.r3.u32, text, count);
     ctx.r3.u64 = text.size() > count ? uint64_t(int64_t(-1)) : uint32_t(text.size());
