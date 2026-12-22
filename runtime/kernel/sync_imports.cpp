@@ -43,6 +43,7 @@ namespace
     {
         std::atomic<uint32_t> next_{ 0 }, serving_{ 0 };
         std::atomic<uint32_t> owner_{ 0 };
+        std::atomic<uint32_t> ownerGuest_{ 0 };  // guest thread id of the holder, for the long-wait log
         uint32_t depth_ = 0;
 
         static uint32_t self()
@@ -53,14 +54,31 @@ namespace
         }
 
     public:
-        void lock()
+        void lock(uint32_t address = 0)
         {
             uint32_t me = self();
             if (owner_.load(std::memory_order_relaxed) == me) { depth_++; return; }
             uint32_t ticket = next_.fetch_add(1, std::memory_order_relaxed);
+            std::chrono::steady_clock::time_point start{};
+            bool reported = false;
             for (uint32_t spins = 0; serving_.load(std::memory_order_acquire) != ticket; spins++)
-                if (spins >= 64) std::this_thread::yield();
+            {
+                if (spins < 64) continue;
+                std::this_thread::yield();
+                // Every 4096 yields, check how long this has waited; past 200 ms, say who holds it.
+                if ((spins & 4095) != 64 || reported) continue;
+                auto now = std::chrono::steady_clock::now();
+                if (start == std::chrono::steady_clock::time_point{}) { start = now; continue; }
+                if (now - start < std::chrono::milliseconds(200)) continue;
+                reported = true;
+                uint32_t holder = ownerGuest_.load(std::memory_order_relaxed);
+                static std::atomic<int> logged{ 0 };
+                if (logged++ < 200)
+                    log("lock 0x%08X: guest thread %u waiting 200+ ms; held by guest thread %u at %s", address,
+                        importstats::tGuestThread, holder, holder ? DescribeGuestThread(holder).c_str() : "(host)");
+            }
             owner_.store(me, std::memory_order_relaxed);
+            ownerGuest_.store(importstats::tGuestThread, std::memory_order_relaxed);
             depth_ = 1;
         }
         bool try_lock()
@@ -71,6 +89,7 @@ namespace
             uint32_t expected = serving;
             if (!next_.compare_exchange_strong(expected, serving + 1, std::memory_order_acquire)) return false;
             owner_.store(me, std::memory_order_relaxed);
+            ownerGuest_.store(importstats::tGuestThread, std::memory_order_relaxed);
             depth_ = 1;
             return true;
         }
@@ -412,7 +431,7 @@ PPC_FUNC(__imp__RtlInitializeCriticalSection)
 PPC_FUNC(__imp__RtlEnterCriticalSection)
 {
     NFSC_IMPORT_CALL(RtlEnterCriticalSection);
-    lockFor(ctx.r3.u32).lock();
+    lockFor(ctx.r3.u32).lock(ctx.r3.u32);
 }
 
 PPC_FUNC(__imp__RtlLeaveCriticalSection)
