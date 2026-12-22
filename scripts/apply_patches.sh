@@ -3,7 +3,7 @@
 # Run from the repo root before building the tools:  sh scripts/apply_patches.sh
 set -e
 cd "$(dirname "$0")/../tools/XenonRecomp"
-for p in ../../patches/*.patch; do
+for p in ../../patches/xenonrecomp-*.patch; do
     if git apply --reverse --check "$p" 2>/dev/null; then
         echo "already applied: $p"
     else
