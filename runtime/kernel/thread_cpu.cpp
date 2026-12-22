@@ -4,6 +4,9 @@
 #include "../log.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <thread>
 #include <cstdint>
 #include <cstdio>
 #include <mutex>
@@ -36,8 +39,34 @@ namespace nfsc::kernel
         }
     }
 
+    namespace
+    {
+        // Watchdog: a thread that only sleeps 1 ms at a time and records its longest wake-up delay.
+        // It touches no game locks, so a long delay means the whole process (or machine) stalled.
+        std::atomic<uint64_t> gWatchdogMaxUs{ 0 };
+        void startWatchdog()
+        {
+            static bool started = false;
+            if (started) return;
+            started = true;
+            std::thread([] {
+                SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
+                for (;;)
+                {
+                    auto t0 = std::chrono::steady_clock::now();
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                    uint64_t us = uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count());
+                    uint64_t m = gWatchdogMaxUs.load(std::memory_order_relaxed);
+                    if (us > m) gWatchdogMaxUs.store(us, std::memory_order_relaxed);
+                }
+            }).detach();
+        }
+        uint64_t fileTime(const FILETIME& f) { return (uint64_t(f.dwHighDateTime) << 32) | f.dwLowDateTime; }
+    }
+
     void NoteGuestThread(uint32_t guestId)
     {
+        startWatchdog();
         std::lock_guard lock(gLock);
         gGuestIds[GetCurrentThreadId()] = guestId;
     }
@@ -76,6 +105,18 @@ namespace nfsc::kernel
             text += buf;
         }
         log("cpu: %.0f%% of one core in total; busiest threads:%s", total, text.c_str());
+        // Whole machine: busy share of all cores since the last report, and the watchdog's worst delay.
+        static uint64_t lastIdle = 0, lastKernel = 0, lastUser = 0;
+        FILETIME idleT, kernelT, userT;
+        if (GetSystemTimes(&idleT, &kernelT, &userT))
+        {
+            uint64_t idle = fileTime(idleT), kernel = fileTime(kernelT), user = fileTime(userT);
+            uint64_t busy = (kernel - lastKernel) + (user - lastUser) - (idle - lastIdle), all = (kernel - lastKernel) + (user - lastUser);
+            if (lastKernel && all)
+                log("cpu: machine %.0f%% busy (all cores); watchdog's longest 1 ms sleep took %.1f ms",
+                    100.0 * double(busy) / double(all), double(gWatchdogMaxUs.exchange(0)) / 1000.0);
+            lastIdle = idle; lastKernel = kernel; lastUser = user;
+        }
     }
 }
 #else
