@@ -353,9 +353,22 @@ namespace
         for (;;)
         {
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
-            std::lock_guard lock(gXmaLock);
-            for (auto& [c, st] : gXma)
-                if (st.enabled) xmaDecodeStep(c, st);
+            // Lock per context, not for the whole pass: a pass over ~250 contexts held the lock for up
+            // to 300 ms, so the game's audio thread waited that long in XMADisableContext while holding
+            // its own audio lock, and the main loop waited on that lock (the race hitches).
+            std::vector<uint32_t> enabled;
+            {
+                std::lock_guard lock(gXmaLock);
+                for (auto& [c, st] : gXma)
+                    if (st.enabled) enabled.push_back(c);
+            }
+            for (uint32_t c : enabled)
+            {
+                std::lock_guard lock(gXmaLock);
+                auto it = gXma.find(c);
+                if (it != gXma.end() && it->second.enabled) xmaDecodeStep(c, it->second);
+            }
+            std::lock_guard lock(gXmaLock);  // for the decoder sweep and the report below
             {
                 std::lock_guard stepLock(gXmaStepLock);
                 gXmaStep++;
