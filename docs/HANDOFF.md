@@ -17,8 +17,11 @@
   - NtSetTimerEx reads the period from r9 (this was the thread leak).
   - NetDll_WSAWaitForMultipleEvents no longer spins.
 
+## CI
+- `.github/workflows/build.yml`: pushes run only the Linux job and skip docs-only changes; Windows runs on PRs and manual runs (Actions > build > Run workflow). Newer pushes cancel older runs.
+
 ## Next
-1. Race memory growth, found: it's FFmpeg's XMA2 decoder, one per XMA context (a HeapAlloc import-table hook traced the 3744071 B blocks to avcodec_alloc_context3 and the 131143 B ones to avcodec_open2's audio FIFOs). Each decoder is about 6 MB because FFmpeg allocates state and FIFOs for 8 streams (XMA_MAX_STREAMS) though a context uses 1. The game keeps 256 contexts and about 200 are fed at once in the race, so growth is bounded at about 1.5 GB, not a true leak. `xmaThread` now frees decoders idle for 10 s. Real fix: build FFmpeg with XMA_MAX_STREAMS 1 (we download BtbN's prebuilt LGPL DLLs today), or write our own XMA decoder as Xenia canary does.
+1. Race memory growth: FIXED. It was FFmpeg's XMA2 decoder, one per XMA context (about 250 live in the race), each about 6 MB because FFmpeg sized it for 8 streams. `scripts/build-ffmpeg-xma.sh` cross-builds avcodec-63.dll/avutil-61.dll (mingw, XMA2 decoder only, `patches/ffmpeg/xma-one-stream.patch`) from the same commit as BtbN's build (bd505dec27). The PC keeps them in `toolsfmpeg-xma\` and nfsc-build.ps1 copies them over BtbN's. Race now: process heap about 121 MB (was 1.6 GB and climbing), private memory flat at about 1.6 GB. If BtbN's build is re-downloaded, rebuild the DLLs from its new commit (headers and DLLs must match). `xmaThread` also frees decoders idle for 10 s.
 2. The audio thread spins on XMAIsInputBuffer0Valid and XMAGetOutputBuffer*Offset; it could yield.
 3. Race fps is still low: profile it.
 4. Re-time `NFSC_AUTO_INPUT` in `run-env.txt` (the race starts earlier now).
