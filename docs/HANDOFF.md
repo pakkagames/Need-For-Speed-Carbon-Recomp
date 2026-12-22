@@ -22,7 +22,7 @@
 
 ## Next
 1. Race memory growth: FIXED. It was FFmpeg's XMA2 decoder, one per XMA context (about 250 live in the race), each about 6 MB because FFmpeg sized it for 8 streams. `scripts/build-ffmpeg-xma.sh` cross-builds avcodec-63.dll/avutil-61.dll (mingw, XMA2 decoder only, `patches/ffmpeg/xma-one-stream.patch`) from the same commit as BtbN's build (bd505dec27). The PC keeps them in `toolsfmpeg-xma\` and nfsc-build.ps1 copies them over BtbN's. Race now: process heap about 121 MB (was 1.6 GB and climbing), private memory flat at about 1.6 GB. If BtbN's build is re-downloaded, rebuild the DLLs from its new commit (headers and DLLs must match). `xmaThread` also frees decoders idle for 10 s.
-2. The audio thread spins on XMAIsInputBuffer0Valid and XMAGetOutputBuffer*Offset; it could yield.
-3. Race fps is still low: profile it.
+2. Audio thread spin: FIXED. The XMA query imports (`xmaPoll` in audio_imports.cpp) make a thread that gets the same answer 16 times in a row wait up to 2 ms for xmaThread's next step. Race polls went from about 1.4 million to about 13,000 per 10 s. The next spinner is KeDelayExecutionThread at about 290,000 calls per 10 s.
+3. Race fps: profile it. A coarse count from the "frame N presented" log (every 300 frames) suggests about 30 fps after the audio fix (was 13-19); add a real fps counter first.
 4. Re-time `NFSC_AUTO_INPUT` in `run-env.txt` (the race starts earlier now).
 5. Stage 5: make D3D12 the default.
