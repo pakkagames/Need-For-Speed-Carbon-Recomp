@@ -13,6 +13,8 @@ namespace nfsc::importstats
         std::atomic<uint64_t> calls{0};
         // Time spent inside the import: by guest thread 1 (the main thread), thread 2, and any other.
         std::atomic<uint64_t> ns[3]{};
+        // The longest single call in the current 10 s window, per the same thread groups.
+        std::atomic<uint64_t> maxNs[3]{};
         Counter* next;
         explicit Counter(const char* n);
     };
@@ -29,7 +31,11 @@ namespace nfsc::importstats
         ~Scope()
         {
             uint64_t ns = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count());
-            counter.ns[tGuestThread == 1 ? 0 : tGuestThread == 2 ? 1 : 2].fetch_add(ns, std::memory_order_relaxed);
+            int group = tGuestThread == 1 ? 0 : tGuestThread == 2 ? 1 : 2;
+            counter.ns[group].fetch_add(ns, std::memory_order_relaxed);
+            // Cheap: one relaxed load; a store only when this call is a new maximum.
+            if (ns > counter.maxNs[group].load(std::memory_order_relaxed))
+                counter.maxNs[group].store(ns, std::memory_order_relaxed);
         }
     };
 }

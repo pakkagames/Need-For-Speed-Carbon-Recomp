@@ -70,6 +70,19 @@ namespace nfsc::importstats
                     }
                     static const char* who[3] = { "thread 1", "thread 2", "other threads" };
                     if (!text.empty()) log("import time in the last 10 s, %s:%s", who[t], text.c_str());
+                    // Single calls of 100 ms or more: what a thread was blocked in during a hitch.
+                    std::string longest;
+                    for (Counter* c = gHead.load(); c; c = c->next)
+                    {
+                        uint64_t m = c->maxNs[t].exchange(0, std::memory_order_relaxed);
+                        if (m >= 100000000)
+                        {
+                            char buf[96];
+                            std::snprintf(buf, sizeof buf, " %s=%.0fms", c->name, double(m) / 1e6);
+                            longest += buf;
+                        }
+                    }
+                    if (!longest.empty()) log("longest import calls in the last 10 s, %s:%s", who[t], longest.c_str());
                 }
             }
         }).detach();
