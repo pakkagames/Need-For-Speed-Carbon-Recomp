@@ -1,0 +1,13 @@
+diff --git a/libavcodec/wmaprodec.c b/libavcodec/wmaprodec.c
+index dd33c56..8d9c990 100644
+--- a/libavcodec/wmaprodec.c
++++ b/libavcodec/wmaprodec.c
+@@ -115,7 +115,7 @@
+ #define MAX_SUBFRAMES  32                                    ///< max number of subframes per channel
+ #define MAX_BANDS      29                                    ///< max number of scale factor bands
+ #define MAX_FRAMESIZE  32768                                 ///< maximum compressed frame size
+-#define XMA_MAX_STREAMS         8
++#define XMA_MAX_STREAMS         1  /* nfsc: Xbox 360 XMA2 contexts are one stream; 8 made each decoder ~6 MB */
+ #define XMA_MAX_CHANNELS_STREAM 2
+ #define XMA_MAX_CHANNELS        (XMA_MAX_STREAMS * XMA_MAX_CHANNELS_STREAM)
+ 

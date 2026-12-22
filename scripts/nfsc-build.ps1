@@ -206,6 +206,13 @@ try {
     Run "ninja" @("-C", $build, "nfsc")
     # FFmpeg's DLLs next to nfsc.exe.
     Get-ChildItem -Path (Join-Path $ffmpegDir "bin") -Filter *.dll | ForEach-Object { Copy-Item $_.FullName $build -Force }
+    # Patched avcodec/avutil (XMA2 decoder with one stream, ~0.5 MB a decoder instead of ~6 MB; built by
+    # scripts/build-ffmpeg-xma.sh from the same FFmpeg commit) replace BtbN's when present.
+    $ffmpegXma = Join-Path $Tools "ffmpeg-xma"
+    if (Test-Path (Join-Path $ffmpegXma "avcodec-63.dll")) {
+        Get-ChildItem -Path $ffmpegXma -Filter *.dll | ForEach-Object { Copy-Item $_.FullName $build -Force }
+        Add-Content $Log "FFmpeg: using the patched XMA2 DLLs from $ffmpegXma"
+    }
 
     # ---- 5b. The Direct3D 12 renderer library (work in progress): built when run-env.txt asks for it.
     # Its errors go to nfsc-d3d12-build.log and do not stop the run; NFSC_D3D12_ONLY=1 skips the game run.
