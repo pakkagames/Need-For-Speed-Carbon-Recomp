@@ -105,7 +105,10 @@ namespace nfsc::gpu::d3d12
         }
         // Resolves are copied back to guest memory too, so frames can be saved from the front buffer
         // (and for games that read their render targets with the CPU).
-        xe::gpu::SetReadbackResolveMode("full");
+        // NFSC_READBACK_RESOLVE=fast reads them back a frame late without waiting for the GPU; none skips it.
+        const char* readback = std::getenv("NFSC_READBACK_RESOLVE");
+        xe::gpu::SetReadbackResolveMode(readback && *readback ? readback : "full");
+        log("d3d12: resolve readback %s", readback && *readback ? readback : "full");
         gMemory = std::make_unique<xe::Memory>(guest::base(), std::getenv("NFSC_GPU_PROTECTED_VIEW") ? nullptr : nfsc::HostPhysicalView());
         gProcessor = std::make_unique<xe::cpu::Processor>(gMemory.get());
         gKernel = std::make_unique<xe::kernel::KernelState>(gMemory.get(), onInterrupt, nullptr);
