@@ -9,6 +9,8 @@
 
 #include <chrono>
 #include <mutex>
+#include <atomic>
+#include <shared_mutex>
 #include <thread>
 #include <unordered_map>
 
@@ -33,16 +35,68 @@ namespace
         return true;
     }
 
-    // Host mutexes behind RTL_CRITICAL_SECTIONs and spin locks, keyed by guest address.
-    std::mutex gLockTableLock;
-    std::unordered_map<uint32_t, std::recursive_mutex*> gLocks;
-
-    std::recursive_mutex& lockFor(uint32_t address)
+    // A fair (first come, first served) recursive lock. std::recursive_mutex on Windows lets a thread
+    // that releases and re-takes a lock win again and again, which starved the main loop of a game
+    // lock for 0.4-1 s at a time (the race hitches); the Xbox 360 hands a critical section to its
+    // waiters in order.
+    class FairLock
     {
-        std::lock_guard lock(gLockTableLock);
+        std::atomic<uint32_t> next_{ 0 }, serving_{ 0 };
+        std::atomic<uint32_t> owner_{ 0 };
+        uint32_t depth_ = 0;
+
+        static uint32_t self()
+        {
+            static std::atomic<uint32_t> ids{ 0 };
+            thread_local uint32_t id = ++ids;
+            return id;
+        }
+
+    public:
+        void lock()
+        {
+            uint32_t me = self();
+            if (owner_.load(std::memory_order_relaxed) == me) { depth_++; return; }
+            uint32_t ticket = next_.fetch_add(1, std::memory_order_relaxed);
+            for (uint32_t spins = 0; serving_.load(std::memory_order_acquire) != ticket; spins++)
+                if (spins >= 64) std::this_thread::yield();
+            owner_.store(me, std::memory_order_relaxed);
+            depth_ = 1;
+        }
+        bool try_lock()
+        {
+            uint32_t me = self();
+            if (owner_.load(std::memory_order_relaxed) == me) { depth_++; return true; }
+            uint32_t serving = serving_.load(std::memory_order_acquire);
+            uint32_t expected = serving;
+            if (!next_.compare_exchange_strong(expected, serving + 1, std::memory_order_acquire)) return false;
+            owner_.store(me, std::memory_order_relaxed);
+            depth_ = 1;
+            return true;
+        }
+        void unlock()
+        {
+            if (--depth_ > 0) return;
+            owner_.store(0, std::memory_order_relaxed);
+            serving_.fetch_add(1, std::memory_order_release);
+        }
+    };
+
+    // Host locks behind RTL_CRITICAL_SECTIONs and spin locks, keyed by guest address.
+    std::shared_mutex gLockTableLock;
+    std::unordered_map<uint32_t, FairLock*> gLocks;
+
+    FairLock& lockFor(uint32_t address)
+    {
+        {
+            std::shared_lock lock(gLockTableLock);
+            auto it = gLocks.find(address);
+            if (it != gLocks.end()) return *it->second;
+        }
+        std::unique_lock lock(gLockTableLock);
         auto& m = gLocks[address];
         if (!m)
-            m = new std::recursive_mutex();  // never freed: critical sections live as long as the game
+            m = new FairLock();  // never freed: critical sections live as long as the game
         return *m;
     }
 }
