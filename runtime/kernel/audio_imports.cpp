@@ -157,6 +157,16 @@ namespace
     std::mutex gXmaLock;
     std::map<uint32_t, XmaState> gXma;  // by context address
 
+    // Game-side XMA calls take gXmaLock through this, so the decoder thread (which re-takes the lock for
+    // each of ~250 contexts in a row) steps aside while one waits: std::mutex is not fair, and a game
+    // thread could otherwise lose every handoff for 300 ms (while holding the game's audio lock).
+    std::atomic<int> gXmaImportWaiters{ 0 };
+    struct XmaImportLock
+    {
+        std::unique_lock<std::mutex> lock;
+        XmaImportLock() : lock((gXmaImportWaiters++, gXmaLock)) { gXmaImportWaiters--; }
+    };
+
     // The game's audio thread polls the XMA query imports in a tight loop while it waits for the decoder
     // (1.4 million calls of each per 10 s in the race). xmaThread bumps gXmaStep after every step; a
     // thread that keeps getting the same answer from a query waits for the next step instead of spinning.
@@ -366,6 +376,7 @@ namespace
             auto passStart = std::chrono::steady_clock::now();
             for (uint32_t c : enabled)
             {
+                while (gXmaImportWaiters.load(std::memory_order_relaxed) > 0) std::this_thread::yield();
                 std::lock_guard lock(gXmaLock);
                 auto it = gXma.find(c);
                 auto t0 = std::chrono::steady_clock::now();
@@ -432,7 +443,7 @@ namespace
 
     template<class F> void editContext(uint32_t c, F&& f)
     {
-        std::lock_guard lock(gXmaLock);
+        XmaImportLock lock;
         f();
     }
 }
@@ -447,7 +458,7 @@ PPC_FUNC(__imp__XMACreateContext)
     uint32_t context = kernel::AllocateObject(kXmaContextSize);
     std::memset(base + context, 0, kXmaContextSize);
     {
-        std::lock_guard lock(gXmaLock);
+        XmaImportLock lock;
         gXma[context] = XmaState{};
     }
     startXma();
@@ -490,7 +501,7 @@ PPC_FUNC(__imp__XMAInitializeContext)
 PPC_FUNC(__imp__XMAReleaseContext)
 {
     NFSC_IMPORT_CALL(XMAReleaseContext);
-    std::lock_guard lock(gXmaLock);
+    XmaImportLock lock;
     gXma.erase(ctx.r3.u32);
     ctx.r3.u64 = 0;
 }
@@ -540,7 +551,7 @@ namespace
         uint32_t valid = field(guest::load32(context), bit, 1);
         if (!valid) return 0;
 #ifdef NFSC_HAVE_FFMPEG
-        std::lock_guard lock(gXmaLock);
+        XmaImportLock lock;
         auto it = gXma.find(context);
         if (it != gXma.end() && it->second.enabled)
         {
