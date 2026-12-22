@@ -17,13 +17,18 @@
   - NtSetTimerEx reads the period from r9 (this was the thread leak).
   - NetDll_WSAWaitForMultipleEvents no longer spins.
 
+## Lessons (2026-12-22)
+- Going back to an older commit doesn't rebuild on the PC: `git archive` stamps files with the commit time, so ninja sees sources older than the objects. To test an old state, make a new commit (for example `git revert --no-commit ...` on a scratch branch).
+- Don't add per-import bookkeeping shared between threads (an atomic "current import" per thread plus a per-frame hitch sampler): it slowed the race from 35-50 fps to 2-20 fps (reverted, A/B tested). Per-import timing with only per-counter atomics (import_stats.h Scope) was fine.
+- GPU-side stalls measured (d3d12 "stalls" line): GPU waits, texture creation, texture loads and resolve waits are all under 0.2 ms each, so the hitches aren't there. Watched-memory faults cost about 1 ms per hitch frame.
+
 ## CI
 - `.github/workflows/build.yml`: pushes run only the Linux job and skip docs-only changes; Windows runs on PRs and manual runs (Actions > build > Run workflow). Newer pushes cancel older runs.
 
 ## Next
 1. Race memory growth: FIXED. It was FFmpeg's XMA2 decoder, one per XMA context (about 250 live in the race), each about 6 MB because FFmpeg sized it for 8 streams. `scripts/build-ffmpeg-xma.sh` cross-builds avcodec-63.dll/avutil-61.dll (mingw, XMA2 decoder only, `patches/ffmpeg/xma-one-stream.patch`) from the same commit as BtbN's build (bd505dec27). The PC keeps them in `toolsfmpeg-xma\` and nfsc-build.ps1 copies them over BtbN's. Race now: process heap about 121 MB (was 1.6 GB and climbing), private memory flat at about 1.6 GB. If BtbN's build is re-downloaded, rebuild the DLLs from its new commit (headers and DLLs must match). `xmaThread` also frees decoders idle for 10 s.
 2. Audio thread spin: FIXED. The XMA query imports (`xmaPoll` in audio_imports.cpp) make a thread that gets the same answer 16 times in a row wait up to 2 ms for xmaThread's next step. Race polls went from about 1.4 million to about 13,000 per 10 s. The next spinner is KeDelayExecutionThread at about 290,000 calls per 10 s.
-3. Race fps, in progress. Logged every 10 s: `gpu: N fps` (with the slowest frame) and `cpu:` (per-thread CPU, guest threads by id). Race: about 30 fps, steady over 2 min, with one 300-800 ms hitch in most 10 s windows. Menus: 45-55 fps. No thread is maxed (guest1, the main thread, 55-75%; guest2 25-45%; total about 1.5-2 cores), so frames wait on something rather than doing work.
+3. Race fps, in progress. Latest good run (589e8c3 tree): late race 35-50 fps with hitches up to 1.7 s. Logged every 10 s: `gpu: N fps` (with the slowest frame) and `cpu:` (per-thread CPU, guest threads by id). Race: about 30 fps, steady over 2 min, with one 300-800 ms hitch in most 10 s windows. Menus: 45-55 fps. No thread is maxed (guest1, the main thread, 55-75%; guest2 25-45%; total about 1.5-2 cores), so frames wait on something rather than doing work.
    - Colors: the D3D12 window ignored the swap texture's red/blue swizzle (the raw copy drops the SRV mapping). Fixed: bit 8 of the format passed to ShowHostFrame.
    - Xenia's shader/pipeline storage is now on (nfsc-data/shader-cache). It didn't remove the hitches, so they're probably not pipeline compiles; check that pipelines are really stored (the "pipelines" stat reads 0 after a cached start).
    - `NFSC_READBACK_RESOLVE=fast` (default `full`): about the same fps, and one run crashed (guest store in sub_822C9850 to unmapped physical 0xAC976394, near race end). Left on full. The crash isn't proven to be caused by fast mode (seen once).
