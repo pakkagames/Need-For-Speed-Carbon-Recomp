@@ -30,6 +30,7 @@ extern "C"
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <condition_variable>
 #include <thread>
 
 using namespace nfsc;
@@ -155,6 +156,32 @@ namespace
     }
     std::mutex gXmaLock;
     std::map<uint32_t, XmaState> gXma;  // by context address
+
+    // The game's audio thread polls the XMA query imports in a tight loop while it waits for the decoder
+    // (1.4 million calls of each per 10 s in the race). xmaThread bumps gXmaStep after every step; a
+    // thread that keeps getting the same answer from a query waits for the next step instead of spinning.
+    std::mutex gXmaStepLock;
+    std::condition_variable gXmaStepCv;
+    std::atomic<uint64_t> gXmaStep{ 0 };
+
+    template<int Query> uint64_t xmaPoll(uint32_t context, uint64_t value)
+    {
+        thread_local uint32_t lastContext[8] = {}, same = 0;
+        thread_local uint64_t lastValue[8] = {};
+        if (lastContext[Query] == context && lastValue[Query] == value) same++;
+        else same = 0;
+        lastContext[Query] = context;
+        lastValue[Query] = value;
+        if (same >= 16)
+        {
+            // Wait (at most 2 ms) for the decoder to step; the caller reads the context again next time.
+            uint64_t step = gXmaStep.load();
+            std::unique_lock lock(gXmaStepLock);
+            gXmaStepCv.wait_for(lock, std::chrono::milliseconds(2), [&] { return gXmaStep.load() != step; });
+            same = 0;
+        }
+        return value;
+    }
 
 #ifdef NFSC_HAVE_FFMPEG
     bool xmaDecodeReal(uint32_t c, XmaState& st)
@@ -329,6 +356,11 @@ namespace
             std::lock_guard lock(gXmaLock);
             for (auto& [c, st] : gXma)
                 if (st.enabled) xmaDecodeStep(c, st);
+            {
+                std::lock_guard stepLock(gXmaStepLock);
+                gXmaStep++;
+            }
+            gXmaStepCv.notify_all();
 #ifdef NFSC_HAVE_FFMPEG
             // Free the decoders of contexts that have decoded nothing for 10 s (a finished or paused
             // sound). One that starts again reopens its decoder at the next packet.
@@ -472,11 +504,11 @@ PPC_FUNC(__imp__XMASetOutputBufferReadOffset)
     editContext(c, [&] { guest::store32(c + 36, withField(guest::load32(c + 36), 0, 5, ctx.r4.u32)); });
     ctx.r3.u64 = 0;
 }
-PPC_FUNC(__imp__XMAIsInputBuffer0Valid) { NFSC_IMPORT_CALL(XMAIsInputBuffer0Valid); ctx.r3.u64 = field(guest::load32(ctx.r3.u32), 20, 1); }
-PPC_FUNC(__imp__XMAIsInputBuffer1Valid) { NFSC_IMPORT_CALL(XMAIsInputBuffer1Valid); ctx.r3.u64 = field(guest::load32(ctx.r3.u32), 21, 1); }
-PPC_FUNC(__imp__XMAIsOutputBufferValid) { NFSC_IMPORT_CALL(XMAIsOutputBufferValid); ctx.r3.u64 = field(guest::load32(ctx.r3.u32 + 4), 31, 1); }
-PPC_FUNC(__imp__XMAGetOutputBufferReadOffset) { NFSC_IMPORT_CALL(XMAGetOutputBufferReadOffset); ctx.r3.u64 = guest::load32(ctx.r3.u32 + 36) & 31; }
-PPC_FUNC(__imp__XMAGetOutputBufferWriteOffset) { NFSC_IMPORT_CALL(XMAGetOutputBufferWriteOffset); ctx.r3.u64 = field(guest::load32(ctx.r3.u32), 27, 5); }
+PPC_FUNC(__imp__XMAIsInputBuffer0Valid) { NFSC_IMPORT_CALL(XMAIsInputBuffer0Valid); ctx.r3.u64 = xmaPoll<0>(ctx.r3.u32, field(guest::load32(ctx.r3.u32), 20, 1)); }
+PPC_FUNC(__imp__XMAIsInputBuffer1Valid) { NFSC_IMPORT_CALL(XMAIsInputBuffer1Valid); ctx.r3.u64 = xmaPoll<1>(ctx.r3.u32, field(guest::load32(ctx.r3.u32), 21, 1)); }
+PPC_FUNC(__imp__XMAIsOutputBufferValid) { NFSC_IMPORT_CALL(XMAIsOutputBufferValid); ctx.r3.u64 = xmaPoll<2>(ctx.r3.u32, field(guest::load32(ctx.r3.u32 + 4), 31, 1)); }
+PPC_FUNC(__imp__XMAGetOutputBufferReadOffset) { NFSC_IMPORT_CALL(XMAGetOutputBufferReadOffset); ctx.r3.u64 = xmaPoll<3>(ctx.r3.u32, guest::load32(ctx.r3.u32 + 36) & 31); }
+PPC_FUNC(__imp__XMAGetOutputBufferWriteOffset) { NFSC_IMPORT_CALL(XMAGetOutputBufferWriteOffset); ctx.r3.u64 = xmaPoll<4>(ctx.r3.u32, field(guest::load32(ctx.r3.u32), 27, 5)); }
 
 namespace
 {
