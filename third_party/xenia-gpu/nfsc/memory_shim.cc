@@ -261,7 +261,20 @@ bool Memory::HandleWriteFault(void* host_address, bool write) {
     if (address < view_base || address >= view_base + kPhysicalSize) continue;
     uint32_t physical = uint32_t(address - view_base);
     auto lock = global_critical_region::Acquire();
-    if (!watched_[physical / page_size_]) return false;
+    if (!watched_[physical / page_size_]) {
+      // Not watched any more: another thread may have unwatched the page (and made it writable)
+      // between this thread's faulting access and taking the lock. If it is accessible now, retry the
+      // access instead of treating it as a crash (seen as rare writes to physical memory at race end).
+      MEMORY_BASIC_INFORMATION info;
+      if (VirtualQuery(address, &info, sizeof(info)) == sizeof(info) && info.State == MEM_COMMIT) {
+        DWORD p = info.Protect & 0xFF;
+        bool writable = p == PAGE_READWRITE || p == PAGE_EXECUTE_READWRITE || p == PAGE_WRITECOPY ||
+                        p == PAGE_EXECUTE_WRITECOPY;
+        bool readable = writable || p == PAGE_READONLY || p == PAGE_EXECUTE_READ;
+        if (write ? writable : readable) return true;
+      }
+      return false;
+    }
     g_region_faults[physical >> 22]++;
     (write ? g_write_faults : g_read_faults)++;
     InvalidateRange(physical & ~(page_size_ - 1), page_size_, write);
