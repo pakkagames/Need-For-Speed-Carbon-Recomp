@@ -10,6 +10,8 @@
 #include <thread>
 #include <vector>
 
+namespace nfsc::gpu::d3d12 { bool Requested(); }  // kernel/gpu.h
+
 namespace nfsc::render::window
 {
     namespace
@@ -58,7 +60,7 @@ namespace nfsc::render::window
             RegisterClassW(&wc);
             RECT r{ 0, 0, 1280, 720 };
             AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
-            gWindow = CreateWindowW(wc.lpszClassName, std::getenv("NFSC_GPU") ? L"Need for Speed Carbon (recompiled) - Direct3D 12" : L"Need for Speed Carbon (recompiled) - software renderer",
+            gWindow = CreateWindowW(wc.lpszClassName, nfsc::gpu::d3d12::Requested() ? L"Need for Speed Carbon (recompiled) - Direct3D 12" : L"Need for Speed Carbon (recompiled) - software renderer",
                                     WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left,
                                     r.bottom - r.top, nullptr, nullptr, wc.hInstance, nullptr);
             MSG msg;

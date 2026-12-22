@@ -82,8 +82,9 @@ namespace nfsc::gpu::d3d12
     bool Requested()
     {
         static bool requested = [] {
+            // D3D12 (Xenia's GPU) is the default; NFSC_GPU=software selects the old software renderer.
             const char* v = std::getenv("NFSC_GPU");
-            return v && std::strcmp(v, "d3d12") == 0;
+            return !(v && std::strcmp(v, "software") == 0);
         }();
         return requested;
     }
