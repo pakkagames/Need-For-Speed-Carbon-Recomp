@@ -1,11 +1,33 @@
 // nfsc: counters for diagnosing GPU memory use (logged by the runtime's status thread).
 #pragma once
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 
 namespace xe::nfsc_stats {
 inline std::atomic<uint64_t> upload_pages{0}, upload_page_bytes{0}, readback_bytes{0}, texture_bytes{0},
     texture_count{0}, pipelines{0}, shaders{0}, render_targets{0};
+// Time spent in a code path: total, count and the longest single call (reset by the reporter).
+struct Timer {
+  std::atomic<uint64_t> ns{0}, count{0}, max_ns{0};
+  void add(uint64_t t) {
+    ns += t;
+    count++;
+    uint64_t m = max_ns.load();
+    while (t > m && !max_ns.compare_exchange_weak(m, t)) {}
+  }
+};
+struct ScopedTimer {
+  Timer& timer;
+  std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+  explicit ScopedTimer(Timer& t) : timer(t) {}
+  ~ScopedTimer() {
+    timer.add(uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                           std::chrono::steady_clock::now() - start)
+                           .count()));
+  }
+};
+inline Timer gpu_wait, texture_create, texture_load, resolve_wait;
 // Called on the GPU thread with each swap texture (one frame late), when set.
 inline void (*swap_output)(const void* data, uint32_t width, uint32_t height, uint32_t pitch_bytes,
                            uint32_t dxgi_format) = nullptr;

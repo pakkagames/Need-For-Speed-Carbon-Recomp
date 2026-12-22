@@ -215,6 +215,16 @@ namespace nfsc::gpu::d3d12
             if (!lastCounts.empty()) log("d3d12: heap growth in 30 s:%s", text.c_str());
             lastCounts = std::move(counts);
         }
+        // Time in the GPU paths that can stall a frame (per 10 s: total ms, calls, longest call).
+        auto timer = [](const char* name, st::Timer& t) {
+            uint64_t ns = t.ns.exchange(0), n = t.count.exchange(0), mx = t.max_ns.exchange(0);
+            char buf[96];
+            std::snprintf(buf, sizeof buf, " %s %.0f ms/%llu (max %.1f ms)", name, double(ns) / 1e6,
+                          (unsigned long long)n, double(mx) / 1e6);
+            return std::string(buf);
+        };
+        log("d3d12: stalls:%s%s%s%s", timer("gpu-wait", st::gpu_wait).c_str(), timer("tex-create", st::texture_create).c_str(),
+            timer("tex-load", st::texture_load).c_str(), timer("resolve-wait", st::resolve_wait).c_str());
         lastCount = count; lastNs = ns;
     }
 

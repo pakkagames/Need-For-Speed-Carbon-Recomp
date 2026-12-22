@@ -681,7 +681,11 @@ TextureCache::Texture* TextureCache::FindOrCreateTexture(TextureKey key) {
   // Create the texture and add it to the map.
   Texture* texture;
   {
-    std::unique_ptr<Texture> new_texture = CreateTexture(key);
+    std::unique_ptr<Texture> new_texture;
+    {
+      nfsc_stats::ScopedTimer nfsc_timer(nfsc_stats::texture_create);
+      new_texture = CreateTexture(key);
+    }
     if (!new_texture) {
       key.LogAction("Failed to create");
       return nullptr;
@@ -897,6 +901,7 @@ bool TextureCache::LoadTextureData(Texture& texture) {
   if (!texture.base_outdated_lockless() && !texture.mips_outdated_lockless()) {
     return true;
   }
+  nfsc_stats::ScopedTimer nfsc_timer(nfsc_stats::texture_load);
 
   // Check what needs to be uploaded.
   bool base_outdated, mips_outdated;

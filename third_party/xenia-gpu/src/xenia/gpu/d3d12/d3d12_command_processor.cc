@@ -6005,9 +6005,11 @@ void D3D12CommandProcessor::CopyWatchedResolveToGuest(
   // The completion timeline belongs to the GPU thread, so wait on the fence.
   ID3D12Fence* fence = completion_timeline_->GetFence();
 
-  if (fence->GetCompletedValue() < resolve.submission &&
-      FAILED(fence->SetEventOnCompletion(resolve.submission, nullptr))) {
-    return;
+  if (fence->GetCompletedValue() < resolve.submission) {
+    nfsc_stats::ScopedTimer nfsc_timer(nfsc_stats::resolve_wait);
+    if (FAILED(fence->SetEventOnCompletion(resolve.submission, nullptr))) {
+      return;
+    }
   }
 
   CopyResolveReadbackToGuest(resolve);

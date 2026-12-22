@@ -10,6 +10,7 @@
 #ifndef XENIA_UI_GPU_COMPLETION_TIMELINE_H_
 #define XENIA_UI_GPU_COMPLETION_TIMELINE_H_
 
+#include "xenia/nfsc_stats.h"
 #include <algorithm>
 #include <cstdint>
 
@@ -55,6 +56,7 @@ class GPUCompletionTimeline {
   bool AwaitSubmissionAndUpdateCompleted(const uint64_t awaited_submission) {
     assert_true(awaited_submission < upcoming_submission_);
     if (UpdateAndGetCompletedSubmission() < awaited_submission) {
+      nfsc_stats::ScopedTimer nfsc_timer(nfsc_stats::gpu_wait);
       AwaitSubmissionImpl(awaited_submission);
     }
     // Recheck, the wait might have been incomplete if there was an error.
