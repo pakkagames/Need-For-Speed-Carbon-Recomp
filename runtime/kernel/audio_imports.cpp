@@ -401,6 +401,13 @@ namespace
             // released. Freeing them under the lock held it for 250-450 ms (game XMA calls waited).
             std::vector<std::shared_ptr<XmaDecoder>> retired;
 #endif
+            // Report lines, logged when this iteration ends (after the lock below is released).
+            struct DeferredLog
+            {
+                std::vector<std::string> lines;
+                ~DeferredLog() { for (auto& l : lines) log("%s", l.c_str()); }
+            } deferred;
+            auto& reportLines = deferred.lines;
             std::lock_guard lock(gXmaLock);  // for the decoder sweep and the report below
             struct SweepTimer
             {
@@ -435,19 +442,25 @@ namespace
             if (std::chrono::steady_clock::now() - lastReport > std::chrono::seconds(10))
             {
                 lastReport = std::chrono::steady_clock::now();
+                // Format under the lock, log after releasing it: a log line can block for tens of ms
+                // (stderr is a pipe), and nine of them under the lock held it 250-450 ms.
                 int shown = 0;
                 for (auto& [c, st] : gXma)
                 {
                     if (shown++ >= 8) break;
                     uint32_t d0 = guest::load32(c), d1 = guest::load32(c + 4);
-                    log("xma: context 0x%08X %s: in0 %s (%u packets @0x%08X), in1 %s (%u), out %s %u blocks @0x%08X, write %u read %u",
+                    char line[256];
+                    std::snprintf(line, sizeof line, "xma: context 0x%08X %s: in0 %s (%u packets @0x%08X), in1 %s (%u), out %s %u blocks @0x%08X, write %u read %u",
                         c, st.enabled ? "enabled" : "disabled", field(d0, 20, 1) ? "valid" : "empty", field(d0, 0, 12),
                         guest::load32(c + 20), field(d0, 21, 1) ? "valid" : "empty", field(d1, 0, 12),
                         field(d1, 31, 1) ? "valid" : "not valid", field(d0, 22, 5), guest::load32(c + 28),
                         field(d0, 27, 5), guest::load32(c + 36) & 31);
+                    reportLines.push_back(line);
                 }
-                log("xma: %zu contexts; longest decode pass %.1f ms, longest single-context step %.1f ms; lock held longest by a game call %.1f ms, by the sweep %.1f ms",
+                char line[256];
+                std::snprintf(line, sizeof line, "xma: %zu contexts; longest decode pass %.1f ms, longest single-context step %.1f ms; lock held longest by a game call %.1f ms, by the sweep %.1f ms",
                     gXma.size(), longestPassMs, longestStepMs, gXmaHoldImportUs.exchange(0) / 1000.0, gXmaHoldSweepUs.exchange(0) / 1000.0);
+                reportLines.push_back(line);
                 longestStepMs = longestPassMs = 0;
             }
         }

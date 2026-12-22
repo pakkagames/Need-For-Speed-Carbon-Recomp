@@ -435,7 +435,8 @@ PPC_FUNC(__imp__NtSuspendThread)
 {
     NFSC_IMPORT_CALL(NtSuspendThread);
     guest::setBase(base);
-    log("NtSuspendThread: not supported, ignored");
+    static int logged = 0;
+    if (logged++ < 4) log("NtSuspendThread: not supported, ignored (logged 4 times)");
     if (ctx.r4.u32) guest::store32(ctx.r4.u32, 0);
     ctx.r3.u64 = STATUS_SUCCESS;
 }
