@@ -8,8 +8,6 @@
 // on a thread handle works like on the console.
 #include "threads.h"
 #include "thread_cpu.h"
-#include "precise_sleep.h"
-#include "gpu.h"
 #include "objects.h"
 #include "guest.h"
 #include "../log.h"
@@ -155,39 +153,6 @@ namespace nfsc::kernel
     // NFSC_SAMPLE_THREAD=id[,id...]: samples those threads' call chains every millisecond and, every
     // 10 s, logs each thread's most common chains (leaving out chains in NFSC_SAMPLE_SKIP, comma-
     // separated return addresses, such as a GPU wait), to see what looping threads spend time on.
-    // Samples since the last frame, for SamplerFrameEnd (a slow frame's dominant chains).
-    std::mutex gFrameSamplesLock;
-    std::atomic<uint64_t> gSamplerTicks{ 0 };
-    std::unordered_map<uint32_t, std::unordered_map<std::string, uint32_t>> gFrameSamples;
-
-    void SamplerFrameEnd(double frameMs)
-    {
-        std::unordered_map<uint32_t, std::unordered_map<std::string, uint32_t>> frame;
-        {
-            std::lock_guard lock(gFrameSamplesLock);
-            frame.swap(gFrameSamples);
-        }
-        static uint64_t lastTicks = 0, lastFaults = 0, lastFaultNs = 0;
-        uint64_t ticks = gSamplerTicks.load(), faults, faultNs;
-        gpu::d3d12::FaultTotals(faults, faultNs);
-        if (frameMs >= 250)
-        {
-            // Sampler ticks: about one per ms when the process runs normally; few means everything stalled.
-            log("hitch: %.0f ms frame: %llu sampler ticks, %llu watched-memory faults taking %.0f ms", frameMs,
-                (unsigned long long)(ticks - lastTicks), (unsigned long long)(faults - lastFaults),
-                double(faultNs - lastFaultNs) / 1e6);
-            for (auto& [id, chains] : frame)
-            {
-                std::vector<std::pair<uint32_t, const std::string*>> top;
-                for (auto& [chain, n] : chains) top.push_back({ n, &chain });
-                std::sort(top.begin(), top.end(), [](auto& a, auto& b) { return a.first > b.first; });
-                for (size_t i = 0; i < top.size() && i < 3; i++)
-                    log("hitch:   thread %u %4u x %s", id, top[i].first, top[i].second->c_str());
-            }
-        }
-        lastTicks = ticks; lastFaults = faults; lastFaultNs = faultNs;
-    }
-
     void StartSampler()
     {
         const char* text = std::getenv("NFSC_SAMPLE_THREAD");
@@ -218,8 +183,6 @@ namespace nfsc::kernel
             for (;;)
             {
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                gSamplerTicks++;
-                std::vector<std::pair<uint32_t, std::string>> frameBatch;
                 {
                     std::lock_guard lock(gContextsLock);
                     for (uint32_t id : ids)
@@ -229,21 +192,10 @@ namespace nfsc::kernel
                         char buf[16];
                         std::snprintf(buf, sizeof buf, "%08X", uint32_t(it->second->lr));
                         std::string chain = buf + guest::Backtrace(it->second->r1.u32, 10);
-                        if (id < 64)
-                            if (const char* in = importstats::gCurrentImport[id].load(std::memory_order_relaxed))
-                                chain = std::string("[") + in + "] " + chain;
-                        frameBatch.push_back({ id, chain });
                         bool skipped = false;
                         for (auto& k : skip) if (chain.find(k) != std::string::npos) { skipped = true; break; }
                         counts[id][skipped ? std::string("(skipped)") : chain]++;
                     }
-                }
-                // Into the per-frame samples outside the contexts lock, and never waiting on the hitch log.
-                if (!frameBatch.empty())
-                {
-                    std::unique_lock frameLock(gFrameSamplesLock, std::try_to_lock);
-                    if (frameLock.owns_lock())
-                        for (auto& [id, chain] : frameBatch) gFrameSamples[id][chain]++;
                 }
                 if (std::chrono::steady_clock::now() - last < std::chrono::seconds(10)) continue;
                 last = std::chrono::steady_clock::now();
@@ -503,7 +455,7 @@ PPC_FUNC(__imp__KeDelayExecutionThread)
     else
     {
         tYieldsInARow = 0;
-        nfsc::kernel::PreciseSleep100ns(ticks);
+        std::this_thread::sleep_for(std::chrono::nanoseconds(ticks * 100));
     }
     ctx.r3.u64 = STATUS_SUCCESS;
 }

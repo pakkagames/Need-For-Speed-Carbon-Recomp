@@ -48,15 +48,6 @@ int main(int argc, char** argv)
     // The game sleeps for 1 ms at a time in its polling loops; Windows' default 15.6 ms timer makes
     // each of those sleeps 15 times longer.
     timeBeginPeriod(1);
-    // Windows 11 ignores that request while the window is minimized or hidden (and may run the process
-    // as EcoQoS), which turned every short sleep into 15+ ms: frames of 400 ms and more. Opt out.
-    {
-        PROCESS_POWER_THROTTLING_STATE throttling{};
-        throttling.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
-        throttling.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
-        throttling.StateMask = 0;  // neither throttled nor timer requests ignored
-        SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &throttling, sizeof(throttling));
-    }
 #endif
     if (argc != 2)
     {

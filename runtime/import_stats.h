@@ -20,21 +20,14 @@ namespace nfsc::importstats
 
     // The guest thread id of the calling host thread (set by BindCurrentThread).
     inline thread_local uint32_t tGuestThread = 0;
-    // The import each guest thread (ids below 64) is inside right now, for the stack sampler.
-    inline std::atomic<const char*> gCurrentImport[64] = {};
 
     struct Scope
     {
         Counter& counter;
         std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
-        const char* previous = nullptr;
-        explicit Scope(Counter& c) : counter(c)
-        {
-            if (tGuestThread < 64) previous = gCurrentImport[tGuestThread].exchange(c.name, std::memory_order_relaxed);
-        }
+        explicit Scope(Counter& c) : counter(c) {}
         ~Scope()
         {
-            if (tGuestThread < 64) gCurrentImport[tGuestThread].store(previous, std::memory_order_relaxed);
             uint64_t ns = uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start).count());
             counter.ns[tGuestThread == 1 ? 0 : tGuestThread == 2 ? 1 : 2].fetch_add(ns, std::memory_order_relaxed);
         }

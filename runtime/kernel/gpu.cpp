@@ -864,7 +864,6 @@ namespace nfsc::gpu
         double ms = std::chrono::duration<double, std::milli>(now - lastSwap).count();
         lastSwap = now;
         if (ms > worstMs) worstMs = ms;
-        nfsc::kernel::SamplerFrameEnd(ms);
         windowFrames++;
         double seconds = std::chrono::duration<double>(now - windowStart).count();
         if (seconds >= 10)

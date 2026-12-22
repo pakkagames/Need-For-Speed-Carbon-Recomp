@@ -38,8 +38,6 @@ namespace nfsc::gpu
         // Before the host writes guest memory other than with CPU stores (file reads into guest buffers).
         void BeforeHostWrite(uint32_t guestAddress, uint32_t length);
         void Report();  // one status line (with the runtime's status every 10 s)
-        // Watched-memory faults so far: count and total nanoseconds spent handling them.
-        void FaultTotals(uint64_t& count, uint64_t& nanoseconds);
     }
 
     // Translates a GPU (physical) address to a guest address in the first physical view (see memory.cpp).
