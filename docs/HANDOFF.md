@@ -17,6 +17,13 @@
   - NtSetTimerEx reads the period from r9 (this was the thread leak).
   - NetDll_WSAWaitForMultipleEvents no longer spins.
 
+## Hitch lead (2026-12-22, latest)
+- Each race hitch = a guest thread waiting in RtlEnterCriticalSection about as long as the hitch (slowest frame vs. longest RtlEnterCriticalSection, per 10 s, match within about 10 ms; see "longest import calls").
+- Locks now log waits of 200+ ms with the holder ("lock 0x...: guest thread N waiting 200+ ms; held by guest thread M at <chain>"). Nearly all are lock 0x82FF2B14 held by guest thread 11 (the game's audio mixer; code 826B5xxx-826Dxxxx, the mixer objects' vtables 826B5098/826B5FC0) at 826CBB80 <- 826C3BF8 <- 826C41A4 <- 826C2DAC <- 826B72A4 <- 826AA5E8. Thread 11's samples: mostly 826B6348 (<- 826D1D34 <- 826CC730) and 826CBB80.
+- Not the cause: our XMA decoder (now locks per context; longest step 34 ms), GPU waits, texture loads, watched-memory faults, machine-wide stalls (a 1 ms watchdog thread never wakes more than 3 ms late).
+- Guest critical sections and spin locks are now a fair FIFO lock (sync_imports.cpp FairLock). That didn't change the hitches but is correct.
+- Next: read the generated code for 826CBB80 and 826B6348 (ppc output on the PC). Likely the mixer polls XMA context memory or a voice's state directly while holding 0x82FF2B14, waiting for decoder progress our emulation gives too slowly (for example a voice with "remaining 0" in the mixer dump). If so, make the decoder serve that context immediately, or have that state update when the game reads it.
+
 ## Lessons (2026-12-22)
 - Going back to an older commit doesn't rebuild on the PC: `git archive` stamps files with the commit time, so ninja sees sources older than the objects. To test an old state, make a new commit (for example `git revert --no-commit ...` on a scratch branch).
 - Don't add per-import bookkeeping shared between threads (an atomic "current import" per thread plus a per-frame hitch sampler): it slowed the race from 35-50 fps to 2-20 fps (reverted, A/B tested). Per-import timing with only per-counter atomics (import_stats.h Scope) was fine.
