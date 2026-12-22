@@ -22,6 +22,7 @@
 #include "guest.h"
 #include "../render/render.h"
 #include "../log.h"
+#include "files.h"
 #include "../memory.h"
 
 #ifdef NFSC_HAVE_D3D12
@@ -121,6 +122,18 @@ namespace nfsc::gpu::d3d12
             log("d3d12: setting up Xenia's Direct3D 12 GPU failed (see xenia-gpu.log); using the software renderer");
             gGraphics.reset();
             return false;
+        }
+        // Xenia's shader and pipeline storage on disk, so shaders translated and pipelines created in one
+        // run are loaded at the start of the next instead of being made mid-race (each made pipeline is
+        // a hitch). The title id only names the files.
+        {
+            auto cacheRoot = nfsc::files::DataDir() / "shader-cache";
+            std::error_code ec;
+            std::filesystem::create_directories(cacheRoot, ec);
+            auto started = std::chrono::steady_clock::now();
+            gGraphics->InitializeShaderStorage(cacheRoot, 0x454107DCu, true);
+            log("d3d12: shader storage %s loaded in %.1f s", cacheRoot.string().c_str(),
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count());
         }
         gActive = true;
         std::thread(writePointerThread).detach();
