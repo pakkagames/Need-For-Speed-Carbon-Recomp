@@ -362,11 +362,20 @@ namespace
                 for (auto& [c, st] : gXma)
                     if (st.enabled) enabled.push_back(c);
             }
+            static double longestStepMs = 0, longestPassMs = 0;
+            auto passStart = std::chrono::steady_clock::now();
             for (uint32_t c : enabled)
             {
                 std::lock_guard lock(gXmaLock);
                 auto it = gXma.find(c);
+                auto t0 = std::chrono::steady_clock::now();
                 if (it != gXma.end() && it->second.enabled) xmaDecodeStep(c, it->second);
+                double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                if (ms > longestStepMs) longestStepMs = ms;
+            }
+            {
+                double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - passStart).count();
+                if (ms > longestPassMs) longestPassMs = ms;
             }
             std::lock_guard lock(gXmaLock);  // for the decoder sweep and the report below
             {
@@ -408,7 +417,9 @@ namespace
                         field(d1, 31, 1) ? "valid" : "not valid", field(d0, 22, 5), guest::load32(c + 28),
                         field(d0, 27, 5), guest::load32(c + 36) & 31);
                 }
-                log("xma: %zu contexts", gXma.size());
+                log("xma: %zu contexts; longest decode pass %.1f ms, longest single-context step %.1f ms (lock held)",
+                    gXma.size(), longestPassMs, longestStepMs);
+                longestStepMs = longestPassMs = 0;
             }
         }
     }
