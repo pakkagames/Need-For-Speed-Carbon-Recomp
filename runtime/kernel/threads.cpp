@@ -8,6 +8,7 @@
 // on a thread handle works like on the console.
 #include "threads.h"
 #include "thread_cpu.h"
+#include "gpu.h"
 #include "objects.h"
 #include "guest.h"
 #include "../log.h"
@@ -155,14 +156,21 @@ namespace nfsc::kernel
     // separated return addresses, such as a GPU wait), to see what looping threads spend time on.
     // Samples since the last frame, for SamplerFrameEnd (a slow frame's dominant chains).
     std::mutex gFrameSamplesLock;
+    std::atomic<uint64_t> gSamplerTicks{ 0 };
     std::unordered_map<uint32_t, std::unordered_map<std::string, uint32_t>> gFrameSamples;
 
     void SamplerFrameEnd(double frameMs)
     {
         std::lock_guard lock(gFrameSamplesLock);
+        static uint64_t lastTicks = 0, lastFaults = 0, lastFaultNs = 0;
+        uint64_t ticks = gSamplerTicks.load(), faults, faultNs;
+        gpu::d3d12::FaultTotals(faults, faultNs);
         if (frameMs >= 250)
         {
-            log("hitch: %.0f ms frame", frameMs);
+            // Sampler ticks: about one per ms when the process runs normally; few means everything stalled.
+            log("hitch: %.0f ms frame: %llu sampler ticks, %llu watched-memory faults taking %.0f ms", frameMs,
+                (unsigned long long)(ticks - lastTicks), (unsigned long long)(faults - lastFaults),
+                double(faultNs - lastFaultNs) / 1e6);
             for (auto& [id, chains] : gFrameSamples)
             {
                 std::vector<std::pair<uint32_t, const std::string*>> top;
@@ -173,6 +181,7 @@ namespace nfsc::kernel
             }
         }
         gFrameSamples.clear();
+        lastTicks = ticks; lastFaults = faults; lastFaultNs = faultNs;
     }
 
     void StartSampler()
@@ -205,6 +214,7 @@ namespace nfsc::kernel
             for (;;)
             {
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                gSamplerTicks++;
                 {
                     std::lock_guard lock(gContextsLock);
                     for (uint32_t id : ids)
