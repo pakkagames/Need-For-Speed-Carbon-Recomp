@@ -28,6 +28,7 @@ namespace nfsc::importstats
         if (!flag || flag[0] == '0') return;
         std::thread([] {
             std::unordered_map<Counter*, uint64_t> last;
+            std::unordered_map<Counter*, uint64_t> lastNs[3];
             for (;;)
             {
                 std::this_thread::sleep_for(std::chrono::seconds(10));
@@ -48,6 +49,28 @@ namespace nfsc::importstats
                     line += buf;
                 }
                 log("imports in the last 10 s:%s", line.c_str());
+                // Time inside imports, per guest thread: what the main thread (1) and thread 2 wait on.
+                for (int t = 0; t < 3; t++)
+                {
+                    std::vector<std::pair<uint64_t, Counter*>> times;
+                    for (Counter* c = gHead.load(); c; c = c->next)
+                    {
+                        uint64_t now = c->ns[t].load(std::memory_order_relaxed);
+                        uint64_t d = now - lastNs[t][c];
+                        lastNs[t][c] = now;
+                        if (d >= 1000000) times.push_back({ d, c });
+                    }
+                    std::sort(times.begin(), times.end(), [](auto& a, auto& b) { return a.first > b.first; });
+                    std::string text;
+                    for (size_t i = 0; i < times.size() && i < 10; i++)
+                    {
+                        char buf[96];
+                        std::snprintf(buf, sizeof buf, " %s=%.0fms", times[i].second->name, double(times[i].first) / 1e6);
+                        text += buf;
+                    }
+                    static const char* who[3] = { "thread 1", "thread 2", "other threads" };
+                    if (!text.empty()) log("import time in the last 10 s, %s:%s", who[t], text.c_str());
+                }
             }
         }).detach();
     }

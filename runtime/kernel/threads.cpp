@@ -106,6 +106,7 @@ namespace nfsc::kernel
         tCurrent = thread;
         tContext = ctx;
         if (ctx) NoteGuestThread(thread.id);
+        importstats::tGuestThread = ctx ? thread.id : 0;
         std::lock_guard lock(gContextsLock);
         if (ctx) gContexts[thread.id] = ctx; else gContexts.erase(thread.id);
     }
