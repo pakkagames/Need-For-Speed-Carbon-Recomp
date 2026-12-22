@@ -178,11 +178,17 @@ namespace nfsc::gpu::d3d12
             (unsigned long long)st::upload_pages.load(), double(st::upload_page_bytes) / 1048576.0,
             double(st::readback_bytes) / 1048576.0, (unsigned long long)st::texture_count.load(),
             double(st::texture_bytes) / 1048576.0);
+        // HeapSummary and HeapWalk lock the process heap: every thread that allocates waits for them
+        // (a walk of a large heap froze the race for 0.3-2 s every report). Only with NFSC_HEAP_REPORT=1.
+        static const bool heapReport = [] { const char* e = std::getenv("NFSC_HEAP_REPORT"); return e && *e == '1'; }();
+        log("d3d12: pipelines %llu, shaders %llu", (unsigned long long)st::pipelines.load(),
+            (unsigned long long)st::shaders.load());
+        if (heapReport)
+        {
         HEAP_SUMMARY heap{};
         heap.cb = sizeof(heap);
         HeapSummary(GetProcessHeap(), 0, &heap);
-        log("d3d12: pipelines %llu, shaders %llu, process heap %.0f MB allocated / %.0f MB committed",
-            (unsigned long long)st::pipelines.load(), (unsigned long long)st::shaders.load(),
+        log("d3d12: process heap %.0f MB allocated / %.0f MB committed",
             double(heap.cbAllocated) / 1048576.0, double(heap.cbCommitted) / 1048576.0);
         // Every 30 s: which block sizes grew in the process heap (to find a leak by its size).
         static int walks = 0;
@@ -215,6 +221,7 @@ namespace nfsc::gpu::d3d12
             if (!lastCounts.empty()) log("d3d12: heap growth in 30 s:%s", text.c_str());
             lastCounts = std::move(counts);
         }
+        }  // heapReport
         // Time in the GPU paths that can stall a frame (per 10 s: total ms, calls, longest call).
         auto timer = [](const char* name, st::Timer& t) {
             uint64_t ns = t.ns.exchange(0), n = t.count.exchange(0), mx = t.max_ns.exchange(0);
