@@ -10,6 +10,7 @@
 #include "gpu.h"
 #include "guest.h"
 #include "threads.h"
+#include "thread_cpu.h"
 #include "objects.h"
 #include "../render/render.h"
 #include "files.h"
@@ -854,5 +855,25 @@ namespace nfsc::gpu
         uint64_t n = ++gFrames;
         if (n == 1 || n % 300 == 0)
             log("gpu: frame %llu presented", (unsigned long long)n);
+        // Frame rate every 10 s: average, and the slowest frame.
+        using clock = std::chrono::steady_clock;
+        static clock::time_point windowStart = clock::now(), lastSwap = clock::now();
+        static uint64_t windowFrames = 0;
+        static double worstMs = 0;
+        auto now = clock::now();
+        double ms = std::chrono::duration<double, std::milli>(now - lastSwap).count();
+        lastSwap = now;
+        if (ms > worstMs) worstMs = ms;
+        windowFrames++;
+        double seconds = std::chrono::duration<double>(now - windowStart).count();
+        if (seconds >= 10)
+        {
+            log("gpu: %.1f fps over %.0f s (%llu frames, slowest %.0f ms)", windowFrames / seconds, seconds,
+                (unsigned long long)windowFrames, worstMs);
+            nfsc::kernel::ReportThreadCpu(seconds);
+            windowStart = now;
+            windowFrames = 0;
+            worstMs = 0;
+        }
     }
 }

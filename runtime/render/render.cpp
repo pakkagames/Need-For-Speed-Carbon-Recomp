@@ -1574,6 +1574,15 @@ namespace nfsc::render
         lastShown = now;
         bool save = now - last >= std::chrono::seconds(2);
         if (save) last = now;
+        // Bit 8: the texture's view swaps red and blue (the front buffer's guest swizzle).
+        bool swapRB = (dxgiFormat & 0x100) != 0;
+        dxgiFormat &= 0xFF;
+        static uint32_t loggedFormat = ~0u;
+        if (loggedFormat != ((dxgiFormat << 1) | uint32_t(swapRB)))
+        {
+            loggedFormat = (dxgiFormat << 1) | uint32_t(swapRB);
+            log("render: host frame %ux%u, DXGI format %u, red/blue swap %s", width, height, dxgiFormat, swapRB ? "yes" : "no");
+        }
         std::vector<uint32_t> rgba(size_t(width) * height);
         for (uint32_t y = 0; y < height; y++)
         {
@@ -1596,6 +1605,7 @@ namespace nfsc::render
                     // R8G8B8A8.
                     r = v & 0xFF; g = (v >> 8) & 0xFF; b = (v >> 16) & 0xFF;
                 }
+                if (swapRB) std::swap(r, b);
                 rgba[size_t(y) * width + x] = r | (g << 8) | (b << 16) | 0xFF000000u;
             }
         }

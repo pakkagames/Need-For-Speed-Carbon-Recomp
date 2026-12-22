@@ -7,6 +7,7 @@
 // as the thread's dispatcher object: its signal state goes to 1 when the thread exits, so waiting
 // on a thread handle works like on the console.
 #include "threads.h"
+#include "thread_cpu.h"
 #include "objects.h"
 #include "guest.h"
 #include "../log.h"
@@ -104,6 +105,7 @@ namespace nfsc::kernel
     {
         tCurrent = thread;
         tContext = ctx;
+        if (ctx) NoteGuestThread(thread.id);
         std::lock_guard lock(gContextsLock);
         if (ctx) gContexts[thread.id] = ctx; else gContexts.erase(thread.id);
     }

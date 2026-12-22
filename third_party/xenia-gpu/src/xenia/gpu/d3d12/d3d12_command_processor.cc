@@ -2338,6 +2338,14 @@ void D3D12CommandProcessor::NfscCaptureSwapTexture() {
   slot->height = footprint.Footprint.Height;
   slot->pitch = footprint.Footprint.RowPitch;
   slot->format = uint32_t(srv_desc.Format);
+  // The copy is raw, so the SRV's component mapping (the front buffer's guest swizzle, usually a
+  // red/blue swap) is lost: pass a red/blue swap on as bit 8 of the format.
+  {
+    UINT m = srv_desc.Shader4ComponentMapping;
+    if (D3D12_DECODE_SHADER_4_COMPONENT_MAPPING(0, m) == D3D12_SHADER_COMPONENT_MAPPING_FROM_MEMORY_COMPONENT_2 &&
+        D3D12_DECODE_SHADER_4_COMPONENT_MAPPING(2, m) == D3D12_SHADER_COMPONENT_MAPPING_FROM_MEMORY_COMPONENT_0)
+      slot->format |= 0x100;
+  }
   slot->pending = true;
 }
 
