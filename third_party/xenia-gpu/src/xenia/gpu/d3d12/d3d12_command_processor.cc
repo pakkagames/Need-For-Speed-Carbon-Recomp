@@ -2265,6 +2265,9 @@ NfscSwapReadback nfsc_swap_readbacks[3];
 
 void D3D12CommandProcessor::NfscCaptureSwapTexture() {
   if (!nfsc_stats::swap_output) return;
+  // NFSC_NO_SWAP_CAPTURE=1: skip the per-frame readback (A/B test for driver memory growth).
+  static const bool no_capture = [] { const char* e = std::getenv("NFSC_NO_SWAP_CAPTURE"); return e && *e == '1'; }();
+  if (no_capture) return;
   // Deliver the newest finished copy.
   CheckSubmissionCompletion(0);
   NfscSwapReadback* newest = nullptr;
