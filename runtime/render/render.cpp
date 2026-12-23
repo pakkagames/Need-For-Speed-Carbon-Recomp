@@ -3,6 +3,7 @@
 // EDRAM is modelled as 2048 tiles of 80x16 32-bit samples; every render target is stored as 32 bits
 // per pixel (RGBA8 or D24S8) whatever its real format, and multisampling is ignored. That is enough to
 // get the front end on screen; a GPU backend will replace this later.
+#include <cstdlib>
 #include "render.h"
 
 #include "interpreter.h"
@@ -29,6 +30,12 @@
 #include <unordered_map>
 #include <vector>
 #include <cstdio>
+
+namespace
+{
+    // About when the process started (static initialization), for NFSC_SHOT_TIMES.
+    const auto gProcessStart = std::chrono::steady_clock::now();
+}
 
 namespace nfsc::render
 {
@@ -1610,6 +1617,33 @@ namespace nfsc::render
             }
         }
         window::Show(rgba.data(), width, height, width);
+        // NFSC_SHOT_TIMES=420,424,...: also keep the frame as shot_SSS.bmp at those seconds of the run
+        // (for checking menus driven by NFSC_AUTO_INPUT).
+        {
+            static const std::vector<int> shotTimes = [] {
+                std::vector<int> times;
+                if (const char* e = std::getenv("NFSC_SHOT_TIMES"))
+                    for (const char* p = e; *p;)
+                    {
+                        times.push_back(std::atoi(p));
+                        while (*p && *p != ',') p++;
+                        if (*p == ',') p++;
+                    }
+                return times;
+            }();
+            static size_t nextShot = 0;
+            double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - gProcessStart).count();
+            if (nextShot < shotTimes.size() && t >= shotTimes[nextShot])
+            {
+                while (nextShot < shotTimes.size() && shotTimes[nextShot] <= t) nextShot++;
+                auto shotDir = files::DataDir() / "frames";
+                std::error_code shotEc;
+                std::filesystem::create_directories(shotDir, shotEc);
+                char name[32];
+                std::snprintf(name, sizeof name, "shot_%03d.bmp", int(t));
+                writeBmp(shotDir / name, rgba.data(), width, height, width);
+            }
+        }
         if (!save) return;
         auto dir = files::DataDir() / "frames";
         std::error_code ec;
