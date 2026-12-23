@@ -23,6 +23,7 @@
 #include "../render/render.h"
 #include "../log.h"
 #include "files.h"
+#include "../audio_out.h"
 #include "../memory.h"
 
 #ifdef NFSC_HAVE_D3D12
@@ -184,6 +185,7 @@ namespace nfsc::gpu::d3d12
         static const bool heapReport = [] { const char* e = std::getenv("NFSC_HEAP_REPORT"); return e && *e == '1'; }();
         log("d3d12: pipelines %llu, shaders %llu", (unsigned long long)st::pipelines.load(),
             (unsigned long long)st::shaders.load());
+        nfsc::audio::Report();
         if (heapReport)
         {
         HEAP_SUMMARY heap{};

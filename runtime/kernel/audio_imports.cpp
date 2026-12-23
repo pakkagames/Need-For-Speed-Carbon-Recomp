@@ -21,6 +21,7 @@ extern "C"
 #endif
 #include "objects.h"
 #include "../log.h"
+#include "../audio_out.h"
 
 #include "threads.h"
 #include "gpu.h"
@@ -653,14 +654,20 @@ PPC_FUNC(__imp__XAudioRegisterRenderDriverClient)
     guest::store32(ctx.r4.u32, driver);
     gAudioCallbackArg = guest::load32(ctx.r3.u32 + 4);
     gAudioCallback = guest::load32(ctx.r3.u32);
-    log("audio: render driver registered (silent): callback 0x%08X, argument 0x%08X", gAudioCallback.load(), gAudioCallbackArg.load());
+    log("audio: render driver registered: callback 0x%08X, argument 0x%08X", gAudioCallback.load(), gAudioCallbackArg.load());
     static std::once_flag started;
     std::call_once(started, [] { std::thread(audioThread).detach(); });
     ctx.r3.u64 = 0;
 }
 
 PPC_FUNC(__imp__XAudioUnregisterRenderDriverClient) { NFSC_IMPORT_CALL(XAudioUnregisterRenderDriverClient); gAudioCallback = 0; ctx.r3.u64 = 0; }
-PPC_FUNC(__imp__XAudioSubmitRenderDriverFrame) { NFSC_IMPORT_CALL(XAudioSubmitRenderDriverFrame); ctx.r3.u64 = 0; }
+// DWORD XAudioSubmitRenderDriverFrame(XAUDIO_DRIVER* Driver, float* Samples): played by audio_out.cpp.
+PPC_FUNC(__imp__XAudioSubmitRenderDriverFrame)
+{
+    NFSC_IMPORT_CALL(XAudioSubmitRenderDriverFrame);
+    if (ctx.r4.u32) nfsc::audio::SubmitFrame(base + ctx.r4.u32);
+    ctx.r3.u64 = 0;
+}
 
 // Volumes: full volume for every category, nothing changed.
 PPC_FUNC(__imp__XAudioGetVoiceCategoryVolume)
