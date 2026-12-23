@@ -23,6 +23,7 @@
 #include "../render/render.h"
 #include "../log.h"
 #include "files.h"
+#include "../alloc_trace.h"
 #include "../memory.h"
 
 #ifdef NFSC_HAVE_D3D12
@@ -220,6 +221,7 @@ namespace nfsc::gpu::d3d12
                 text += buf;
             }
             if (!lastCounts.empty()) log("d3d12: heap growth in 30 s:%s", text.c_str());
+            nfsc::DumpAllocTraces();
             lastCounts = std::move(counts);
         }
         }  // heapReport
