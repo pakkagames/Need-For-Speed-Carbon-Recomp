@@ -1,9 +1,9 @@
 NFSC_MEM_DEBUG=0
 NFSC_GPU_DEBUG=0
-NFSC_RUN_SECONDS=265
-NFSC_AUTO_INPUT=start@60,start@75,start@120,start@135,start@150,right@165,right@170,right@175,a@181,left@200,left@205,left@210,left@215,left@220,left@225,left@230,left@235,left@240,left@245,left@250,left@255
+NFSC_RUN_SECONDS=1150
+NFSC_AUTO_INPUT=start@60,start@75,start@120,start@135,start@150,right@165,right@170,right@175,a@181,right@190,right@192,right@194,right@196,right@200,a@210,a@225,a@240,a@255,a@270,gas@295+50,start@350,right@354,a@358,down@362,a@366,right@390,a@400,a@415,a@430,a@445,a@460,gas@485+50,start@540,right@544,a@548,down@552,a@556,right@580,a@590,a@605,a@620,a@635,a@650,gas@675+50,start@730,right@734,a@738,down@742,a@746,right@770,a@780,a@795,a@810,a@825,a@840,gas@865+50,start@920,right@924,a@928,down@932,a@936,right@960,a@970,a@985,a@1000,a@1015,a@1030,gas@1055+50,start@1110,right@1114,a@1118,down@1122,a@1126
 NFSC_ISO=C:\Users\thetr\Downloads\Need for Speed - Carbon (USA) (En,Es)\Need for Speed - Carbon (USA) (En,Es).iso
 NFSC_SAMPLE_THREAD=1,11
 NFSC_SAMPLE_SKIP=826DBE14,826E3F5C,826E0258,826E02DC
 NFSC_IMPORT_STATS=1
-NFSC_SHOT_TIMES=203,208,213,218,223,228,233,238,243,248,253,258
+NFSC_SHOT_TIMES=206,310,340,396,500,530,586,690,720,776,880,910,966,1070,1100
