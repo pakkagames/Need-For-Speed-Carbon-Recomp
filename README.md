@@ -55,6 +55,34 @@ game. `.gitignore` keeps `private/`, `game/`, `ppc/` and any `.iso`, `.xex` or `
 8. **Tests (optional):** `cmake -S tests -B build/tests -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++`
    then `ninja -C build/tests run_insn_tests`.
 
+## Playing
+
+Once a build has finished, double-click `nfsc-play.bat` (copy it from `scripts/` into the folder that
+holds `nfsc-build.ps1`). It starts the last build with no test script and no time limit; close the
+window to quit. The log goes to `nfsc-play.log`. Don't drop a new `nfsc-src.zip` in while playing,
+because the build would try to replace the running `nfsc.exe`.
+
+Controls: an Xbox controller (XInput) works as it is. Keyboard:
+
+| Key | Button |
+| --- | --- |
+| W / S | accelerate / brake (triggers) |
+| A / D | steer (left stick) |
+| Arrow keys | d-pad (menus) |
+| Space | A (accept) |
+| Ctrl | B (back) |
+| X, Y | X, Y |
+| Q / E | LB / RB |
+| Enter | Start (pause) |
+| Esc or Backspace | Back |
+
+Saves (career aliases) are folders in `nfsc-data/content/00000001/`. The game finds them at start.
+
+Settings (environment variables, or lines in `run-env.txt` for test runs):
+- `NFSC_GPU=software`: the old software renderer instead of Direct3D 12.
+- `NFSC_AUDIO=0`: no sound.
+- `NFSC_ALIAS=Name`: the name the console keyboard answers with (the career alias screen has its own keyboard).
+
 ## Current status
 
 - **Recompile: complete.** All instructions translate (`patches/xenonrecomp-nfsc.patch` adds 32 that XenonRecomp
