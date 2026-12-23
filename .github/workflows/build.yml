@@ -1,6 +1,6 @@
-# Builds the tools and the runtime on Linux (clang) on pushes that change code, and also on Windows
-# (clang-cl) for pull requests and manual runs (Actions > build > Run workflow). Windows minutes count
-# double on a private repo and the PC build loop already builds the Windows runtime, so pushes skip it.
+# Manual only (Actions > build > Run workflow): the account's Actions minutes ran out, and the PC build
+# loop (nfsc-watch.bat) already builds and runs every change. Builds the tools and the runtime on Linux
+# (clang) and Windows (clang-cl).
 #
 # The game itself is never on GitHub: default.xex and the recompiled C++ stay on your PC. So CI builds
 # against a stand-in ppc/ (ci/make_standin_ppc.py) that declares the same system imports as the real
@@ -9,12 +9,6 @@
 name: build
 
 on:
-  push:
-    paths-ignore:
-      - "docs/**"
-      - "**/*.md"
-      - "run-env.txt"
-  pull_request:
   workflow_dispatch:
 
 # A newer push cancels the run still going for an older one.
@@ -24,7 +18,6 @@ concurrency:
 
 jobs:
   windows:
-    if: github.event_name != 'push'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

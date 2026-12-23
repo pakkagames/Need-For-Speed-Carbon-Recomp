@@ -32,7 +32,7 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
 - GPU-side stalls measured (d3d12 "stalls" line): GPU waits, texture creation, texture loads and resolve waits are all under 0.2 ms each, so the hitches aren't there. Watched-memory faults cost about 1 ms per hitch frame.
 
 ## CI
-- `.github/workflows/build.yml`: pushes run only the Linux job and skip docs-only changes; Windows runs on PRs and manual runs (Actions > build > Run workflow). Newer pushes cancel older runs.
+- `.github/workflows/build.yml` runs only when started by hand (Actions > build > Run workflow): the Actions minutes ran out (2026-12-23). The PC loop is the real build and test. Free options if CI is wanted again: register the PC as a self-hosted runner, or make the repo public (unlimited minutes).
 
 ## Next
 1. Race memory growth: FIXED. It was FFmpeg's XMA2 decoder, one per XMA context (about 250 live in the race), each about 6 MB because FFmpeg sized it for 8 streams. `scripts/build-ffmpeg-xma.sh` cross-builds avcodec-63.dll/avutil-61.dll (mingw, XMA2 decoder only, `patches/ffmpeg/xma-one-stream.patch`) from the same commit as BtbN's build (bd505dec27). The PC keeps them in `toolsfmpeg-xma\` and nfsc-build.ps1 copies them over BtbN's. Race now: process heap about 121 MB (was 1.6 GB and climbing), private memory flat at about 1.6 GB. If BtbN's build is re-downloaded, rebuild the DLLs from its new commit (headers and DLLs must match). `xmaThread` also frees decoders idle for 10 s.
