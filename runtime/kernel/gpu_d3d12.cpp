@@ -23,7 +23,6 @@
 #include "../render/render.h"
 #include "../log.h"
 #include "files.h"
-#include "../alloc_trace.h"
 #include "../memory.h"
 
 #ifdef NFSC_HAVE_D3D12
@@ -61,45 +60,6 @@ namespace nfsc::gpu::d3d12
         }
 
         // The CPU writes CP_RB_WPTR into register memory; tell Xenia when it changes.
-        // The driver uses Present as its frame boundary for some internal bookkeeping. This runtime
-        // shows frames itself (read back and drawn to the window), so nothing was ever presented and the
-        // NVIDIA driver kept about 64 small allocations a second (184 B each, plus more outside the heap)
-        // for good. Present a tiny swap chain on a hidden window once per guest frame.
-        // NFSC_FRAME_PRESENT=0 turns this off.
-        void presentFrameBoundary()
-        {
-            static const bool enabled = [] { const char* e = std::getenv("NFSC_FRAME_PRESENT"); return !(e && *e == '0'); }();
-            static IDXGISwapChain1* swapChain = nullptr;
-            static bool failed = false;
-            if (!enabled || failed) return;
-            if (!swapChain)
-            {
-                auto* provider = static_cast<xe::ui::d3d12::D3D12Provider*>(gGraphics ? gGraphics->provider() : nullptr);
-                if (!provider) return;
-                HWND hwnd = CreateWindowExW(0, L"STATIC", L"nfsc frame boundary", WS_POPUP, 0, 0, 8, 8, nullptr, nullptr,
-                                            GetModuleHandleW(nullptr), nullptr);
-                DXGI_SWAP_CHAIN_DESC1 desc{};
-                desc.Width = 8;
-                desc.Height = 8;
-                desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
-                desc.SampleDesc.Count = 1;
-                desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
-                desc.BufferCount = 2;
-                desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
-                HRESULT hr = hwnd ? provider->GetDXGIFactory()->CreateSwapChainForHwnd(provider->GetDirectQueue(), hwnd, &desc,
-                                                                                     nullptr, nullptr, &swapChain)
-                                  : E_FAIL;
-                if (FAILED(hr))
-                {
-                    failed = true;
-                    log("d3d12: frame-boundary swap chain failed (0x%08lX)", (unsigned long)hr);
-                    return;
-                }
-                log("d3d12: presenting a hidden 8x8 swap chain once per frame (driver frame boundary)");
-            }
-            swapChain->Present(0, 0);
-        }
-
         void writePointerThread()
         {
             constexpr uint32_t CP_RB_WPTR = 0x01C5;
@@ -156,10 +116,7 @@ namespace nfsc::gpu::d3d12
         gKernel = std::make_unique<xe::kernel::KernelState>(gMemory.get(), onInterrupt, nullptr);
         if (!std::getenv("NFSC_GUEST_FRONTBUFFER"))
             xe::nfsc_stats::swap_output = [](const void* data, uint32_t width, uint32_t height, uint32_t pitch,
-                                             uint32_t format) {
-                presentFrameBoundary();
-                render::ShowHostFrame(data, width, height, pitch, format);
-            };
+                                             uint32_t format) { render::ShowHostFrame(data, width, height, pitch, format); };
         gGraphics = std::make_unique<xe::gpu::d3d12::D3D12GraphicsSystem>();
         if (gGraphics->Setup(gProcessor.get(), gKernel.get(), nullptr, false) != 0)
         {
@@ -263,7 +220,6 @@ namespace nfsc::gpu::d3d12
                 text += buf;
             }
             if (!lastCounts.empty()) log("d3d12: heap growth in 30 s:%s", text.c_str());
-            nfsc::DumpAllocTraces();
             lastCounts = std::move(counts);
         }
         }  // heapReport
