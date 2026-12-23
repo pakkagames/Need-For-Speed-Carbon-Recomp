@@ -82,7 +82,9 @@ namespace
 
     LPVOID WINAPI hookedHeapAlloc(HANDLE heap, DWORD flags, SIZE_T size)
     {
-        int slot = size == 184 ? 0 : -1;
+        // Only after 4 minutes, when the steady leak runs (not startup allocations).
+        static const ULONGLONG start = GetTickCount64();
+        int slot = size == 184 && GetTickCount64() - start > 240000 ? 0 : -1;
         if (slot >= 0 && gHeapSeen[slot].fetch_add(1) < kPerSize)
         {
             int i = gNext.fetch_add(1);
