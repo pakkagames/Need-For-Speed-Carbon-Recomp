@@ -9,6 +9,7 @@
 
 #include "xenia/gpu/d3d12/d3d12_command_processor.h"
 #include "xenia/nfsc_stats.h"
+#include <cstdlib>
 #include <chrono>
 #include <cstring>
 #include <sstream>
