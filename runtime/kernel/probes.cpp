@@ -5,7 +5,9 @@
 // The wrappers only count calls by return address (ctx.lr) and then run the original.
 //
 // The ones wrapped are the game's yield and sleep functions; counting their callers shows which
-// polling loop a busy thread is in.
+// polling loop a busy thread is in. Off unless NFSC_PROBES=1 (the count takes a global lock on calls
+// that run hundreds of thousands of times per 10 s, the audio mixer's among them). NFSC_MIXER_DUMP=1
+// also logs the mixer objects every 5 s; that ran on the mixer thread and made it miss frames.
 #include "guest.h"
 #include "threads.h"
 #include "../log.h"
@@ -14,6 +16,7 @@
 #include <chrono>
 #include <string>
 #include <cstdio>
+#include <cstdlib>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -56,8 +59,21 @@ namespace
                   nfsc::kernel::CurrentThreadId(), nfsc::guest::Backtrace(sp).c_str());
     }
 
+    bool probesOn()
+    {
+        static const bool on = [] { const char* e = std::getenv("NFSC_PROBES"); return e && *e == '1'; }();
+        return on;
+    }
+
+    bool mixerDumpOn()
+    {
+        static const bool on = [] { const char* e = std::getenv("NFSC_MIXER_DUMP"); return e && *e == '1'; }();
+        return on;
+    }
+
     void hit(uint32_t helper, uint32_t returnAddress, uint32_t sp, uint8_t* base)
     {
+        if (!probesOn()) return;
         bool first;
         {
             std::lock_guard lock(gLock);
@@ -131,7 +147,7 @@ namespace
     PPC_FUNC(sub_##a)                      \
     {                                      \
         hit(0x##a, ctx.lr, ctx.r1.u32, base);              \
-        if (0x##a == 0x826B5468) describeMixer(ctx.r3.u32); \
+        if (0x##a == 0x826B5468 && mixerDumpOn()) describeMixer(ctx.r3.u32); \
         __imp__sub_##a(ctx, base);         \
     }
 NFSC_PROBES(NFSC_WRAP)
