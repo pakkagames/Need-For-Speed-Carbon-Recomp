@@ -8,6 +8,8 @@
 // went over 5.3 ms, and the filter's calls, samples and time.
 #include "guest.h"
 #include "../log.h"
+#include <string>
+#include <cstdio>
 #include "../import_stats.h"
 
 #include <algorithm>
@@ -56,6 +58,7 @@ PPC_FUNC(sub_826C69E0)
     auto t0 = clock::now();
     tFilterNsInPass = 0;
     nfsc::importstats::tImportNsInPass = 0;
+    nfsc::importstats::tPassEntryCount = 0;
     nfsc::importstats::tInMixerPass = true;
     __imp__sub_826C69E0(ctx, base);
     nfsc::importstats::tInMixerPass = false;
@@ -67,6 +70,20 @@ PPC_FUNC(sub_826C69E0)
         noteMax(gPassMaxNs, d);
         gFilterNsInSlowPass = tFilterNsInPass;
         gImportNsInSlowPass = nfsc::importstats::tImportNsInPass;
+        static std::atomic<int> described{ 0 };
+        if (d >= 20000000 && described++ < 40)
+        {
+            std::string text;
+            for (int i = 0; i < nfsc::importstats::tPassEntryCount; i++)
+            {
+                auto& e = nfsc::importstats::tPassEntries[i];
+                if (e.ns < 500000) continue;
+                char buf[128];
+                std::snprintf(buf, sizeof buf, " %s=%.1fms/%u", e.counter->name, e.ns / 1e6, e.calls);
+                text += buf;
+            }
+            nfsc::log("audio mixer: slow pass %.1f ms, system calls:%s", d / 1e6, text.c_str());
+        }
     }
     if (d > 5333000) gPassOver++;
     if (d > 10000000) gPassOver2++;

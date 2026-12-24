@@ -27,6 +27,10 @@ namespace nfsc::importstats
     // time inside the pass is summed, and calls of 5 ms or more are logged by NoteSlowInPass.
     inline thread_local bool tInMixerPass = false;
     inline thread_local uint64_t tImportNsInPass = 0;
+    // Per-import time and calls inside the current mixer pass (small fixed table).
+    struct PassEntry { const Counter* counter; uint64_t ns; uint32_t calls; };
+    inline thread_local PassEntry tPassEntries[16]{};
+    inline thread_local int tPassEntryCount = 0;
     void NoteSlowInPass(const char* name, uint64_t ns);
 
     struct Scope
@@ -45,6 +49,10 @@ namespace nfsc::importstats
             if (tInMixerPass)
             {
                 tImportNsInPass += ns;
+                int i = 0;
+                while (i < tPassEntryCount && tPassEntries[i].counter != &counter) i++;
+                if (i == tPassEntryCount && i < 16) tPassEntries[tPassEntryCount++] = { &counter, 0, 0 };
+                if (i < 16) { tPassEntries[i].ns += ns; tPassEntries[i].calls++; }
                 if (ns >= 5000000) NoteSlowInPass(counter.name, ns);
             }
         }
