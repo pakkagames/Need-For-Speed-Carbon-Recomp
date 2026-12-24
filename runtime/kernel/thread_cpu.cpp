@@ -168,14 +168,24 @@ namespace nfsc::kernel
         std::mutex gPriorityLock;
         std::unordered_map<uint32_t, HostPriority> gPriorities;  // KTHREAD -> host thread
 
-        bool prioritiesEnabled()
+        // NFSC_THREAD_PRIORITIES: "1" or "all" passes every increment on (clamped to -2..2: most of the
+        // game's threads ask for +2 or more, so nearly everything ran at HIGHEST and the audio mixer fell
+        // further behind); "critical" raises only threads that ask for +15 or more (time-critical, such
+        // as XAudio's) to HIGHEST and leaves the rest alone; anything else, off.
+        int priorityMode()
         {
-            static const bool on = [] { const char* e = std::getenv("NFSC_THREAD_PRIORITIES"); return e && *e == '1'; }();
-            return on;
+            static const int mode = [] {
+                const char* e = std::getenv("NFSC_THREAD_PRIORITIES");
+                std::string v = e ? e : "";
+                return v == "1" || v == "all" ? 2 : v == "critical" ? 1 : 0;
+            }();
+            return mode;
         }
+        bool prioritiesEnabled() { return priorityMode() != 0; }
 
         void apply(uint32_t kthread, HANDLE h, int32_t increment)
         {
+            if (priorityMode() == 1 && increment < 15) return;
             int p = std::clamp(increment, -2, 2);
             BOOL ok = SetThreadPriority(h, p);
             static int logged = 0;

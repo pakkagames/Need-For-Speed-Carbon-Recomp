@@ -679,7 +679,7 @@ namespace
         static PPCContext ctx;
         kernel::GuestThread thread = kernel::SetupThread(ctx, 0x10000);
         kernel::BindCurrentThread(thread, &ctx);
-        kernel::SetGuestThreadPriority(thread.kthread, 2);  // the console calls this from an interrupt
+        kernel::SetGuestThreadPriority(thread.kthread, 15);  // the console calls this from an interrupt
         uint8_t* base = guest::base();
         using clock = std::chrono::steady_clock;
         auto next = clock::now();

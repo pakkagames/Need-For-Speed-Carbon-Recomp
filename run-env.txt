@@ -1,7 +1,8 @@
 NFSC_MEM_DEBUG=0
 NFSC_GPU_DEBUG=0
-NFSC_RUN_SECONDS=420
-NFSC_AUTO_INPUT=start@60,start@75,start@120,right@150,right@155,right@160,a@166,a@190,a@205,a@220,a@235,a@250,gas@275+40,start@320,right@326,right@332,a@338,a@352,a@366,b@384,b@394
+NFSC_RUN_SECONDS=560
+NFSC_AUTO_INPUT=start@60,start@75,start@120,a@150,a@175,right@195,a@200,a@225,a@232,gas@250+12,steerright@253+2,gas@263+12,steerleft@266+2,gas@276+12,steerright@279+2,gas@289+12,steerleft@292+2,a@301,gas@302+12,steerright@305+2,gas@315+12,steerleft@318+2,gas@328+12,steerright@331+2,gas@341+12,steerleft@344+2,a@353,gas@354+12,steerright@357+2,gas@367+12,steerleft@370+2,gas@380+12,steerright@383+2,gas@393+12,steerleft@396+2,a@405,gas@406+12,steerright@409+2,gas@419+12,steerleft@422+2,gas@432+12,steerright@435+2,gas@445+12,steerleft@448+2,a@457,gas@458+12,steerright@461+2,gas@471+12,steerleft@474+2,gas@484+12,steerright@487+2,gas@497+12,steerleft@500+2,a@509,gas@510+12,steerright@513+2,gas@523+12,steerleft@526+2,gas@536+12,steerright@539+2
 NFSC_ISO=C:\Users\thetr\Downloads\Need for Speed - Carbon (USA) (En,Es)\Need for Speed - Carbon (USA) (En,Es).iso
 NFSC_IMPORT_STATS=1
-NFSC_SHOT_TIMES=324,330,336,343,350,357,364,372,380,390,400
+NFSC_SHOT_TIMES=400
+NFSC_THREAD_PRIORITIES=critical
