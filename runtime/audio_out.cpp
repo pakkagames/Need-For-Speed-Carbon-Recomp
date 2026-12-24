@@ -51,7 +51,7 @@ namespace nfsc::audio
         // Diagnostics, reset by Report(): loudest pre-clamp sample, clamped samples, frames, longest
         // gap between two submits, lowest ring fill seen by the device thread.
         std::atomic<float> gPeak{ 0 };
-        std::atomic<uint64_t> gClipped{ 0 }, gFrames{ 0 }, gMaxGapUs{ 0 }, gSilent{ 0 };
+        std::atomic<uint64_t> gClipped{ 0 }, gFrames{ 0 }, gMaxGapUs{ 0 }, gSilent{ 0 }, gConcealed{ 0 };
         std::atomic<size_t> gMinFill{ SIZE_MAX };
         float gChanPeak[6]{};
 
@@ -279,6 +279,31 @@ namespace nfsc::audio
         }
         gClipped += clipped;
         gFrames++;
+        // Dropout concealment: XAudio submits an all-zero frame when its mixer is late (in free roam a
+        // few times a second, inside a scalar IIR filter loop of the game's). A 5 ms hole in an engine
+        // sound is a click. Up to two such frames in a row after sound are replaced by the previous frame
+        // played backwards: it starts on the last sample played, so there is no step at the start.
+        // NFSC_AUDIO_CONCEAL=0 turns it off.
+        static const bool conceal = [] { const char* e = std::getenv("NFSC_AUDIO_CONCEAL"); return !(e && *e == '0'); }();
+        static float last[256 * 2];
+        static float lastPeak = 0;
+        static int concealRun = 0;
+        if (conceal && peak == 0 && lastPeak > 0.002f && concealRun < 2)
+        {
+            for (int i = 0; i < 256; i++)
+            {
+                stereo[i * 2] = last[(255 - i) * 2];
+                stereo[i * 2 + 1] = last[(255 - i) * 2 + 1];
+            }
+            concealRun++;
+            gConcealed++;
+        }
+        else
+        {
+            if (peak != 0) concealRun = 0;
+            lastPeak = peak;
+        }
+        std::memcpy(last, stereo, sizeof last);
         push(stereo, 256);
         gStarted = true;
     }
@@ -287,10 +312,10 @@ namespace nfsc::audio
     {
         if (gStarted)
         {
-            log("audio: %llu underruns, %llu frames dropped so far; last 10 s: %llu submits (%llu silent), longest gap %.1f ms, "
+            log("audio: %llu underruns, %llu frames dropped so far; last 10 s: %llu submits (%llu silent, %llu concealed), longest gap %.1f ms, "
                 "lowest buffer %zu samples, peak %.2f, %llu samples limited; channel peaks %.2f %.2f %.2f %.2f %.2f %.2f",
                 (unsigned long long)gUnderruns.load(), (unsigned long long)gDropped.load(),
-                (unsigned long long)gFrames.exchange(0), (unsigned long long)gSilent.exchange(0), gMaxGapUs.exchange(0) / 1000.0, gMinFill.exchange(SIZE_MAX),
+                (unsigned long long)gFrames.exchange(0), (unsigned long long)gSilent.exchange(0), (unsigned long long)gConcealed.exchange(0), gMaxGapUs.exchange(0) / 1000.0, gMinFill.exchange(SIZE_MAX),
                 gPeak.exchange(0), (unsigned long long)gClipped.exchange(0), gChanPeak[0], gChanPeak[1], gChanPeak[2],
                 gChanPeak[3], gChanPeak[4], gChanPeak[5]);
             for (float& p : gChanPeak) p = 0;
