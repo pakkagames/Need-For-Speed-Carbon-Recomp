@@ -167,6 +167,9 @@ namespace
     // Longest time gXmaLock was held, by holder kind (logged with the xma report).
     std::atomic<uint64_t> gXmaHoldImportUs{ 0 }, gXmaHoldSweepUs{ 0 };
     inline void noteMax(std::atomic<uint64_t>& m, uint64_t v) { if (v > m.load(std::memory_order_relaxed)) m.store(v, std::memory_order_relaxed); }
+    // Longest time one step spent in FFmpeg and in writing to guest memory (per 10 s report).
+    std::atomic<uint64_t> gXmaFfmpegUs{ 0 }, gXmaCopyUs{ 0 };
+
     // Which game call held the lock longest, and which waited longest for it (both per 10 s report).
     std::atomic<const char*> gXmaHoldImportWho{ "" }, gXmaWaitImportWho{ "" };
     std::atomic<uint64_t> gXmaWaitImportUs{ 0 };
@@ -255,6 +258,12 @@ namespace
         for (int guard = 0; guard < 256 && freeBlocks; guard++)
         {
             // Queued PCM into the output ring, a 256-byte block at a time.
+            auto copyStart = std::chrono::steady_clock::now();
+            struct CopyTimer
+            {
+                std::chrono::steady_clock::time_point t;
+                ~CopyTimer() { noteMax(gXmaCopyUs, uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t).count())); }
+            } copyTimer{ copyStart };
             while (freeBlocks && dec.pending.size() - dec.pendingPos >= 256)
             {
                 if (out) std::memcpy(guest::base() + gpu::TranslatePhysical(out + write * 256), dec.pending.data() + dec.pendingPos, 256);
@@ -305,7 +314,9 @@ namespace
             uint32_t input = guest::load32(c + (current ? 24 : 20));
             if (input && st.packetsConsumed < packets)
             {
+                auto t0 = std::chrono::steady_clock::now();
                 dec.decode(guest::base() + gpu::TranslatePhysical(input + st.packetsConsumed * 2048));
+                noteMax(gXmaFfmpegUs, uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count()));
                 st.lastDecode = std::chrono::steady_clock::now();
             }
             if (++st.packetsConsumed >= std::max<uint32_t>(packets, 1))
@@ -481,10 +492,11 @@ namespace
                         field(d0, 27, 5), guest::load32(c + 36) & 31);
                     reportLines.push_back(line);
                 }
-                char line[256];
-                std::snprintf(line, sizeof line, "xma: %zu contexts; longest decode pass %.1f ms, longest single-context step %.1f ms; lock held longest by a game call %.1f ms (%s), by the sweep %.1f ms; longest game wait for it %.1f ms (%s)",
+                char line[512];
+                std::snprintf(line, sizeof line, "xma: %zu contexts; longest decode pass %.1f ms, longest single-context step %.1f ms; lock held longest by a game call %.1f ms (%s), by the sweep %.1f ms; longest game wait for it %.1f ms (%s); longest FFmpeg packet %.1f ms, longest output copy %.1f ms",
                     gXma.size(), longestPassMs, longestStepMs, gXmaHoldImportUs.exchange(0) / 1000.0, gXmaHoldImportWho.exchange(""),
-                    gXmaHoldSweepUs.exchange(0) / 1000.0, gXmaWaitImportUs.exchange(0) / 1000.0, gXmaWaitImportWho.exchange(""));
+                    gXmaHoldSweepUs.exchange(0) / 1000.0, gXmaWaitImportUs.exchange(0) / 1000.0, gXmaWaitImportWho.exchange(""),
+                    gXmaFfmpegUs.exchange(0) / 1000.0, gXmaCopyUs.exchange(0) / 1000.0);
                 reportLines.push_back(line);
                 longestStepMs = longestPassMs = 0;
             }
