@@ -220,8 +220,28 @@ namespace
         else same = 0;
         lastContext[Query] = context;
         lastValue[Query] = value;
+        thread_local uint32_t waitsInRow = 0, waitCtx = 0;
         if (same >= 16)
         {
+            if (waitCtx != context) { waitCtx = context; waitsInRow = 0; }
+            if (++waitsInRow == 40)
+            {
+                // A long wait on one context: log its state, to see what the caller waits for.
+                static std::atomic<int> logged{ 0 };
+                if (logged++ < 30)
+                {
+                    uint32_t c = context;
+                    bool enabled = false, ready = false;
+                    { std::lock_guard l(gXmaLock); auto it = gXma.find(c); if (it != gXma.end()) { enabled = it->second.enabled;
+#ifdef NFSC_HAVE_FFMPEG
+                      ready = it->second.decoder && it->second.decoder->codec;
+#endif
+                    } }
+                    nfsc::log("xma: long poll on %08X (query %d, value %llu): d0=%08X d1=%08X in0=%08X in1=%08X d8=%08X d9=%08X out=%08X enabled=%d decoder=%d",
+                        c, Query, (unsigned long long)value, guest::load32(c), guest::load32(c + 4), guest::load32(c + 20), guest::load32(c + 24),
+                        guest::load32(c + 32), guest::load32(c + 36), guest::load32(c + 28), int(enabled), int(ready));
+                }
+            }
             // Wait a little for the decoder to step; the caller reads the context again next time. The
             // caller is often XAudio's mixer, which has 5.3 ms per frame, so the wait is kept short
             // (NFSC_XMA_POLL_WAIT_US, default 250; it was 2000, and the mixer then missed frames).
