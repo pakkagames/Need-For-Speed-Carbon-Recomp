@@ -34,6 +34,7 @@
 using namespace nfsc;
 
 namespace nfsc::probes { void Report(); }
+namespace nfsc::textscan { void Tick(); }
 
 namespace nfsc::gpu
 {
@@ -853,6 +854,7 @@ namespace nfsc::gpu
     void OnSwap()
     {
         uint64_t n = ++gFrames;
+        nfsc::textscan::Tick();
         if (n == 1 || n % 300 == 0)
             log("gpu: frame %llu presented", (unsigned long long)n);
         // Frame rate every 10 s: average, and the slowest frame.

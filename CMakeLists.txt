@@ -66,6 +66,7 @@ add_executable(nfsc
     runtime/compat.cpp
     runtime/crash.cpp
     runtime/audio_out.cpp
+    runtime/text_scan.cpp
     runtime/import_stats.cpp
     ${KERNEL_SOURCES}
     ${RENDER_SOURCES}

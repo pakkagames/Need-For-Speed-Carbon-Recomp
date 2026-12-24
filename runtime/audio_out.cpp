@@ -214,14 +214,23 @@ namespace nfsc::audio
         uint64_t clipped = 0;
         for (int c = 0; c < 6; c++)
             for (int i = 0; i < 256; i++) gChanPeak[c] = std::max(gChanPeak[c], std::abs(ch[c][i]));
+        // ITU-style downmix without the LFE channel, with headroom (each 5.1 channel can reach full
+        // scale, so the sum can reach about 2.4), then a soft knee above 0.8 instead of a hard clamp.
+        constexpr float kGain = 0.7f;
+        auto limit = [](float x) {
+            float a = std::abs(x);
+            if (a <= 0.8f) return x;
+            float y = 0.8f + 0.2f * std::tanh((a - 0.8f) / 0.2f);
+            return x < 0 ? -y : y;
+        };
         for (int i = 0; i < 256; i++)
         {
-            float l = ch[0][i] + k * ch[2][i] + k * ch[4][i] + 0.5f * ch[3][i];
-            float r = ch[1][i] + k * ch[2][i] + k * ch[5][i] + 0.5f * ch[3][i];
+            float l = kGain * (ch[0][i] + k * ch[2][i] + k * ch[4][i]);
+            float r = kGain * (ch[1][i] + k * ch[2][i] + k * ch[5][i]);
             peak = std::max(peak, std::max(std::abs(l), std::abs(r)));
-            clipped += (std::abs(l) > 1.0f) + (std::abs(r) > 1.0f);
-            stereo[i * 2] = std::clamp(l, -1.0f, 1.0f);
-            stereo[i * 2 + 1] = std::clamp(r, -1.0f, 1.0f);
+            clipped += (std::abs(l) > 0.8f) + (std::abs(r) > 0.8f);
+            stereo[i * 2] = limit(l);
+            stereo[i * 2 + 1] = limit(r);
         }
         if (peak > gPeak) gPeak = peak;
         gClipped += clipped;
@@ -235,7 +244,7 @@ namespace nfsc::audio
         if (gStarted)
         {
             log("audio: %llu underruns, %llu frames dropped so far; last 10 s: %llu submits, longest gap %.1f ms, "
-                "lowest buffer %zu samples, peak %.2f, %llu samples clamped; channel peaks %.2f %.2f %.2f %.2f %.2f %.2f",
+                "lowest buffer %zu samples, peak %.2f, %llu samples limited; channel peaks %.2f %.2f %.2f %.2f %.2f %.2f",
                 (unsigned long long)gUnderruns.load(), (unsigned long long)gDropped.load(),
                 (unsigned long long)gFrames.exchange(0), gMaxGapUs.exchange(0) / 1000.0, gMinFill.exchange(SIZE_MAX),
                 gPeak.exchange(0), (unsigned long long)gClipped.exchange(0), gChanPeak[0], gChanPeak[1], gChanPeak[2],
