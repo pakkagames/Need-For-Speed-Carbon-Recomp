@@ -10,6 +10,8 @@ namespace nfsc::kernel
     // thread has registered, the priority is applied when it does. Off unless NFSC_THREAD_PRIORITIES=1: with it on, most of
     // the game's threads ran at HIGHEST and the audio mixer fell further behind (A/B, 2026-12-23).
     void RegisterHostThread(uint32_t kthread);
+    // Names the calling host thread for the CPU report (SetThreadDescription).
+    void NameHostThread(const wchar_t* name);
     void SetGuestThreadPriority(uint32_t kthread, int32_t increment);
     // Logs CPU use per thread since the last call; seconds is the time since then.
     void ReportThreadCpu(double seconds);

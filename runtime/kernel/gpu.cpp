@@ -553,6 +553,7 @@ namespace nfsc::gpu
 
         void commandProcessorThread()
         {
+            nfsc::kernel::NameHostThread(L"gpu-cp");
             uint32_t readPointer = 0, generation = gRingGeneration;
             uint64_t packets = 0;
             static bool debug = nfsc::EnvFlag("NFSC_GPU_DEBUG");
@@ -636,6 +637,7 @@ namespace nfsc::gpu
 
         void interruptThread()
         {
+            nfsc::kernel::NameHostThread(L"gpu-interrupt");
             // Interrupt callbacks are guest code, so they need a guest thread of their own.
             static PPCContext ctx;
             kernel::GuestThread thread = kernel::SetupThread(ctx, 0x10000);
@@ -691,6 +693,7 @@ namespace nfsc::gpu
 
         void vblankThread()
         {
+            nfsc::kernel::NameHostThread(L"gpu-vblank");
             using clock = std::chrono::steady_clock;
             auto next = clock::now();
             for (;;)
@@ -711,6 +714,7 @@ namespace nfsc::gpu
         // Every 10 seconds: what the GPU has done, and which guest threads are stuck waiting.
         void statusThread()
         {
+            nfsc::kernel::NameHostThread(L"gpu-status");
             for (;;)
             {
                 std::this_thread::sleep_for(std::chrono::seconds(10));

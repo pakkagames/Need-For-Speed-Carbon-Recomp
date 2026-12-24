@@ -4,6 +4,7 @@
 // NFSC_AUDIO=0 turns it off.
 #include "audio_out.h"
 #include "log.h"
+#include "kernel/thread_cpu.h"
 #include "kernel/files.h"
 #include "kernel/threads.h"
 
@@ -123,6 +124,7 @@ namespace nfsc::audio
 
         void renderThread()
         {
+            nfsc::kernel::NameHostThread(L"audio-out");
             CoInitializeEx(nullptr, COINIT_MULTITHREADED);
             IMMDeviceEnumerator* enumerator = nullptr;
             IMMDevice* device = nullptr;

@@ -65,11 +65,44 @@ namespace nfsc::kernel
         uint64_t fileTime(const FILETIME& f) { return (uint64_t(f.dwHighDateTime) << 32) | f.dwLowDateTime; }
     }
 
+    // A host thread's description (SetThreadDescription; Xenia's threads and ours are named), else
+    // "host<id>". Looked up through GetProcAddress (Windows 10 1607 and later).
+    std::string HostThreadLabel(DWORD id)
+    {
+        static std::unordered_map<DWORD, std::string> cache;
+        if (auto it = cache.find(id); it != cache.end()) return it->second;
+        using GetDesc = HRESULT(WINAPI*)(HANDLE, PWSTR*);
+        static auto get = reinterpret_cast<GetDesc>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetThreadDescription"));
+        std::string name = "host" + std::to_string(id);
+        if (get)
+            if (HANDLE h = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, id))
+            {
+                PWSTR w = nullptr;
+                if (SUCCEEDED(get(h, &w)) && w && *w)
+                {
+                    std::string n;
+                    for (PWSTR c = w; *c && n.size() < 24; c++) n += (*c > 32 && *c < 127) ? char(*c) : '_';
+                    name = n + "#" + std::to_string(id);
+                }
+                if (w) LocalFree(w);
+                CloseHandle(h);
+            }
+        if (cache.size() < 512) cache[id] = name;
+        return name;
+    }
+
+    void NameHostThread(const wchar_t* name)
+    {
+        using SetDesc = HRESULT(WINAPI*)(HANDLE, PCWSTR);
+        static auto set = reinterpret_cast<SetDesc>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "SetThreadDescription"));
+        if (set) set(GetCurrentThread(), name);
+    }
+
     std::string HostThreadName(uint32_t hostThreadId)
     {
         std::lock_guard lock(gLock);
         auto it = gGuestIds.find(hostThreadId);
-        return it != gGuestIds.end() ? "guest" + std::to_string(it->second) : "host" + std::to_string(hostThreadId);
+        return it != gGuestIds.end() ? "guest" + std::to_string(it->second) : HostThreadLabel(hostThreadId);
     }
 
     void NoteGuestThread(uint32_t guestId)
@@ -109,7 +142,7 @@ namespace nfsc::kernel
             char buf[64];
             auto g = gGuestIds.find(use[i].second);
             if (g != gGuestIds.end()) std::snprintf(buf, sizeof buf, " guest%u=%.0f%%", g->second, use[i].first);
-            else std::snprintf(buf, sizeof buf, " host%lu=%.0f%%", (unsigned long)use[i].second, use[i].first);
+            else std::snprintf(buf, sizeof buf, " %s=%.0f%%", HostThreadLabel(use[i].second).c_str(), use[i].first);
             text += buf;
         }
         log("cpu: %.0f%% of one core in total; busiest threads:%s", total, text.c_str());
@@ -179,6 +212,7 @@ namespace nfsc::kernel
     void RegisterHostThread(uint32_t) {}
     void SetGuestThreadPriority(uint32_t, int32_t) {}
     std::string HostThreadName(uint32_t id) { return "host" + std::to_string(id); }
+    void NameHostThread(const wchar_t*) {}
     void NoteGuestThread(uint32_t) {}
     void ReportThreadCpu(double) {}
 }

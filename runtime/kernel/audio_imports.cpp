@@ -412,6 +412,7 @@ namespace
 
     void xmaThread()
     {
+            nfsc::kernel::NameHostThread(L"xma-decoder");
         auto lastReport = std::chrono::steady_clock::now();
         for (;;)
         {
