@@ -6,6 +6,7 @@
 // registers the CPU writes (it writes them as plain memory) are passed on: only CP_RB_WPTR matters.
 
 #include "gpu.h"
+#include "thread_cpu.h"
 
 #include <atomic>
 #include <cstdio>
@@ -18,6 +19,7 @@
 #include <cstring>
 #include <memory>
 #include <thread>
+#include <immintrin.h>
 
 #include "guest.h"
 #include "../render/render.h"
@@ -61,9 +63,19 @@ namespace nfsc::gpu::d3d12
         }
 
         // The CPU writes CP_RB_WPTR into register memory; tell Xenia when it changes.
+        //
+        // A sleep here lasts 1-3 ms on Windows whatever is asked for, and the game waits for the GPU's
+        // fences in a spin loop (sub_826E0250), so every kick of the ring waited that long before Xenia
+        // saw it: in free roam the main thread spent about 40% of its time in that loop. Within
+        // NFSC_WPTR_SPIN_US (default 3000) of the last change the pointer is polled without sleeping
+        // (pause hints and yields); after that, back to sleeping. 0 = always sleep (the old way).
         void writePointerThread()
         {
+            nfsc::kernel::NameHostThread(L"gpu-wptr");
             constexpr uint32_t CP_RB_WPTR = 0x01C5;
+            static const int spinUs = [] { const char* e = std::getenv("NFSC_WPTR_SPIN_US"); return e ? std::atoi(e) : 3000; }();
+            using clock = std::chrono::steady_clock;
+            auto lastChange = clock::now();
             uint32_t last = 0;
             while (gActive)
             {
@@ -71,9 +83,17 @@ namespace nfsc::gpu::d3d12
                 if (value != last)
                 {
                     last = value;
+                    lastChange = clock::now();
                     // Through the MMIO callback GraphicsSystem registered (its WriteRegister is protected).
                     if (auto write = gMemory->mmio_write_callback())
                         write(nullptr, gMemory->mmio_context(), kRegisterBase + CP_RB_WPTR * 4, value);
+                    continue;
+                }
+                if (spinUs > 0 && clock::now() - lastChange < std::chrono::microseconds(spinUs))
+                {
+                    for (int i = 0; i < 64; i++) _mm_pause();
+                    SwitchToThread();
+                    continue;
                 }
                 std::this_thread::sleep_for(std::chrono::microseconds(50));
             }
