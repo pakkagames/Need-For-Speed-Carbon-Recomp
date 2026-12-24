@@ -635,7 +635,16 @@ namespace
         // miss frames. With a third of the output ring still decoded, the decoder thread gets to it in
         // time (its pass is under 16 ms). NFSC_XMA_SYNC_DECODE=always restores the old behaviour.
         static const bool always = [] { const char* e = std::getenv("NFSC_XMA_SYNC_DECODE"); return e && std::string(e) == "always"; }();
-        if (!always)
+        // The mixer also loops on this while it waits for an input buffer to be used up (about 200
+        // polls, 30-40 ms in free roam, which made it miss audio frames). After NFSC_XMA_SYNC_AFTER
+        // (default 8) "still valid" answers in a row for one context, decode that context here anyway.
+        static const int syncAfter = [] { const char* e = std::getenv("NFSC_XMA_SYNC_AFTER"); return e ? std::atoi(e) : 8; }();
+        thread_local uint32_t waitContext = 0;
+        thread_local int waitPolls = 0;
+        if (waitContext == context) waitPolls++;
+        else { waitContext = context; waitPolls = 1; }
+        bool waiting = syncAfter > 0 && waitPolls >= syncAfter;
+        if (!always && !waiting)
         {
             uint32_t d0 = guest::load32(context);
             uint32_t blocks = field(d0, 22, 5);
