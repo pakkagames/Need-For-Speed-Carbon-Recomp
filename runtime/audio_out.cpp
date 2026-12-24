@@ -44,7 +44,7 @@ namespace nfsc::audio
         // Diagnostics, reset by Report(): loudest pre-clamp sample, clamped samples, frames, longest
         // gap between two submits, lowest ring fill seen by the device thread.
         std::atomic<float> gPeak{ 0 };
-        std::atomic<uint64_t> gClipped{ 0 }, gFrames{ 0 }, gMaxGapUs{ 0 };
+        std::atomic<uint64_t> gClipped{ 0 }, gFrames{ 0 }, gMaxGapUs{ 0 }, gSilent{ 0 };
         std::atomic<size_t> gMinFill{ SIZE_MAX };
         float gChanPeak[6]{};
 
@@ -233,6 +233,7 @@ namespace nfsc::audio
             stereo[i * 2 + 1] = limit(r);
         }
         if (peak > gPeak) gPeak = peak;
+        if (peak == 0) gSilent++;  // all-zero frame: the game's mixer had nothing ready
         gClipped += clipped;
         gFrames++;
         push(stereo, 256);
@@ -243,10 +244,10 @@ namespace nfsc::audio
     {
         if (gStarted)
         {
-            log("audio: %llu underruns, %llu frames dropped so far; last 10 s: %llu submits, longest gap %.1f ms, "
+            log("audio: %llu underruns, %llu frames dropped so far; last 10 s: %llu submits (%llu silent), longest gap %.1f ms, "
                 "lowest buffer %zu samples, peak %.2f, %llu samples limited; channel peaks %.2f %.2f %.2f %.2f %.2f %.2f",
                 (unsigned long long)gUnderruns.load(), (unsigned long long)gDropped.load(),
-                (unsigned long long)gFrames.exchange(0), gMaxGapUs.exchange(0) / 1000.0, gMinFill.exchange(SIZE_MAX),
+                (unsigned long long)gFrames.exchange(0), (unsigned long long)gSilent.exchange(0), gMaxGapUs.exchange(0) / 1000.0, gMinFill.exchange(SIZE_MAX),
                 gPeak.exchange(0), (unsigned long long)gClipped.exchange(0), gChanPeak[0], gChanPeak[1], gChanPeak[2],
                 gChanPeak[3], gChanPeak[4], gChanPeak[5]);
             for (float& p : gChanPeak) p = 0;
