@@ -67,3 +67,15 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
     - Stability on the AVX/FTZ build (2026-12-24): 10 race cycles, 35 min, no crash, private memory 1.88 GB at the end, median 59.4 fps.
     - Passing KeSetBasePriorityThread to host priorities made it worse (most game threads ask for +2 or +15, 3406 silent frames, fps down): off unless NFSC_THREAD_PRIORITIES=1.
     - Diagnostics: the audio line every 10 s gives submits, longest submit gap, lowest buffer, peak, limited samples and per-channel peaks. The audio line counts silent (all-zero) frames per 10 s. NFSC_AUDIO_DUMP=start,seconds writes nfsc-data/audio-dump.raw (48 kHz float32 LE, 6 channels FL FR FC LFE BL BR); count all-zero 256-sample frames to measure dropouts.
+
+### Audio gaps: root cause and fix (2026-12-24)
+- Mixer passes (sub_826C69E0) of 30–57 ms were almost all system-call time (the hook now logs it): about
+  200 polls in a row of XMAIsInputBuffer0Valid / XMAGetOutputBufferRead/WriteOffset / XMAIsOutputBufferValid
+  on one context. That's a starting voice waiting for its first decoded blocks (read 0, write 2→3→5). Each
+  xmaPoll wait of "250 µs" lasts about 1 ms on Windows.
+- Fix: when a caller keeps getting the same answer for one context, xmaPoll decodes that context on the
+  spot (xmaPollDecode) instead of waiting for xma-decoder. NFSC_XMA_POLL_DECODE=0 turns it off.
+  NFSC_XMA_SYNC_AFTER (default 8) also decodes after 8 "input still valid" answers in a row.
+- Result (9-min free roam): the slowest pass is 6–8 ms, there are 0 silent frames outside loading screens
+  (before, about 4/s), and the median is 58–60 fps.
+- Diagnostics: "audio mixer: slow pass" (passes ≥20 ms, a per-import breakdown) and "xma: long poll" (context state).
