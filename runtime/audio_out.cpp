@@ -5,6 +5,13 @@
 #include "audio_out.h"
 #include "log.h"
 #include "kernel/files.h"
+#include "kernel/threads.h"
+
+#include <map>
+#include <mutex>
+#include <sstream>
+#include <string>
+#include <vector>
 
 #include <chrono>
 #include <cmath>
@@ -50,6 +57,24 @@ namespace nfsc::audio
 
         // NFSC_AUDIO_DUMP=start,seconds: write the raw 6-channel frames to nfsc-data/audio-dump.raw
         // (48 kHz, float32 little-endian, interleaved FL FR FC LFE BL BR).
+        // NFSC_SILENT_PROBE=10,11: on each all-zero frame, note where those guest threads are (the
+        // game's mixer is late); Report() logs the most common places.
+        std::mutex gProbeLock;
+        std::map<std::string, int> gProbe;
+        const std::vector<uint32_t>& probeThreads()
+        {
+            static const std::vector<uint32_t> ids = [] {
+                std::vector<uint32_t> v;
+                const char* e = std::getenv("NFSC_SILENT_PROBE");
+                if (!e) return v;
+                std::stringstream ss(e);
+                std::string item;
+                while (std::getline(ss, item, ',')) if (!item.empty()) v.push_back(uint32_t(std::stoul(item)));
+                return v;
+            }();
+            return ids;
+        }
+
         FILE* gDump = nullptr;
         double gDumpStart = 0, gDumpEnd = 0;
         std::chrono::steady_clock::time_point gT0 = std::chrono::steady_clock::now();
@@ -233,7 +258,22 @@ namespace nfsc::audio
             stereo[i * 2 + 1] = limit(r);
         }
         if (peak > gPeak) gPeak = peak;
-        if (peak == 0) gSilent++;  // all-zero frame: the game's mixer had nothing ready
+        if (peak == 0)  // all-zero frame: the game's mixer had nothing ready
+        {
+            gSilent++;
+            if (!probeThreads().empty())
+            {
+                std::lock_guard g(gProbeLock);
+                for (uint32_t id : probeThreads())
+                {
+                    std::string d = kernel::DescribeGuestThread(id);
+                    if (auto close = d.find("] "); close != std::string::npos) d = d.substr(close + 2);  // drop ctr/r3
+                    if (d.size() > 80) d.resize(80);  // lr and the first few callers
+                    std::string where = "thread " + std::to_string(id) + ": " + d;
+                    if (gProbe.size() < 200 || gProbe.count(where)) gProbe[where]++;
+                }
+            }
+        }
         gClipped += clipped;
         gFrames++;
         push(stereo, 256);
@@ -251,6 +291,14 @@ namespace nfsc::audio
                 gPeak.exchange(0), (unsigned long long)gClipped.exchange(0), gChanPeak[0], gChanPeak[1], gChanPeak[2],
                 gChanPeak[3], gChanPeak[4], gChanPeak[5]);
             for (float& p : gChanPeak) p = 0;
+            std::vector<std::pair<int, std::string>> top;
+            {
+                std::lock_guard g(gProbeLock);
+                for (auto& [k, n] : gProbe) top.push_back({ n, k });
+                gProbe.clear();
+            }
+            std::sort(top.rbegin(), top.rend());
+            for (size_t i = 0; i < top.size() && i < 8; i++) log("audio: silent-frame probe %4d x %s", top[i].first, top[i].second.c_str());
         }
     }
 }

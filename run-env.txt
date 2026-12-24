@@ -1,7 +1,8 @@
 NFSC_MEM_DEBUG=0
 NFSC_GPU_DEBUG=0
-NFSC_RUN_SECONDS=2100
-NFSC_AUTO_INPUT=start@60,start@75,start@120,right@150,right@155,right@160,a@166,a@190,a@205,a@220,a@235,a@250,gas@275+50,start@330,right@334,a@338,down@342,a@346,a@380,a@395,a@410,a@425,a@440,gas@465+50,start@520,right@524,a@528,down@532,a@536,a@570,a@585,a@600,a@615,a@630,gas@655+50,start@710,right@714,a@718,down@722,a@726,a@760,a@775,a@790,a@805,a@820,gas@845+50,start@900,right@904,a@908,down@912,a@916,a@950,a@965,a@980,a@995,a@1010,gas@1035+50,start@1090,right@1094,a@1098,down@1102,a@1106,a@1140,a@1155,a@1170,a@1185,a@1200,gas@1225+50,start@1280,right@1284,a@1288,down@1292,a@1296,a@1330,a@1345,a@1360,a@1375,a@1390,gas@1415+50,start@1470,right@1474,a@1478,down@1482,a@1486,a@1520,a@1535,a@1550,a@1565,a@1580,gas@1605+50,start@1660,right@1664,a@1668,down@1672,a@1676,a@1710,a@1725,a@1740,a@1755,a@1770,gas@1795+50,start@1850,right@1854,a@1858,down@1862,a@1866,a@1900,a@1915,a@1930,a@1945,a@1960,gas@1985+50,start@2040,right@2044,a@2048,down@2052,a@2056
+NFSC_RUN_SECONDS=720
+NFSC_AUTO_INPUT=start@60,start@75,start@120,right@150,right@155,right@160,a@166,a@190,a@205,a@220,a@235,a@250,gas@275+50,start@330,right@334,a@338,down@342,a@346,a@380,a@395,a@410,a@425,a@440,gas@465+50,start@520,right@524,a@528,down@532,a@536,a@570,a@585,a@600,a@615,a@630,gas@655+50,start@710,right@714,a@718,down@722,a@726
 NFSC_ISO=C:\Users\thetr\Downloads\Need for Speed - Carbon (USA) (En,Es)\Need for Speed - Carbon (USA) (En,Es).iso
 NFSC_IMPORT_STATS=1
-NFSC_SHOT_TIMES=300,365,490,555,680,745,870,935,1060,1125,1250,1315,1440,1505,1630,1695,1820,1885,2010,2075
+NFSC_SHOT_TIMES=300
+NFSC_SILENT_PROBE=10,11
