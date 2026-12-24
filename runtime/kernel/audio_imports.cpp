@@ -224,7 +224,7 @@ namespace
         if (same >= 16)
         {
             if (waitCtx != context) { waitCtx = context; waitsInRow = 0; }
-            if (++waitsInRow == 40)
+            if (++waitsInRow == 8)
             {
                 // A long wait on one context: log its state, to see what the caller waits for.
                 static std::atomic<int> logged{ 0 };
