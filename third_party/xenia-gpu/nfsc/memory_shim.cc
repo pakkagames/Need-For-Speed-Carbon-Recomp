@@ -11,12 +11,34 @@
 #include <atomic>
 #include <cstdio>
 #include <iterator>
+#include <mutex>
 #include <string>
+#include <vector>
 
 #include "xenia/base/platform_win.h"
 
+namespace nfsc::kernel { std::string HostThreadName(uint32_t hostThreadId); }
+
 namespace xe {
 namespace {
+// Per thread: write faults handled and the time spent in the handler (most of it waiting for the
+// global critical region, which the GPU thread holds while it works). Reported by FaultReport().
+struct ThreadFaults {
+  uint32_t tid = 0;
+  std::atomic<uint64_t> count{0}, ns{0}, max_ns{0};
+};
+std::mutex g_thread_faults_lock;
+std::vector<ThreadFaults*> g_thread_faults;
+ThreadFaults& MyFaults() {
+  thread_local ThreadFaults* mine = [] {
+    auto* t = new ThreadFaults;
+    t->tid = GetCurrentThreadId();
+    std::lock_guard lock(g_thread_faults_lock);
+    g_thread_faults.push_back(t);
+    return t;
+  }();
+  return *mine;
+}
 
 constexpr uint32_t kPhysicalSize = 0x20000000;
 constexpr uint32_t kViews[] = {0xA0000000u, 0xC0000000u, 0xE0000000u};
@@ -42,7 +64,12 @@ LONG CALLBACK FaultHandler(PEXCEPTION_POINTERS info) {
     QueryPerformanceCounter(&t1);
     QueryPerformanceFrequency(&f);
     g_fault_count++;
-    g_fault_ns += uint64_t((t1.QuadPart - t0.QuadPart) * 1000000000.0 / double(f.QuadPart));
+    uint64_t ns = uint64_t((t1.QuadPart - t0.QuadPart) * 1000000000.0 / double(f.QuadPart));
+    g_fault_ns += ns;
+    ThreadFaults& mine = MyFaults();
+    mine.count++;
+    mine.ns += ns;
+    if (ns > mine.max_ns) mine.max_ns = ns;
     return EXCEPTION_CONTINUE_EXECUTION;
   }
   // Not a watched page: say so (the crash handler may not get to), then let it crash as before.
@@ -81,7 +108,24 @@ std::string Memory::FaultReport() {
   }
   std::fill(std::begin(g_region_faults), std::end(g_region_faults), 0);
   g_read_faults = g_write_faults = g_released_pages = g_releases = g_rewatched_pages = 0;
-  return text;
+  std::string out = text;
+  {
+    std::lock_guard tl(g_thread_faults_lock);
+    std::vector<std::pair<uint64_t, ThreadFaults*>> order;
+    for (ThreadFaults* t : g_thread_faults) order.push_back({t->ns.load(), t});
+    std::sort(order.begin(), order.end(), [](auto& a, auto& b) { return a.first > b.first; });
+    out += "; by thread (faults/total ms/longest ms):";
+    for (size_t i = 0; i < order.size() && i < 6; i++) {
+      ThreadFaults* t = order[i].second;
+      if (!t->count) break;
+      char item[96];
+      std::snprintf(item, sizeof(item), " %s=%llu/%.1f/%.1f", nfsc::kernel::HostThreadName(t->tid).c_str(),
+                    (unsigned long long)t->count.load(), t->ns.load() / 1e6, t->max_ns.load() / 1e6);
+      out += item;
+    }
+    for (ThreadFaults* t : g_thread_faults) t->count = t->ns = t->max_ns = 0;
+  }
+  return out;
 }
 
 bool VirtualHeap::QueryRegionInfo(uint32_t base_address, HeapAllocationInfo* out_info) {

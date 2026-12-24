@@ -65,6 +65,13 @@ namespace nfsc::kernel
         uint64_t fileTime(const FILETIME& f) { return (uint64_t(f.dwHighDateTime) << 32) | f.dwLowDateTime; }
     }
 
+    std::string HostThreadName(uint32_t hostThreadId)
+    {
+        std::lock_guard lock(gLock);
+        auto it = gGuestIds.find(hostThreadId);
+        return it != gGuestIds.end() ? "guest" + std::to_string(it->second) : "host" + std::to_string(hostThreadId);
+    }
+
     void NoteGuestThread(uint32_t guestId)
     {
         startWatchdog();
@@ -171,6 +178,7 @@ namespace nfsc::kernel
 {
     void RegisterHostThread(uint32_t) {}
     void SetGuestThreadPriority(uint32_t, int32_t) {}
+    std::string HostThreadName(uint32_t id) { return "host" + std::to_string(id); }
     void NoteGuestThread(uint32_t) {}
     void ReportThreadCpu(double) {}
 }
