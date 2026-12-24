@@ -1,0 +1,38 @@
+diff --git a/XenonUtils/ppc_context.h b/XenonUtils/ppc_context.h
+index 54aaafe..6fd3a0f 100644
+--- a/XenonUtils/ppc_context.h
++++ b/XenonUtils/ppc_context.h
+@@ -278,10 +278,17 @@ struct PPCFPSCRRegister
+         setcsr(csr);
+     }
+ 
++    // PPC_ALWAYS_FLUSH_DENORMALS: scalar FPU code keeps flush-to-zero on as well. On x86 an
++    // operation on a denormal costs about 100 times a normal one, and audio DSP (filter and
++    // reverb tails decaying towards zero) produces them all the time.
+     inline void disableFlushModeUnconditional() noexcept
+     {
++#ifdef PPC_ALWAYS_FLUSH_DENORMALS
++        enableFlushModeUnconditional();
++#else
+         csr &= ~FlushMask;
+         setcsr(csr);
++#endif
+     }
+ 
+     inline void enableFlushMode() noexcept
+@@ -295,11 +302,15 @@ struct PPCFPSCRRegister
+ 
+     inline void disableFlushMode() noexcept
+     {
++#ifdef PPC_ALWAYS_FLUSH_DENORMALS
++        enableFlushMode();
++#else
+         if ((csr & FlushMask) != 0) [[unlikely]]
+         {
+             csr &= ~FlushMask;
+             setcsr(csr);
+         }
++#endif
+     }
+ };
+ 

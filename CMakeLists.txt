@@ -34,6 +34,12 @@ file(GLOB PPC_SOURCES CONFIGURE_DEPENDS ${PPC_DIR}/ppc_recomp.*.cpp ${PPC_DIR}/p
 add_library(nfsc_ppc STATIC ${PPC_SOURCES})
 target_include_directories(nfsc_ppc PUBLIC ${PPC_DIR} ${XR}/XenonUtils ${XR}/thirdparty/simde)
 target_compile_options(nfsc_ppc PRIVATE -w)
+# Keep flush-to-zero on in scalar FPU code too (patches/xenonrecomp-tail-flush-denormals.patch): the
+# game's audio mixer spent most of its time on denormals and fell behind, dropping frames to silence.
+option(NFSC_FLUSH_DENORMALS "Flush denormal floats to zero in all recompiled code" ON)
+if (NFSC_FLUSH_DENORMALS)
+    target_compile_definitions(nfsc_ppc PUBLIC PPC_ALWAYS_FLUSH_DENORMALS)
+endif()
 # Every recompiled function reports its first call (runtime/trace_prologue.h).
 set(NFSC_TRACE_HEADER "${CMAKE_CURRENT_SOURCE_DIR}/runtime/trace_prologue.h")
 if (CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")

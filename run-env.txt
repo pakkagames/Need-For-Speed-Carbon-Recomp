@@ -6,3 +6,4 @@ NFSC_ISO=C:\Users\thetr\Downloads\Need for Speed - Carbon (USA) (En,Es)\Need for
 NFSC_IMPORT_STATS=1
 NFSC_SHOT_TIMES=300
 NFSC_SAMPLE_THREAD=11
+NFSC_AUDIO_DUMP=280,50
