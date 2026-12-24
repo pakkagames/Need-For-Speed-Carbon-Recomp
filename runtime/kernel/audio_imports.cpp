@@ -15,6 +15,7 @@ extern "C"
 #include <libavutil/channel_layout.h>
 }
 #include <algorithm>
+#include <string>
 #include <cmath>
 #include <cstring>
 #include <memory>
@@ -587,6 +588,20 @@ namespace
         uint32_t valid = field(guest::load32(context), bit, 1);
         if (!valid) return 0;
 #ifdef NFSC_HAVE_FFMPEG
+        // Decode on the caller's thread only when the voice is about to run dry: the caller is usually
+        // XAudio's mixer, and decoding here cost it about 0.5 s per 10 s in races, in bursts that made it
+        // miss frames. With a third of the output ring still decoded, the decoder thread gets to it in
+        // time (its pass is under 16 ms). NFSC_XMA_SYNC_DECODE=always restores the old behaviour.
+        static const bool always = [] { const char* e = std::getenv("NFSC_XMA_SYNC_DECODE"); return e && std::string(e) == "always"; }();
+        if (!always)
+        {
+            uint32_t d0 = guest::load32(context);
+            uint32_t blocks = field(d0, 22, 5);
+            if (!blocks) blocks = 32;
+            uint32_t write = field(d0, 27, 5) % blocks, read = guest::load32(context + 36) & 31;
+            uint32_t decoded = (write + blocks - read) % blocks;
+            if (decoded >= std::max<uint32_t>(2, blocks / 3)) return valid;
+        }
         XmaImportLock lock;
         auto it = gXma.find(context);
         if (it != gXma.end() && it->second.enabled)
