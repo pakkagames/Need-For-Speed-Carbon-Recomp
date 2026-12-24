@@ -167,14 +167,28 @@ namespace
     // Longest time gXmaLock was held, by holder kind (logged with the xma report).
     std::atomic<uint64_t> gXmaHoldImportUs{ 0 }, gXmaHoldSweepUs{ 0 };
     inline void noteMax(std::atomic<uint64_t>& m, uint64_t v) { if (v > m.load(std::memory_order_relaxed)) m.store(v, std::memory_order_relaxed); }
+    // Which game call held the lock longest, and which waited longest for it (both per 10 s report).
+    std::atomic<const char*> gXmaHoldImportWho{ "" }, gXmaWaitImportWho{ "" };
+    std::atomic<uint64_t> gXmaWaitImportUs{ 0 };
+
     struct XmaImportLock
     {
+        const char* who;
+        std::chrono::steady_clock::time_point asked;
         std::unique_lock<std::mutex> lock;
         std::chrono::steady_clock::time_point held;
-        XmaImportLock() : lock((gXmaImportWaiters++, gXmaLock)), held(std::chrono::steady_clock::now()) { gXmaImportWaiters--; }
+        explicit XmaImportLock(const char* name = "?")
+            : who(name), asked(std::chrono::steady_clock::now()), lock((gXmaImportWaiters++, gXmaLock)),
+              held(std::chrono::steady_clock::now())
+        {
+            gXmaImportWaiters--;
+            uint64_t waited = uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(held - asked).count());
+            if (waited > gXmaWaitImportUs) { gXmaWaitImportUs = waited; gXmaWaitImportWho = who; }
+        }
         ~XmaImportLock()
         {
-            noteMax(gXmaHoldImportUs, uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - held).count()));
+            uint64_t us = uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - held).count());
+            if (us > gXmaHoldImportUs) { gXmaHoldImportUs = us; gXmaHoldImportWho = who; }
         }
     };
 
@@ -464,8 +478,9 @@ namespace
                     reportLines.push_back(line);
                 }
                 char line[256];
-                std::snprintf(line, sizeof line, "xma: %zu contexts; longest decode pass %.1f ms, longest single-context step %.1f ms; lock held longest by a game call %.1f ms, by the sweep %.1f ms",
-                    gXma.size(), longestPassMs, longestStepMs, gXmaHoldImportUs.exchange(0) / 1000.0, gXmaHoldSweepUs.exchange(0) / 1000.0);
+                std::snprintf(line, sizeof line, "xma: %zu contexts; longest decode pass %.1f ms, longest single-context step %.1f ms; lock held longest by a game call %.1f ms (%s), by the sweep %.1f ms; longest game wait for it %.1f ms (%s)",
+                    gXma.size(), longestPassMs, longestStepMs, gXmaHoldImportUs.exchange(0) / 1000.0, gXmaHoldImportWho.exchange(""),
+                    gXmaHoldSweepUs.exchange(0) / 1000.0, gXmaWaitImportUs.exchange(0) / 1000.0, gXmaWaitImportWho.exchange(""));
                 reportLines.push_back(line);
                 longestStepMs = longestPassMs = 0;
             }
@@ -478,9 +493,9 @@ namespace
         std::call_once(once, [] { std::thread(xmaThread).detach(); });
     }
 
-    template<class F> void editContext(uint32_t c, F&& f)
+    template<class F> void editContext(uint32_t c, F&& f, const char* who = "edit")
     {
-        XmaImportLock lock;
+        XmaImportLock lock(who);
         f();
     }
 }
@@ -495,7 +510,7 @@ PPC_FUNC(__imp__XMACreateContext)
     uint32_t context = kernel::AllocateObject(kXmaContextSize);
     std::memset(base + context, 0, kXmaContextSize);
     {
-        XmaImportLock lock;
+        XmaImportLock lock("XMACreateContext");
         gXma[context] = XmaState{};
     }
     startXma();
@@ -538,7 +553,7 @@ PPC_FUNC(__imp__XMAInitializeContext)
 PPC_FUNC(__imp__XMAReleaseContext)
 {
     NFSC_IMPORT_CALL(XMAReleaseContext);
-    XmaImportLock lock;
+    XmaImportLock lock("XMAReleaseContext");
     gXma.erase(ctx.r3.u32);
     ctx.r3.u64 = 0;
 }
@@ -602,7 +617,7 @@ namespace
             uint32_t decoded = (write + blocks - read) % blocks;
             if (decoded >= std::max<uint32_t>(2, blocks / 3)) return valid;
         }
-        XmaImportLock lock;
+        XmaImportLock lock("sync decode");
         auto it = gXma.find(context);
         if (it != gXma.end() && it->second.enabled)
         {
