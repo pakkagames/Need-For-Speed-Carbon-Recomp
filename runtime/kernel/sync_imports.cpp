@@ -10,6 +10,7 @@
 #include <chrono>
 #include <mutex>
 #include <atomic>
+#include <cstdlib>
 #include <shared_mutex>
 #include <thread>
 #include <unordered_map>
@@ -65,17 +66,21 @@ namespace
             {
                 if (spins < 64) continue;
                 std::this_thread::yield();
-                // Every 4096 yields, check how long this has waited; past 200 ms, say who holds it.
-                if ((spins & 4095) != 64 || reported) continue;
+                // Every 4096 yields (256 with a low threshold), check how long this has waited; past
+                // NFSC_LOCK_LOG_MS (default 200), say who holds it and where the waiter is.
+                static const int thresholdMs = [] { const char* e = std::getenv("NFSC_LOCK_LOG_MS"); return e && std::atoi(e) > 0 ? std::atoi(e) : 200; }();
+                const uint32_t mask = thresholdMs < 50 ? 255 : 4095;
+                if ((spins & mask) != 64 || reported) continue;
                 auto now = std::chrono::steady_clock::now();
                 if (start == std::chrono::steady_clock::time_point{}) { start = now; continue; }
-                if (now - start < std::chrono::milliseconds(200)) continue;
+                if (now - start < std::chrono::milliseconds(thresholdMs)) continue;
                 reported = true;
                 uint32_t holder = ownerGuest_.load(std::memory_order_relaxed);
                 static std::atomic<int> logged{ 0 };
                 if (logged++ < 200)
-                    log("lock 0x%08X: guest thread %u waiting 200+ ms; held by guest thread %u at %s", address,
-                        importstats::tGuestThread, holder, holder ? DescribeGuestThread(holder).c_str() : "(host)");
+                    log("lock 0x%08X: guest thread %u waiting %d+ ms (at %s); held by guest thread %u at %s", address,
+                        importstats::tGuestThread, thresholdMs, DescribeGuestThread(importstats::tGuestThread).c_str(),
+                        holder, holder ? DescribeGuestThread(holder).c_str() : "(host)");
             }
             owner_.store(me, std::memory_order_relaxed);
             ownerGuest_.store(importstats::tGuestThread, std::memory_order_relaxed);

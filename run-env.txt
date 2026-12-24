@@ -6,3 +6,4 @@ NFSC_ISO=C:\Users\thetr\Downloads\Need for Speed - Carbon (USA) (En,Es)\Need for
 NFSC_IMPORT_STATS=1
 NFSC_SHOT_TIMES=400
 NFSC_CONTENT_DIR=C:\Users\thetr\Downloads\Need for Speed - Carbon (USA) (En,Es)\nfsc-test-content
+NFSC_LOCK_LOG_MS=10
