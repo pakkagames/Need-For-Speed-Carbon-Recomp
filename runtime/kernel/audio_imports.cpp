@@ -194,10 +194,13 @@ namespace
         lastValue[Query] = value;
         if (same >= 16)
         {
-            // Wait (at most 2 ms) for the decoder to step; the caller reads the context again next time.
+            // Wait a little for the decoder to step; the caller reads the context again next time. The
+            // caller is often XAudio's mixer, which has 5.3 ms per frame, so the wait is kept short
+            // (NFSC_XMA_POLL_WAIT_US, default 250; it was 2000, and the mixer then missed frames).
+            static const int waitUs = [] { const char* e = std::getenv("NFSC_XMA_POLL_WAIT_US"); return e ? std::atoi(e) : 250; }();
             uint64_t step = gXmaStep.load();
             std::unique_lock lock(gXmaStepLock);
-            gXmaStepCv.wait_for(lock, std::chrono::milliseconds(2), [&] { return gXmaStep.load() != step; });
+            gXmaStepCv.wait_for(lock, std::chrono::microseconds(waitUs), [&] { return gXmaStep.load() != step; });
             same = 0;
         }
         return value;
