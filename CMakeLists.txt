@@ -36,6 +36,17 @@ target_include_directories(nfsc_ppc PUBLIC ${PPC_DIR} ${XR}/XenonUtils ${XR}/thi
 target_compile_options(nfsc_ppc PRIVATE -w)
 # Keep flush-to-zero on in scalar FPU code too (patches/xenonrecomp-tail-flush-denormals.patch): the
 # game's audio mixer spent most of its time on denormals and fell behind, dropping frames to silence.
+# Let the compiler use AVX (and so SSSE3/SSE4.1) for the recompiled vector code. At the SSE2 baseline,
+# simde emulates byte shuffles (every lvx/stvx byte swap), blends and the like with scalar loops.
+# The D3D12 path already needs AVX. NFSC_AVX=OFF for a CPU without it.
+option(NFSC_AVX "Compile the recompiled code and runtime for AVX" ON)
+if (NFSC_AVX)
+    if (CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+        target_compile_options(nfsc_ppc PRIVATE /arch:AVX)
+    else()
+        target_compile_options(nfsc_ppc PRIVATE -mavx)
+    endif()
+endif()
 option(NFSC_FLUSH_DENORMALS "Flush denormal floats to zero in all recompiled code" ON)
 if (NFSC_FLUSH_DENORMALS)
     target_compile_definitions(nfsc_ppc PUBLIC PPC_ALWAYS_FLUSH_DENORMALS)
