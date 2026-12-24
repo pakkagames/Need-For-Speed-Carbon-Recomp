@@ -13,6 +13,7 @@ extern "C"
 {
 #include <libavcodec/avcodec.h>
 #include <libavutil/channel_layout.h>
+#include <libavutil/log.h>
 }
 #include <algorithm>
 #include <string>
@@ -101,6 +102,15 @@ namespace
             // XMA2WAVEFORMATEX: number of streams (16-bit LE), then the channel mask (32-bit LE).
             codec->extradata[0] = 1;
             codec->extradata[2] = ch == 1 ? 0x04 : 0x03;  // front centre, or front left + right
+            // FFmpeg's warnings go straight to stderr from inside the decode call: "Could not update
+            // timestamps for skipped samples" came about 1,700 times a minute in free roam, and each
+            // synchronous write stalled the decoder (packets "took" 20-45 ms; the mixer then waited on
+            // the XMA lock and dropped frames). Errors only, unless NFSC_FFMPEG_LOG=verbose.
+            static std::once_flag logLevel;
+            std::call_once(logLevel, [] {
+                const char* e = std::getenv("NFSC_FFMPEG_LOG");
+                av_log_set_level(e && std::string(e) == "verbose" ? AV_LOG_VERBOSE : AV_LOG_ERROR);
+            });
             if (avcodec_open2(codec, xma2, nullptr) < 0) { failed = true; close(); return false; }
             packet = av_packet_alloc();
             frame = av_frame_alloc();
