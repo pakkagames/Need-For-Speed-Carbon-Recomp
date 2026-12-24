@@ -281,14 +281,14 @@ namespace nfsc::audio
         gFrames++;
         // Dropout concealment: XAudio submits an all-zero frame when its mixer is late (in free roam a
         // few times a second, inside a scalar IIR filter loop of the game's). A 5 ms hole in an engine
-        // sound is a click. Up to two such frames in a row after sound are replaced by the previous frame
+        // sound is a click. Up to six such frames (32 ms) in a row after sound are replaced by the previous frame
         // played backwards: it starts on the last sample played, so there is no step at the start.
         // NFSC_AUDIO_CONCEAL=0 turns it off.
         static const bool conceal = [] { const char* e = std::getenv("NFSC_AUDIO_CONCEAL"); return !(e && *e == '0'); }();
         static float lastFrame[256 * 2];
         static float lastPeak = 0;
         static int concealRun = 0;
-        if (conceal && peak == 0 && lastPeak > 0.002f && concealRun < 2)
+        if (conceal && peak == 0 && lastPeak > 0.002f && concealRun < 6)
         {
             for (int i = 0; i < 256; i++)
             {
