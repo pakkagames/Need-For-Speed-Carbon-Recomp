@@ -11,6 +11,7 @@
 #include "objects.h"
 #include "../log.h"
 
+#include <cstdlib>
 #include <algorithm>
 #include <cctype>
 #include <cstring>
@@ -76,7 +77,13 @@ namespace
     {
         char hex[16];
         std::snprintf(hex, sizeof hex, "%08X", contentType);
-        return files::DataDir() / "content" / hex;
+        // NFSC_CONTENT_DIR moves the saves alone (scripted test runs use a copy of the player's saves,
+        // so a test can never change the real ones).
+        static const fs::path root = [] {
+            const char* e = std::getenv("NFSC_CONTENT_DIR");
+            return e && *e ? fs::path(e) : files::DataDir() / "content";
+        }();
+        return root / hex;
     }
 
     struct Package { fs::path folder, header; std::string fileName; };

@@ -6,6 +6,7 @@
 // registers the CPU writes (it writes them as plain memory) are passed on: only CP_RB_WPTR matters.
 
 #include "gpu.h"
+#include "xenia/gpu/gpu_flags.h"
 #include "thread_cpu.h"
 
 #include <atomic>
@@ -120,6 +121,13 @@ namespace nfsc::gpu::d3d12
         if (const char* dir = std::getenv("NFSC_DATA_DIR"))
             cvars::log_file = std::filesystem::path(dir) / "xenia-gpu.log";
         cvars::log_to_stdout = false;
+        // NFSC_FPS_LIMIT=30: Xenia's vblank rate (its framerate_limit), for comparing the game at the
+        // console's 30 fps (the cutscene camera looked jittery at 60). Default 60.
+        if (const char* f = std::getenv("NFSC_FPS_LIMIT"); f && std::atoi(f) > 0)
+        {
+            cvars::framerate_limit = uint64_t(std::atoi(f));
+            log("d3d12: vblanks at %d Hz (NFSC_FPS_LIMIT)", std::atoi(f));
+        }
         xe::InitializeLogging("nfsc");
         if (!xe::gpu::d3d12::D3D12GraphicsSystem::IsAvailable())
         {

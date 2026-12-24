@@ -35,6 +35,8 @@
 #include <mmreg.h>
 #pragma comment(lib, "ole32.lib")
 
+namespace nfsc::audiohooks { void Report(); }
+
 namespace nfsc::audio
 {
     namespace
@@ -312,6 +314,7 @@ namespace nfsc::audio
 
     void Report()
     {
+        nfsc::audiohooks::Report();
         if (gStarted)
         {
             log("audio: %llu underruns, %llu frames dropped so far; last 10 s: %llu submits (%llu silent, %llu concealed), longest gap %.1f ms, "
