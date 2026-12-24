@@ -130,7 +130,7 @@ namespace nfsc::kernel
 
         bool prioritiesEnabled()
         {
-            static const bool on = [] { const char* e = std::getenv("NFSC_THREAD_PRIORITIES"); return !(e && *e == '0'); }();
+            static const bool on = [] { const char* e = std::getenv("NFSC_THREAD_PRIORITIES"); return e && *e == '1'; }();
             return on;
         }
 
