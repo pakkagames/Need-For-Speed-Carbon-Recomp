@@ -1,7 +1,7 @@
 NFSC_MEM_DEBUG=0
 NFSC_GPU_DEBUG=0
-NFSC_RUN_SECONDS=545
-NFSC_AUTO_INPUT=start@60,start@75,start@120,right@150,right@155,right@160,a@166,right@182,right@186,right@190,right@194,right@198,right@202,right@206,right@210,right@214,right@218,right@222,right@226,a@240,a@255,a@270,a@285,a@300,gas@325+50,start@380,right@384,a@388,down@392,a@396,right@415,right@421,right@427,right@433,right@439,right@445,right@451,right@457,right@463,right@469,right@475,right@481,right@487,right@493,right@499,right@505,right@511,right@517,right@523,right@529
+NFSC_RUN_SECONDS=350
+NFSC_AUTO_INPUT=start@60,start@75,start@120,right@150,right@155,right@160,a@166,right@182,right@187,right@192,right@197,right@202,right@207,right@212,right@217,right@222,right@227,right@232,right@237,right@242,right@247,right@252,right@257,right@262,right@267,right@272,right@277,right@282,right@287,right@292,right@297,right@302,right@307,right@312,right@317,right@322,right@327,right@332,right@337
 NFSC_ISO=C:\Users\thetr\Downloads\Need for Speed - Carbon (USA) (En,Es)\Need for Speed - Carbon (USA) (En,Es).iso
 NFSC_IMPORT_STATS=1
-NFSC_SHOT_TIMES=236,300,340,370,410,419,425,431,437,443,449,455,461,467,473,479,485,491,497,503,509,515,521,527,533
+NFSC_SHOT_TIMES=245,250,255,260,265,270,275,280,285,290,295,300,305,310,315,320,325,330,335,340
