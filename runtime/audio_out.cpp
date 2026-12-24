@@ -285,15 +285,15 @@ namespace nfsc::audio
         // played backwards: it starts on the last sample played, so there is no step at the start.
         // NFSC_AUDIO_CONCEAL=0 turns it off.
         static const bool conceal = [] { const char* e = std::getenv("NFSC_AUDIO_CONCEAL"); return !(e && *e == '0'); }();
-        static float last[256 * 2];
+        static float lastFrame[256 * 2];
         static float lastPeak = 0;
         static int concealRun = 0;
         if (conceal && peak == 0 && lastPeak > 0.002f && concealRun < 2)
         {
             for (int i = 0; i < 256; i++)
             {
-                stereo[i * 2] = last[(255 - i) * 2];
-                stereo[i * 2 + 1] = last[(255 - i) * 2 + 1];
+                stereo[i * 2] = lastFrame[(255 - i) * 2];
+                stereo[i * 2 + 1] = lastFrame[(255 - i) * 2 + 1];
             }
             concealRun++;
             gConcealed++;
@@ -303,7 +303,7 @@ namespace nfsc::audio
             if (peak != 0) concealRun = 0;
             lastPeak = peak;
         }
-        std::memcpy(last, stereo, sizeof last);
+        std::memcpy(lastFrame, stereo, sizeof lastFrame);
         push(stereo, 256);
         gStarted = true;
     }
