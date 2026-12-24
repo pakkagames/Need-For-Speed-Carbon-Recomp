@@ -195,7 +195,7 @@ namespace nfsc::textscan
                 if (n)
                     log("text: rewrote %d console-only strings (%d so far; pass took %.0f ms)", n, total,
                         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count());
-                std::this_thread::sleep_for(std::chrono::seconds(pass < 30 ? 5 : 20));
+                std::this_thread::sleep_for(std::chrono::seconds(pass < 18 ? 10 : 30));
             }
         }
     }
