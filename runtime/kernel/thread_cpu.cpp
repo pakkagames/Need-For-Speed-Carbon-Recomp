@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <thread>
 #include <cstdint>
 #include <cstdio>
@@ -119,9 +120,57 @@ namespace nfsc::kernel
         }
     }
 }
+namespace nfsc::kernel
+{
+    namespace
+    {
+        struct HostPriority { HANDLE handle = nullptr; bool hasPending = false; int32_t pending = 0; };
+        std::mutex gPriorityLock;
+        std::unordered_map<uint32_t, HostPriority> gPriorities;  // KTHREAD -> host thread
+
+        bool prioritiesEnabled()
+        {
+            static const bool on = [] { const char* e = std::getenv("NFSC_THREAD_PRIORITIES"); return !(e && *e == '0'); }();
+            return on;
+        }
+
+        void apply(uint32_t kthread, HANDLE h, int32_t increment)
+        {
+            int p = std::clamp(increment, -2, 2);
+            BOOL ok = SetThreadPriority(h, p);
+            static int logged = 0;
+            if (logged++ < 24) log("thread priority: KTHREAD %08X increment %d -> host priority %d%s", kthread, increment, p, ok ? "" : " (failed)");
+        }
+    }
+
+    void RegisterHostThread(uint32_t kthread)
+    {
+        if (!prioritiesEnabled()) return;
+        HANDLE h = nullptr;
+        DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &h, THREAD_SET_INFORMATION | THREAD_QUERY_INFORMATION, FALSE, 0);
+        if (!h) return;
+        std::lock_guard lock(gPriorityLock);
+        auto& e = gPriorities[kthread];
+        if (e.handle) CloseHandle(e.handle);
+        e.handle = h;
+        if (e.hasPending) apply(kthread, h, e.pending);
+    }
+
+    void SetGuestThreadPriority(uint32_t kthread, int32_t increment)
+    {
+        if (!prioritiesEnabled()) return;
+        std::lock_guard lock(gPriorityLock);
+        auto& e = gPriorities[kthread];
+        e.hasPending = true;
+        e.pending = increment;
+        if (e.handle) apply(kthread, e.handle, increment);
+    }
+}
 #else
 namespace nfsc::kernel
 {
+    void RegisterHostThread(uint32_t) {}
+    void SetGuestThreadPriority(uint32_t, int32_t) {}
     void NoteGuestThread(uint32_t) {}
     void ReportThreadCpu(double) {}
 }

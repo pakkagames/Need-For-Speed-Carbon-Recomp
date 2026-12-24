@@ -106,6 +106,7 @@ namespace nfsc::kernel
         tCurrent = thread;
         tContext = ctx;
         if (ctx) NoteGuestThread(thread.id);
+        if (ctx && thread.kthread) RegisterHostThread(thread.kthread);
         importstats::tGuestThread = ctx ? thread.id : 0;
         std::lock_guard lock(gContextsLock);
         if (ctx) gContexts[thread.id] = ctx; else gContexts.erase(thread.id);
@@ -481,8 +482,14 @@ PPC_FUNC(__imp__NtYieldExecution)
     ctx.r3.u64 = STATUS_SUCCESS;
 }
 
-// Priorities and affinity: accepted and ignored; the host scheduler decides.
-PPC_FUNC(__imp__KeSetBasePriorityThread) { NFSC_IMPORT_CALL(KeSetBasePriorityThread); ctx.r3.u64 = 0; }
+// KeSetBasePriorityThread(KTHREAD* thread, LONG increment): passed on to the host thread (thread_cpu.cpp),
+// so XAudio's mixer and the audio callback get the head start they ask for.
+PPC_FUNC(__imp__KeSetBasePriorityThread)
+{
+    NFSC_IMPORT_CALL(KeSetBasePriorityThread);
+    SetGuestThreadPriority(ctx.r3.u32, int32_t(ctx.r4.u32));
+    ctx.r3.u64 = 0;
+}
 PPC_FUNC(__imp__KeQueryBasePriorityThread) { NFSC_IMPORT_CALL(KeQueryBasePriorityThread); ctx.r3.u64 = 0; }
 // KeSetAffinityThread(KTHREAD* thread, KAFFINITY affinity, KAFFINITY* previous): moves the thread "onto"
 // the lowest CPU in the mask by changing the processor number in its KPCR. The host scheduler still
