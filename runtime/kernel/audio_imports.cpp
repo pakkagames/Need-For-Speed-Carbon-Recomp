@@ -234,11 +234,15 @@ namespace
         if (dec.failed) return false;
         if (!dec.codec || dec.channels != channels || dec.rate != rate)
         {
+            auto t0 = std::chrono::steady_clock::now();
             if (!dec.open(channels, rate))
             {
                 log("xma: FFmpeg's XMA2 decoder could not be opened; using silence");
                 return false;
             }
+            double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            static int slowOpens = 0;
+            if (ms > 2 && slowOpens++ < 20) log("xma: opening a decoder took %.1f ms", ms);
             st.lastDecode = std::chrono::steady_clock::now();
         }
         if (!field(d1, 31, 1)) return true;  // output ring full: the decoder waits, as the hardware does
@@ -619,6 +623,10 @@ namespace
         }
         XmaImportLock lock("sync decode");
         auto it = gXma.find(context);
+        // Not when the decoder has to be opened (or reopened) first: that is slow, and it would happen
+        // on the mixer's thread with the lock held (10-25 ms holds in free roam). xmaThread opens it.
+        bool ready = it != gXma.end() && it->second.decoder && it->second.decoder->codec;
+        if (!always && !ready) return valid;
         if (it != gXma.end() && it->second.enabled)
         {
             xmaDecodeStep(context, it->second);
