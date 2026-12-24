@@ -59,7 +59,7 @@ PPC_FUNC(__imp__NetDll_XNetGetDebugXnAddr)
     NFSC_IMPORT_CALL(NetDll_XNetGetDebugXnAddr);
     guest::setBase(base);
     fillXnAddr(ctx.r4.u32);
-    ctx.r3.u64 = kXnAddrStatic;
+    ctx.r3.u64 = xnAddrResult();
 }
 
 // int XNetStartup(DWORD Caller, XNetStartupParams* Params) / WSAStartup(DWORD Caller, WORD Version, WSADATA* Data)
