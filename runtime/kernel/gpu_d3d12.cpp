@@ -126,12 +126,15 @@ namespace nfsc::gpu::d3d12
             log("d3d12: Direct3D 12 is not available; using the software renderer");
             return false;
         }
-        // Resolves are copied back to guest memory too, so frames can be saved from the front buffer
-        // (and for games that read their render targets with the CPU).
-        // NFSC_READBACK_RESOLVE=fast reads them back a frame late without waiting for the GPU; none skips it.
+        // Resolves are not copied back to guest memory (Xenia's "none"): Carbon doesn't read its render
+        // targets with the CPU, and "full" made Xenia's command processor wait for the GPU at every
+        // resolve while the game spun on its fence (free roam about 45 fps with full, 55 with none;
+        // menus, races, HUD, mirror and pause blur look the same). NFSC_READBACK_RESOLVE=full or fast
+        // brings it back; NFSC_GUEST_FRONTBUFFER (frames shown from guest memory) needs full.
         const char* readback = std::getenv("NFSC_READBACK_RESOLVE");
-        xe::gpu::SetReadbackResolveMode(readback && *readback ? readback : "full");
-        log("d3d12: resolve readback %s", readback && *readback ? readback : "full");
+        const char* mode = readback && *readback ? readback : (std::getenv("NFSC_GUEST_FRONTBUFFER") ? "full" : "none");
+        xe::gpu::SetReadbackResolveMode(mode);
+        log("d3d12: resolve readback %s", mode);
         gMemory = std::make_unique<xe::Memory>(guest::base(), std::getenv("NFSC_GPU_PROTECTED_VIEW") ? nullptr : nfsc::HostPhysicalView());
         gProcessor = std::make_unique<xe::cpu::Processor>(gMemory.get());
         gKernel = std::make_unique<xe::kernel::KernelState>(gMemory.get(), onInterrupt, nullptr);
