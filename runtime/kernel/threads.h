@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include <vector>
 #include <ppc_config.h>
 #include <ppc_context.h>
 #include <cstdint>
@@ -36,6 +37,7 @@ namespace nfsc::kernel
     void StartSampler();
     // A guest thread's current return address and call chain (for rare diagnostics: takes a lock).
     std::string DescribeGuestThread(uint32_t id);
+    std::vector<uint32_t> GuestThreadIds();
     void StartSnapshot();
 
     // Called by ExTerminateThread: unwinds the guest thread back to its host entry point.

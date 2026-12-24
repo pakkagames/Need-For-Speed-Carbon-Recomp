@@ -154,6 +154,14 @@ namespace nfsc::kernel
     // NFSC_SAMPLE_THREAD=id[,id...]: samples those threads' call chains every millisecond and, every
     // 10 s, logs each thread's most common chains (leaving out chains in NFSC_SAMPLE_SKIP, comma-
     // separated return addresses, such as a GPU wait), to see what looping threads spend time on.
+    std::vector<uint32_t> GuestThreadIds()
+    {
+        std::lock_guard lock(gContextsLock);
+        std::vector<uint32_t> ids;
+        for (auto& [id, ctx] : gContexts) ids.push_back(id);
+        return ids;
+    }
+
     std::string DescribeGuestThread(uint32_t id)
     {
         std::lock_guard lock(gContextsLock);

@@ -57,7 +57,7 @@ namespace nfsc::audio
 
         // NFSC_AUDIO_DUMP=start,seconds: write the raw 6-channel frames to nfsc-data/audio-dump.raw
         // (48 kHz, float32 little-endian, interleaved FL FR FC LFE BL BR).
-        // NFSC_SILENT_PROBE=10,11: on each all-zero frame, note where those guest threads are (the
+        // NFSC_SILENT_PROBE=10,11 (or 0 for every guest thread): on each all-zero frame, note where those guest threads are (the
         // game's mixer is late); Report() logs the most common places.
         std::mutex gProbeLock;
         std::map<std::string, int> gProbe;
@@ -264,8 +264,11 @@ namespace nfsc::audio
             if (!probeThreads().empty())
             {
                 std::lock_guard g(gProbeLock);
-                for (uint32_t id : probeThreads())
+                std::vector<uint32_t> ids = probeThreads();
+                if (ids.size() == 1 && ids[0] == 0) ids = kernel::GuestThreadIds();  // NFSC_SILENT_PROBE=0: all
+                for (uint32_t id : ids)
                 {
+                    if (id == kernel::CurrentThreadId()) continue;
                     std::string d = kernel::DescribeGuestThread(id);
                     if (auto close = d.find("] "); close != std::string::npos) d = d.substr(close + 2);  // drop ctr/r3
                     if (d.size() > 80) d.resize(80);  // lr and the first few callers
@@ -298,7 +301,7 @@ namespace nfsc::audio
                 gProbe.clear();
             }
             std::sort(top.rbegin(), top.rend());
-            for (size_t i = 0; i < top.size() && i < 8; i++) log("audio: silent-frame probe %4d x %s", top[i].first, top[i].second.c_str());
+            for (size_t i = 0; i < top.size() && i < 16; i++) log("audio: silent-frame probe %4d x %s", top[i].first, top[i].second.c_str());
         }
     }
 }
