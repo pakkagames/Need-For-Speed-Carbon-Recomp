@@ -80,67 +80,49 @@ Saves (career aliases) are folders in `nfsc-data/content/00000001/`. The game fi
 
 Settings (environment variables, or lines in `run-env.txt` for test runs):
 - `NFSC_GPU=software`: the old software renderer instead of Direct3D 12.
-- `NFSC_AUDIO=0`: no sound.
+- `NFSC_AUDIO=0`: no sound. `NFSC_AUDIO_CONCEAL=0`: don't paper over the mixer's late (silent) frames.
 - `NFSC_ALIAS=Name`: the name the console keyboard answers with (the career alias screen has its own keyboard).
+- `NFSC_READBACK_RESOLVE=full|fast|none`: whether Xenia copies rendered images back to game memory (default
+  `none`; `full` costs about 10 fps in free roam). Try `full` if something that shows a captured image looks wrong.
+- `NFSC_WPTR_SPIN_US=3000`: how long the GPU kick watcher polls without sleeping (0 = always sleep; lower CPU use,
+  lower frame rate).
+- `NFSC_TEXT_PATCH=0`: keep the console's wording ("don't turn off your Xbox 360 console") in save messages.
+- `NFSC_XNADDR=hex`: the network state the game sees (default none, so it doesn't try Xbox Live).
 
 ## Current status
 
-- **Recompile: complete.** All instructions translate (`patches/xenonrecomp-nfsc.patch` adds 32 that XenonRecomp
-  lacked), all 753 jump tables resolve, and all 423 generated C++ files compile with clang.
-- **Instruction tests: 32 pass.** `tests/` takes a real use of each new instruction from `default.xex`, runs it
-  through the recompiler, and checks the output on random and edge-case inputs against reference code written
-  from the PowerPC manual. `bdnzt` is reviewed by hand because it branches to a label; `dcbst` is a no-op.
-- **Runtime: boots to the front end on a real Windows PC.** With the full game folder, `nfsc.exe` (clang-cl
-  23.1.7, Visual Studio 2026) loads `default.xex`, opens its `NFS\ZZDATA*.BIN` archives, plays the intro movies
-  (EA bumpers, the PSA, then the attract loop), takes Start from the controller, reads the (default) profile,
-  picks the hard drive for saves and runs the front-end menus. A 150-second test runs without a crash at about
-  27 frames a second, with Direct3D's fences, predicated tiling and GPU callbacks all in step. Nothing is drawn
-  on screen through the software renderer (below).
-- **Graphics: a software reference renderer draws the game on the CPU** (`runtime/render/`). It interprets the
-  game's own shader microcode (decoded with Xenia's shader front end, vendored in `third_party/xenia`) and
-  rasterizes into a model of the GPU's EDRAM, with resolves into guest memory. It already draws the intro
-  movies and the title screen correctly, in a window and as BMPs in `nfsc-data/frames`. It runs at a few
-  frames a second; `NFSC_RENDER=0` turns it off. A GPU backend (D3D12 or Vulkan) is the long-term plan.
-- **Controls** (keyboard, read globally on Windows): arrows = d-pad, Enter = Start, Esc/Backspace = Back,
-  Space = A, Ctrl = B, X/Y = X/Y, Q/E = shoulders, W/S = accelerate/brake, A/D = steer.
-  `NFSC_AUTO_INPUT="start@25,a@40"` scripts timed presses for test runs.
-- **Builds on GitHub:** every push builds the tools and the runtime on Windows (clang-cl) and Linux, against
-  stand-in game code, since the real game never goes to GitHub. Both currently pass.
+- **Playable.** Boot, menus, career (alias creation, saving, loading, the prologue, the safehouse, free roam),
+  quick race (every offline event type: circuit, sprint, speedtrap, drift, canyon), the Challenge Series.
+  Pursuit Tag and Pursuit Knockout need Xbox Live and aren't available.
+- **Graphics:** Xenia's Direct3D 12 GPU code (`third_party/xenia-gpu`), shader cache in `nfsc-data/shader-cache`.
+  Races hold about 60 fps; free roam 55-60 on the test PC.
+- **Audio:** XMA decoded with FFmpeg (a one-stream build, `scripts/build-ffmpeg-xma.sh`), XAudio frames mixed
+  down from 5.1 and played through WASAPI. A few short dropouts in free roam are concealed.
+- **Stability:** 35-minute race loops and 30-minute free-roam runs without a crash; memory settles at about
+  1.6 GB and then grows about 1 MB a minute (the graphics driver).
+- **Builds:** clang-cl on Windows with `scripts/nfsc-build.ps1`; `scripts/nfsc-watch.ps1` rebuilds and reruns
+  whenever `nfsc-src.zip` changes. The recompiled code is built with AVX and flush-to-zero (`NFSC_AVX`,
+  `NFSC_FLUSH_DENORMALS` in CMake). The GitHub workflow only runs by hand.
+- **Details, findings and the debugging switches:** `docs/HANDOFF.md`.
 - **Runtime notes:**
   - `ctx.fpscr.csr` must start from the host's float mode. At zero, the first vector instruction unmasks every
     float exception.
   - Recompiled `mftb` reads the host timestamp counter, so `KeQueryPerformanceFrequency` reports the host's rate
     (measured at startup), not the console's 50 MHz.
-  - Memory is a bump allocator: frees succeed but nothing is reused yet.
   - Dispatcher objects (events, semaphores, threads, timers) keep their state in the game's own memory, in the
-    DISPATCHER_HEADER, so objects the game initialises itself work too. One global lock serialises all waits.
+    DISPATCHER_HEADER, so objects the game initialises itself work too.
   - Physical memory is one 512 MB block mapped at `0xA0000000`, `0xC0000000` and `0xE0000000`, as on the
     console; the game and its GPU commands use all three. `MmGetPhysicalAddress` returns the low 29 bits.
-  - The GPU register range (`0x7FC80000`) is plain memory that the command processor also writes. This game's
-    Direct3D writes registers big-endian. `NFSC_GPU_DEBUG=1` logs register and ring-buffer activity.
+  - The GPU register range (`0x7FC80000`) is plain memory. This game's Direct3D writes registers big-endian.
   - `DbgPrint` output appears in the log as `game: ...`.
-  - Debug switches (environment variables, or lines in `run-env.txt` for the PC build script):
-    `NFSC_GPU_DEBUG` and `NFSC_MEM_DEBUG` (packets and allocations), `NFSC_WATCH=addr,...` (guest words in each
-    10 s report), `NFSC_DUMP=addr:words,...` (memory dumps), `NFSC_WATCH_CHANGE=addr` (who changes a word),
-    `NFSC_WRITE_TRAP=addr` (Windows: names the recompiled function that writes a word). The reports also give
-    every thread's guest call chain, long waits with their callers, and the first caller chain of each probed
-    function (`runtime/kernel/probes.cpp`).
-  - `scripts/nfsc-watch.ps1` rebuilds and reruns automatically whenever `nfsc-src.zip` changes.
-  - Not done yet: APC callbacks, suspending a running thread, structured exceptions other than thread naming,
-    I/O completion ports, GPU drawing.
 
 ## What's still missing
 
-Most of the runtime. `docs/imports.md` has the full list. Roughly in the order the game needs them:
-
-- **Testing with the full game data** on a PC, to find the next problems in loading.
-- **Graphics:** turning the game's draw packets, shaders and textures into D3D12 or Vulkan. The command
-  processor already walks the packets, so this is where rendering gets added. It's the biggest single piece.
-- **Audio:** XMA decoding and the XAudio render driver.
-- **Profiles and saves:** a local profile is signed in and its settings read as defaults; save files
-  (XamContentCreate and friends) still need real storage under `nfsc-data`.
-- **Per-game fixes** found along the way (functions the analyser misses, timing and so on).
-
-Xbox Live and networking (97 imports) can stay as stubs that report "offline".
-
-Expect months of work, not one build.
+- **More play-testing:** career progress past the first events, photo mode, all the menus. Problems found by
+  playing go in `docs/HANDOFF.md`.
+- **Audio:** XAudio's mixer still runs late now and then in free roam (a scalar filter loop in the game's code);
+  the dropouts are concealed, not gone.
+- **Frame rate in the heaviest scenes:** the main thread waits on Xenia's command processor, and about 8% of
+  its time goes to write faults on GPU-watched memory.
+- **Memory:** the graphics driver's slow growth (about 1 MB a minute).
+- **Online modes:** Xbox Live features are stubs that report "offline".
