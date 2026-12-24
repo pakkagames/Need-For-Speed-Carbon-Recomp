@@ -23,6 +23,12 @@ namespace nfsc::importstats
     // The guest thread id of the calling host thread (set by BindCurrentThread).
     inline thread_local uint32_t tGuestThread = 0;
 
+    // Set by the audio mixer hook while a mixer pass runs (runtime/kernel/audio_hooks.cpp): import
+    // time inside the pass is summed, and calls of 5 ms or more are logged by NoteSlowInPass.
+    inline thread_local bool tInMixerPass = false;
+    inline thread_local uint64_t tImportNsInPass = 0;
+    void NoteSlowInPass(const char* name, uint64_t ns);
+
     struct Scope
     {
         Counter& counter;
@@ -36,6 +42,11 @@ namespace nfsc::importstats
             // Cheap: one relaxed load; a store only when this call is a new maximum.
             if (ns > counter.maxNs[group].load(std::memory_order_relaxed))
                 counter.maxNs[group].store(ns, std::memory_order_relaxed);
+            if (tInMixerPass)
+            {
+                tImportNsInPass += ns;
+                if (ns >= 5000000) NoteSlowInPass(counter.name, ns);
+            }
         }
     };
 }

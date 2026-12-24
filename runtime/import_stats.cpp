@@ -89,6 +89,12 @@ namespace nfsc::importstats
     }
 }
 
+void nfsc::importstats::NoteSlowInPass(const char* name, uint64_t ns)
+{
+    static std::atomic<int> logged{ 0 };
+    if (logged++ < 60) nfsc::log("audio mixer: %s took %.1f ms inside a mixer pass", name, double(ns) / 1e6);
+}
+
 // Recompiled functions' call counters (runtime/trace_prologue.h).
 namespace
 {
