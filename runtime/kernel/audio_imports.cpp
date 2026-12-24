@@ -212,6 +212,8 @@ namespace
     std::condition_variable gXmaStepCv;
     std::atomic<uint64_t> gXmaStep{ 0 };
 
+    bool xmaPollDecode(uint32_t context);
+
     template<int Query> uint64_t xmaPoll(uint32_t context, uint64_t value)
     {
         thread_local uint32_t lastContext[8] = {}, same = 0;
@@ -245,6 +247,11 @@ namespace
             // Wait a little for the decoder to step; the caller reads the context again next time. The
             // caller is often XAudio's mixer, which has 5.3 ms per frame, so the wait is kept short
             // (NFSC_XMA_POLL_WAIT_US, default 250; it was 2000, and the mixer then missed frames).
+            // The caller waits on this context (a starting voice waits for its first decoded blocks):
+            // decode it here rather than wait for the decoder thread (30-40 ms mixer passes otherwise).
+            // NFSC_XMA_POLL_DECODE=0 turns this off.
+            static const bool pollDecode = [] { const char* e = std::getenv("NFSC_XMA_POLL_DECODE"); return !e || std::atoi(e) != 0; }();
+            if (pollDecode && xmaPollDecode(context)) { same = 0; return value; }
             static const int waitUs = [] { const char* e = std::getenv("NFSC_XMA_POLL_WAIT_US"); return e ? std::atoi(e) : 250; }();
             uint64_t step = gXmaStep.load();
             std::unique_lock lock(gXmaStepLock);
@@ -428,6 +435,20 @@ namespace
         d0 = withField(d0, 27, 5, write);
         guest::store32(c, d0);
         guest::store32(c + 16, d4);
+    }
+
+    bool xmaPollDecode(uint32_t context)
+    {
+#ifdef NFSC_HAVE_FFMPEG
+        XmaImportLock lock("poll decode");
+        auto it = gXma.find(context);
+        if (it == gXma.end() || !it->second.enabled || !it->second.decoder || !it->second.decoder->codec) return false;
+        uint32_t before = guest::load32(context);
+        xmaDecodeStep(context, it->second);
+        return guest::load32(context) != before;
+#else
+        return false;
+#endif
     }
 
     void xmaThread()
