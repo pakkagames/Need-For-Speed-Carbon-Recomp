@@ -4,6 +4,11 @@
 // NFSC_AUDIO=0 turns it off.
 #include "audio_out.h"
 #include "log.h"
+#include "kernel/files.h"
+
+#include <chrono>
+#include <cmath>
+#include <cstdio>
 
 #include <algorithm>
 #include <atomic>
@@ -36,6 +41,19 @@ namespace nfsc::audio
         std::atomic<bool> gStarted{ false }, gFailed{ false };
         std::atomic<uint64_t> gUnderruns{ 0 }, gDropped{ 0 };
 
+        // Diagnostics, reset by Report(): loudest pre-clamp sample, clamped samples, frames, longest
+        // gap between two submits, lowest ring fill seen by the device thread.
+        std::atomic<float> gPeak{ 0 };
+        std::atomic<uint64_t> gClipped{ 0 }, gFrames{ 0 }, gMaxGapUs{ 0 };
+        std::atomic<size_t> gMinFill{ SIZE_MAX };
+        float gChanPeak[6]{};
+
+        // NFSC_AUDIO_DUMP=start,seconds: write the raw 6-channel frames to nfsc-data/audio-dump.raw
+        // (48 kHz, float32 little-endian, interleaved FL FR FC LFE BL BR).
+        FILE* gDump = nullptr;
+        double gDumpStart = 0, gDumpEnd = 0;
+        std::chrono::steady_clock::time_point gT0 = std::chrono::steady_clock::now();
+
         void push(const float* stereo, size_t frames)
         {
             std::lock_guard lock(gLock);
@@ -66,6 +84,7 @@ namespace nfsc::audio
                 gCount -= skip;
                 gDropped += skip;
             }
+            if (gCount < gMinFill) gMinFill = gCount;
             size_t n = std::min(frames, gCount);
             for (size_t i = 0; i < n; i++)
             {
@@ -151,15 +170,62 @@ namespace nfsc::audio
                 bits = _byteswap_ulong(bits);
                 std::memcpy(&ch[c][i], &bits, 4);
             }
+        static auto last = std::chrono::steady_clock::now();
+        auto now = std::chrono::steady_clock::now();
+        uint64_t gap = std::chrono::duration_cast<std::chrono::microseconds>(now - last).count();
+        last = now;
+        if (gap > gMaxGapUs) gMaxGapUs = gap;
+        static const bool dumpWanted = [] {
+            const char* e = std::getenv("NFSC_AUDIO_DUMP");
+            if (!e || !*e) return false;
+            double a = 0, b = 0;
+            if (std::sscanf(e, "%lf,%lf", &a, &b) != 2) return false;
+            gDumpStart = a; gDumpEnd = a + b;
+            return true;
+        }();
+        if (dumpWanted)
+        {
+            double t = std::chrono::duration<double>(now - gT0).count();
+            if (t >= gDumpStart && t < gDumpEnd)
+            {
+                if (!gDump)
+                {
+                    gDump = std::fopen((files::DataDir() / "audio-dump.raw").string().c_str(), "wb");
+                    log("audio: dumping raw 6-channel frames at %.0f s", t);
+                }
+                if (gDump)
+                {
+                    float il[256 * 6];
+                    for (int i = 0; i < 256; i++)
+                        for (int c = 0; c < 6; c++) il[i * 6 + c] = ch[c][i];
+                    std::fwrite(il, sizeof(il), 1, gDump);
+                }
+            }
+            else if (gDump && t >= gDumpEnd)
+            {
+                std::fclose(gDump);
+                gDump = nullptr;
+                log("audio: dump closed at %.0f s", t);
+            }
+        }
         float stereo[256 * 2];
         const float k = 0.7071f;
+        float peak = 0;
+        uint64_t clipped = 0;
+        for (int c = 0; c < 6; c++)
+            for (int i = 0; i < 256; i++) gChanPeak[c] = std::max(gChanPeak[c], std::abs(ch[c][i]));
         for (int i = 0; i < 256; i++)
         {
             float l = ch[0][i] + k * ch[2][i] + k * ch[4][i] + 0.5f * ch[3][i];
             float r = ch[1][i] + k * ch[2][i] + k * ch[5][i] + 0.5f * ch[3][i];
+            peak = std::max(peak, std::max(std::abs(l), std::abs(r)));
+            clipped += (std::abs(l) > 1.0f) + (std::abs(r) > 1.0f);
             stereo[i * 2] = std::clamp(l, -1.0f, 1.0f);
             stereo[i * 2 + 1] = std::clamp(r, -1.0f, 1.0f);
         }
+        if (peak > gPeak) gPeak = peak;
+        gClipped += clipped;
+        gFrames++;
         push(stereo, 256);
         gStarted = true;
     }
@@ -167,8 +233,15 @@ namespace nfsc::audio
     void Report()
     {
         if (gStarted)
-            log("audio: %llu underruns, %llu frames dropped so far", (unsigned long long)gUnderruns.load(),
-                (unsigned long long)gDropped.load());
+        {
+            log("audio: %llu underruns, %llu frames dropped so far; last 10 s: %llu submits, longest gap %.1f ms, "
+                "lowest buffer %zu samples, peak %.2f, %llu samples clamped; channel peaks %.2f %.2f %.2f %.2f %.2f %.2f",
+                (unsigned long long)gUnderruns.load(), (unsigned long long)gDropped.load(),
+                (unsigned long long)gFrames.exchange(0), gMaxGapUs.exchange(0) / 1000.0, gMinFill.exchange(SIZE_MAX),
+                gPeak.exchange(0), (unsigned long long)gClipped.exchange(0), gChanPeak[0], gChanPeak[1], gChanPeak[2],
+                gChanPeak[3], gChanPeak[4], gChanPeak[5]);
+            for (float& p : gChanPeak) p = 0;
+        }
     }
 }
 #else

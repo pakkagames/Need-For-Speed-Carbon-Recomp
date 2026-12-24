@@ -7,14 +7,27 @@
 #include <ppc_context.h>
 #include <algorithm>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <thread>
 
 using namespace nfsc;
 
+namespace nfsc::kernel { void NoteCaller(const char* name, uint32_t lr, uint32_t arg); }
+
 namespace
 {
     constexpr uint32_t kXnAddrStatic = 0x04;  // XNET_GET_XNADDR_STATIC
+
+    // NFSC_XNADDR overrides the XNetGet*XnAddr result flags (hex), for testing how the game reacts.
+    uint32_t xnAddrResult()
+    {
+        static const uint32_t v = [] {
+            const char* e = std::getenv("NFSC_XNADDR");
+            return e && *e ? uint32_t(std::strtoul(e, nullptr, 16)) : kXnAddrStatic;
+        }();
+        return v;
+    }
 
     // XNADDR: ina (4), inaOnline (4), wPortOnline (2), abEnet[6], abOnline[20].
     void fillXnAddr(uint32_t address)
@@ -33,9 +46,10 @@ namespace
 PPC_FUNC(__imp__NetDll_XNetGetTitleXnAddr)
 {
     NFSC_IMPORT_CALL(NetDll_XNetGetTitleXnAddr);
+    kernel::NoteCaller("XNetGetTitleXnAddr", uint32_t(ctx.lr), 0);
     guest::setBase(base);
     fillXnAddr(ctx.r4.u32);
-    ctx.r3.u64 = kXnAddrStatic;
+    ctx.r3.u64 = xnAddrResult();
 }
 
 // DWORD XNetGetDebugXnAddr(DWORD Caller, XNADDR* Address)
@@ -65,7 +79,12 @@ PPC_FUNC(__imp__NetDll_WSAStartup)
 }
 PPC_FUNC(__imp__NetDll_WSACleanup) { NFSC_IMPORT_CALL(NetDll_WSACleanup); ctx.r3.u64 = 0; }
 // No cable: the game treats the network as unavailable and stays offline.
-PPC_FUNC(__imp__NetDll_XNetGetEthernetLinkStatus) { NFSC_IMPORT_CALL(NetDll_XNetGetEthernetLinkStatus); ctx.r3.u64 = 0; }
+PPC_FUNC(__imp__NetDll_XNetGetEthernetLinkStatus)
+{
+    NFSC_IMPORT_CALL(NetDll_XNetGetEthernetLinkStatus);
+    kernel::NoteCaller("XNetGetEthernetLinkStatus", uint32_t(ctx.lr), 0);
+    ctx.r3.u64 = 0;
+}
 
 // DWORD WSAWaitForMultipleEvents(DWORD Caller, DWORD Count, HANDLE* Events, BOOL WaitAll, DWORD Timeout,
 // BOOL Alertable): there is no network, so nothing is ever signalled. Wait out the timeout (at most

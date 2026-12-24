@@ -307,8 +307,29 @@ namespace
     }
 }
 
+namespace nfsc::kernel
+{
+    // Logs the first call of an import from each return address, with the run time (to tie Live checks
+    // to what the screen shows).
+    void NoteCaller(const char* name, uint32_t lr, uint32_t arg)
+    {
+        static std::mutex lock;
+        static std::map<std::pair<const char*, uint32_t>, int> seen;
+        static const auto t0 = std::chrono::steady_clock::now();
+        std::lock_guard g(lock);
+        if (seen.size() > 64 || seen[{ name, lr }]++) return;
+        log("live: %s from %08X (arg %u) at %.1f s", name, lr, arg,
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    }
+}
+
 // XamUserGetSigninState(user): 1 = signed in locally.
-PPC_FUNC(__imp__XamUserGetSigninState) { NFSC_IMPORT_CALL(XamUserGetSigninState); ctx.r3.u64 = ctx.r3.u32 == 0 ? 1 : 0; }
+PPC_FUNC(__imp__XamUserGetSigninState)
+{
+    NFSC_IMPORT_CALL(XamUserGetSigninState);
+    kernel::NoteCaller("XamUserGetSigninState", uint32_t(ctx.lr), ctx.r3.u32);
+    ctx.r3.u64 = ctx.r3.u32 == 0 ? 1 : 0;
+}
 
 // XamUserGetXUID(user, type, XUID* out)
 PPC_FUNC(__imp__XamUserGetXUID)
@@ -335,11 +356,18 @@ PPC_FUNC(__imp__XamUserGetName)
     ctx.r3.u64 = kErrorSuccess;
 }
 
-// XamUserCheckPrivilege(user, privilege, BOOL* result): everything allowed offline.
+// XamUserCheckPrivilege(user, privilege, BOOL* result): everything allowed offline, unless
+// NFSC_DENY_PRIVILEGES lists the privilege (decimal, comma separated) or is "all".
 PPC_FUNC(__imp__XamUserCheckPrivilege)
 {
     NFSC_IMPORT_CALL(XamUserCheckPrivilege);
-    if (ctx.r5.u32) guest::store32(ctx.r5.u32, 1);
+    kernel::NoteCaller("XamUserCheckPrivilege", uint32_t(ctx.lr), ctx.r4.u32);
+    static const std::string deny = [] { const char* e = std::getenv("NFSC_DENY_PRIVILEGES"); return std::string(e ? e : ""); }();
+    bool allowed = true;
+    if (deny == "all") allowed = false;
+    else if (!deny.empty())
+        allowed = ("," + deny + ",").find("," + std::to_string(ctx.r4.u32) + ",") == std::string::npos;
+    if (ctx.r5.u32) guest::store32(ctx.r5.u32, allowed ? 1 : 0);
     ctx.r3.u64 = ctx.r3.u32 == 0 ? kErrorSuccess : kErrorNoSuchUser;
 }
 
