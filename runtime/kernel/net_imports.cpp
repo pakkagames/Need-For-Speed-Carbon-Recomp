@@ -1,5 +1,6 @@
-// Networking (NetDll_*): an offline console. The address queries answer at once with a fixed local
-// address, as Xenia does; without that the game keeps polling for an address that never arrives.
+// Networking (NetDll_*): an offline console with no network. The address queries answer at once with
+// XNET_GET_XNADDR_NONE (no address and none coming); PENDING made the game poll for an address that never
+// arrives, and STATIC made it try Xbox Live at the main menu and show "Cannot connect to Xbox Live!".
 #include "guest.h"
 #include "../import_stats.h"
 #include "../log.h"
@@ -17,14 +18,14 @@ namespace nfsc::kernel { void NoteCaller(const char* name, uint32_t lr, uint32_t
 
 namespace
 {
-    constexpr uint32_t kXnAddrStatic = 0x04;  // XNET_GET_XNADDR_STATIC
+    constexpr uint32_t kXnAddrNone = 0x01;  // XNET_GET_XNADDR_NONE
 
     // NFSC_XNADDR overrides the XNetGet*XnAddr result flags (hex), for testing how the game reacts.
     uint32_t xnAddrResult()
     {
         static const uint32_t v = [] {
             const char* e = std::getenv("NFSC_XNADDR");
-            return e && *e ? uint32_t(std::strtoul(e, nullptr, 16)) : kXnAddrStatic;
+            return e && *e ? uint32_t(std::strtoul(e, nullptr, 16)) : kXnAddrNone;
         }();
         return v;
     }
