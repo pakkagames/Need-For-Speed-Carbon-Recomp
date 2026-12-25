@@ -166,12 +166,12 @@ namespace
                     break;
                 }
         }
-        // Save a photo (the frame on screen, to nfsc-data/photos): F12, or Back + Y on a controller. The
-        // game's own "Take Photo" only uploads to NeedforSpeed.com, which needs Xbox Live. Back + Y is
+        // Save a photo (the frame on screen, to nfsc-data/photos): F12, or LB + Y on a controller (hold LB, press Y). The
+        // game's own "Take Photo" only uploads to NeedforSpeed.com, which needs Xbox Live. LB + Y is
         // kept from the game, so it doesn't open the "You must Sign In" message.
         {
-            bool combo = (pad.buttons & kBack) && (pad.buttons & kY);
-            if (combo) pad.buttons &= uint16_t(~(kBack | kY));
+            bool combo = (pad.buttons & kLB) && (pad.buttons & kY);
+            if (combo) pad.buttons &= uint16_t(~(kLB | kY));
             static bool wasDown = false;
             bool isDown = combo || down(VK_F12);
             if (isDown && !wasDown) nfsc::input::gPhotoRequest = true;

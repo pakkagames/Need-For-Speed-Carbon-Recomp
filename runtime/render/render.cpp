@@ -1565,31 +1565,6 @@ namespace nfsc::render
                 rgba[size_t(y) * width + x] = r | (g << 8) | (b << 16) | 0xFF000000u;
             }
         window::Show(rgba.data(), width, height, width);
-        // A photo asked for with F12 or Back + Y (kernel/xam_imports.cpp).
-        if (nfsc::input::gPhotoRequest.exchange(false))
-        {
-            auto photoDir = files::DataDir() / "photos";
-            std::error_code photoEc;
-            std::filesystem::create_directories(photoDir, photoEc);
-            std::time_t now = std::time(nullptr);
-            std::tm tm{};
-#if defined(_WIN32)
-            localtime_s(&tm, &now);
-#else
-            localtime_r(&now, &tm);
-#endif
-            char name[64];
-            std::strftime(name, sizeof name, "photo_%Y-%m-%d_%H-%M-%S.bmp", &tm);
-            auto path = photoDir / name;
-            for (int n = 2; std::filesystem::exists(path, photoEc) && n < 100; n++)
-            {
-                char alt[80];
-                std::snprintf(alt, sizeof alt, "photo_%.19s_%d.bmp", name + 6, n);
-                path = photoDir / alt;
-            }
-            writeBmp(path, rgba.data(), width, height, width);
-            log("photo: saved %s", path.string().c_str());
-        }
         if (!save) return;
         auto dir = files::DataDir() / "frames";
         std::error_code ec;
@@ -1672,6 +1647,31 @@ namespace nfsc::render
                 std::snprintf(name, sizeof name, "shot_%03d.bmp", int(t));
                 writeBmp(shotDir / name, rgba.data(), width, height, width);
             }
+        }
+        // A photo asked for with F12 or LB + Y (kernel/xam_imports.cpp).
+        if (nfsc::input::gPhotoRequest.exchange(false))
+        {
+            auto photoDir = files::DataDir() / "photos";
+            std::error_code photoEc;
+            std::filesystem::create_directories(photoDir, photoEc);
+            std::time_t now = std::time(nullptr);
+            std::tm tm{};
+#if defined(_WIN32)
+            localtime_s(&tm, &now);
+#else
+            localtime_r(&now, &tm);
+#endif
+            char name[64];
+            std::strftime(name, sizeof name, "photo_%Y-%m-%d_%H-%M-%S.bmp", &tm);
+            auto path = photoDir / name;
+            for (int n = 2; std::filesystem::exists(path, photoEc) && n < 100; n++)
+            {
+                char alt[80];
+                std::snprintf(alt, sizeof alt, "photo_%.19s_%d.bmp", name + 6, n);
+                path = photoDir / alt;
+            }
+            writeBmp(path, rgba.data(), width, height, width);
+            log("photo: saved %s", path.string().c_str());
         }
         if (!save) return;
         auto dir = files::DataDir() / "frames";

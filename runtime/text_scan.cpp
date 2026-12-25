@@ -103,8 +103,8 @@ namespace nfsc::textscan
             { "Please don't turn off your Xbox 360 console while", "Please don't close the game while" },
             { "Please don't turn off your Xbox 360 console.", "Please don't close the game." },
             { "Please don't turn off your Xbox console.", "Please don't close the game." },
-            // Photo mode's "Take Photo" only uploads; photos are saved with F12 or Back + Y instead.
-            { "You must Sign In to send a Photo to NeedforSpeed.com.", "Offline: press F12 or Back + Y to save a photo." },
+            // Photo mode's "Take Photo" only uploads; photos are saved with F12 or LB + Y instead.
+            { "You must Sign In to send a Photo to NeedforSpeed.com.", "Offline: press F12 or LB + Y to save a photo." },
         };
 
 #if defined(_WIN32)
