@@ -26,6 +26,8 @@
 
 using namespace nfsc;
 
+namespace nfsc::input { std::atomic<bool> gPhotoRequest{ false }; }
+
 namespace
 {
     constexpr uint32_t kErrorSuccess = 0;
@@ -163,6 +165,17 @@ namespace
                     if (std::abs(g.sThumbLY) > XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE) pad.ly = g.sThumbLY;
                     break;
                 }
+        }
+        // Save a photo (the frame on screen, to nfsc-data/photos): F12, or Back + Y on a controller. The
+        // game's own "Take Photo" only uploads to NeedforSpeed.com, which needs Xbox Live. Back + Y is
+        // kept from the game, so it doesn't open the "You must Sign In" message.
+        {
+            bool combo = (pad.buttons & kBack) && (pad.buttons & kY);
+            if (combo) pad.buttons &= uint16_t(~(kBack | kY));
+            static bool wasDown = false;
+            bool isDown = combo || down(VK_F12);
+            if (isDown && !wasDown) nfsc::input::gPhotoRequest = true;
+            wasDown = isDown;
         }
 #endif
         return pad;
