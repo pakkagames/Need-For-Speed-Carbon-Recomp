@@ -82,6 +82,8 @@ namespace nfsc::audio
         double gDumpStart = 0, gDumpEnd = 0;
         std::chrono::steady_clock::time_point gT0 = std::chrono::steady_clock::now();
 
+        std::atomic<uint64_t> gTrimmed{ 0 };  // frames merged away by pop's drift correction
+
         void push(const float* stereo, size_t frames)
         {
             std::lock_guard lock(gLock);
@@ -113,11 +115,25 @@ namespace nfsc::audio
                 gDropped += skip;
             }
             if (gCount < gMinFill) gMinFill = gCount;
+            // Clock drift: the game makes audio about 70 ppm faster than the device plays it, so the
+            // ring slowly fills (it used to reach 3x the target after about 20 minutes and then skip
+            // 80 ms at once). Above 1.5x the target, merge two neighbouring frames into one, once per
+            // call (about 100 a second, far more than the drift needs, and inaudible).
             size_t n = std::min(frames, gCount);
+            bool trim = gCount > kTargetFrames + kTargetFrames / 2 && n > 1 && gCount > n + 1;
             for (size_t i = 0; i < n; i++)
             {
-                out[i * 2] = gRing[gRead * 2];
-                out[i * 2 + 1] = gRing[gRead * 2 + 1];
+                float l = gRing[gRead * 2], r = gRing[gRead * 2 + 1];
+                if (trim && i == n / 2)
+                {
+                    gRead = (gRead + 1) % kMaxFrames;
+                    l = 0.5f * (l + gRing[gRead * 2]);
+                    r = 0.5f * (r + gRing[gRead * 2 + 1]);
+                    gCount--;
+                    gTrimmed++;
+                }
+                out[i * 2] = l;
+                out[i * 2 + 1] = r;
                 gRead = (gRead + 1) % kMaxFrames;
             }
             gCount -= n;
@@ -317,9 +333,9 @@ namespace nfsc::audio
         nfsc::audiohooks::Report();
         if (gStarted)
         {
-            log("audio: %llu underruns, %llu frames dropped so far; last 10 s: %llu submits (%llu silent, %llu concealed), longest gap %.1f ms, "
+            log("audio: %llu underruns, %llu frames dropped, %llu merged for clock drift so far; last 10 s: %llu submits (%llu silent, %llu concealed), longest gap %.1f ms, "
                 "lowest buffer %zu samples, peak %.2f, %llu samples limited; channel peaks %.2f %.2f %.2f %.2f %.2f %.2f",
-                (unsigned long long)gUnderruns.load(), (unsigned long long)gDropped.load(),
+                (unsigned long long)gUnderruns.load(), (unsigned long long)gDropped.load(), (unsigned long long)gTrimmed.load(),
                 (unsigned long long)gFrames.exchange(0), (unsigned long long)gSilent.exchange(0), (unsigned long long)gConcealed.exchange(0), gMaxGapUs.exchange(0) / 1000.0, gMinFill.exchange(SIZE_MAX),
                 gPeak.exchange(0), (unsigned long long)gClipped.exchange(0), gChanPeak[0], gChanPeak[1], gChanPeak[2],
                 gChanPeak[3], gChanPeak[4], gChanPeak[5]);
