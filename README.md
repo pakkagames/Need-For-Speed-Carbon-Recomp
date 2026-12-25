@@ -94,6 +94,9 @@ Settings (environment variables, or lines in `run-env.txt` for test runs):
 - `NFSC_TEXT_PATCH=0`: keep the console's wording ("don't turn off your Xbox 360 console") in save messages.
 - `NFSC_XNADDR=hex`: the network state the game sees (default none, so it doesn't try Xbox Live).
 
+Cutscenes (WMV videos) play at 30 fps like the console; the game goes back to 60 fps afterwards
+(`NFSC_MOVIE_FPS=0` keeps 60 throughout). `nfsc-play-30fps.bat` runs the whole game at 30 fps.
+
 ## Current status
 
 - **Playable.** Boot, menus, career (alias creation, saving, loading, the prologue, the safehouse, free roam),

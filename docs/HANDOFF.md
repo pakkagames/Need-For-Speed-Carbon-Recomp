@@ -90,3 +90,10 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
 - The flickering caution sign: the user didn't see it with full readback (not yet seen again with none).
 - 30 fps check (2026-12-24): NFSC_FPS_LIMIT=30 gives a steady 30 fps, game speed normal (the scripted menu route stays in step),
   audio clean. scripts/nfsc-play-30fps.bat (copied to the PC root) is for the user to compare the cutscene camera shake.
+- Cutscene shake (2026-12-24): Carbon's story cutscenes are WMV videos (Movies/*.wmv; the user's "after meeting Bushido" one
+  was Boss_Tuner_Kenji_ENGLISH_ntsc.wmv). During it the game presented about 52 fps, so the 30 fps video frames were shown
+  unevenly (judder, "the camera is almost vibrating"). Boot videos already ran at 30. Fix: file_imports.cpp stamps
+  nfsc_last_movie_read_ms on every read of a MOVIES\*.wmv file, and Xenia's frame limiter (graphics_system.cc) paces vblanks
+  at NFSC_MOVIE_FPS (default 30, 0 = off) while one was read in the last 1.5 s ("nfsc: vblanks at 30 Hz (movie playing)" in
+  nfsc-data/xenia-gpu.log). Checked at boot: 30 fps during the bumper/PSA/attract videos, 60 at the main menu.
+  Not yet seen by the user on a story cutscene. NFSC_SHOT_BURST=sec:frames (render.cpp) captures consecutive frames for checks like this.
