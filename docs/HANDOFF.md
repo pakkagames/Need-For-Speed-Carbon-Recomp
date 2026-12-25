@@ -97,3 +97,12 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   at NFSC_MOVIE_FPS (default 30, 0 = off) while one was read in the last 1.5 s ("nfsc: vblanks at 30 Hz (movie playing)" in
   nfsc-data/xenia-gpu.log). Checked at boot: 30 fps during the bumper/PSA/attract videos, 60 at the main menu.
   Not yet seen by the user on a story cutscene. NFSC_SHOT_BURST=sec:frames (render.cpp) captures consecutive frames for checks like this.
+- 30-min free-roam runs on the new build (2026-12-24 night), user save copy: no crash, median 58.6 / 59.1 fps, memory flat at
+  about 1.5 GB, audio silent frames only at loads (about 5 single frames otherwise).
+  - Audio clock drift: the ring filled by about 3 frames/s (the game's 187.5 Hz pacing vs the WASAPI clock) and after about
+    20 min hit 3x the target, skipping 80 ms at once. pop() now merges two neighbouring frames once per call while the ring is
+    above 1.5x target ("merged for clock drift" in the audio line). Second run: 0 dropped, 4609 merged in 30 min, buffer steady
+    at about 2590 frames (54 ms).
+  - One 8.2 s freeze in the first run (at 1240 s): the main thread spun in the GPU-fence wait (sub_826E0250 from 826DBE14
+    826E3F5C 82500724), while GPU_Commands was only 12% busy. Not seen in the second run. If it comes back, log Xenia's
+    command processor state (read pointer, current packet) when a frame takes over 2 s.
