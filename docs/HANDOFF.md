@@ -79,3 +79,12 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
 - Result (9-min free roam): the slowest pass is 6–8 ms, there are 0 silent frames outside loading screens
   (before, about 4/s), and the median is 58–60 fps.
 - Diagnostics: "audio mixer: slow pass" (passes ≥20 ms, a per-import breakdown) and "xma: long poll" (context state).
+
+### Photo mode (2026-12-24 evening)
+- The user said Y in photo mode "does nothing". In fact the game's Take Photo (Y) only uploads to NeedforSpeed.com: offline it
+  shows "You must Sign In to send a Photo to NeedforSpeed.com." (same with full readback). The original game has no local save.
+- Added: F12, or LB + Y on a controller (LB + Y is kept from the game), saves the displayed frame to nfsc-data/photos/photo_DATE_TIME.bmp
+  (render.cpp, D3D12 swap path; xam_imports.cpp sets nfsc::input::gPhotoRequest). The sign-in message is rewritten by text_scan.cpp
+  to "Offline: press F12 or LB + Y to save a photo." Back + Y was tried first, but Back leaves photo mode. Tested with a script
+  (lb@310+1, y@310.4+0.4): photo saved, photo mode stays open. The saved frame includes the photo-mode button bar.
+- The flickering caution sign: the user didn't see it with full readback (not yet seen again with none).
