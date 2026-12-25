@@ -1648,6 +1648,55 @@ namespace nfsc::render
                 writeBmp(shotDir / name, rgba.data(), width, height, width);
             }
         }
+        // NFSC_SHOT_BURST=20:90,45:90: keep every frame for N frames from second S (half size, in memory),
+        // then write them as burst_S_NNN.bmp with burst_S.txt (each frame's time in ms), for checking
+        // frame pacing and order (video playback, camera shake).
+        {
+            struct Burst { int at, count; std::vector<std::vector<uint32_t>> frames; std::vector<double> times; bool done = false; };
+            static std::vector<Burst> bursts = [] {
+                std::vector<Burst> out;
+                if (const char* e = std::getenv("NFSC_SHOT_BURST"))
+                    for (const char* p = e; *p;)
+                    {
+                        Burst b{ std::atoi(p), 60 };
+                        while (*p && *p != ':' && *p != ',') p++;
+                        if (*p == ':') { b.count = std::atoi(++p); while (*p && *p != ',') p++; }
+                        if (*p == ',') p++;
+                        out.push_back(std::move(b));
+                    }
+                return out;
+            }();
+            double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - gProcessStart).count();
+            for (auto& b : bursts)
+            {
+                if (b.done || t < b.at) continue;
+                uint32_t hw = width / 2, hh = height / 2;
+                std::vector<uint32_t> small(size_t(hw) * hh);
+                for (uint32_t y = 0; y < hh; y++)
+                    for (uint32_t x = 0; x < hw; x++) small[size_t(y) * hw + x] = rgba[size_t(y * 2) * width + x * 2];
+                b.frames.push_back(std::move(small));
+                b.times.push_back(t * 1000.0);
+                if (int(b.frames.size()) >= b.count)
+                {
+                    b.done = true;
+                    auto burstDir = files::DataDir() / "frames";
+                    std::error_code burstEc;
+                    std::filesystem::create_directories(burstDir, burstEc);
+                    char name[48];
+                    std::snprintf(name, sizeof name, "burst_%d.txt", b.at);
+                    std::FILE* f = std::fopen((burstDir / name).string().c_str(), "w");
+                    for (size_t i = 0; i < b.frames.size(); i++)
+                    {
+                        std::snprintf(name, sizeof name, "burst_%d_%03zu.bmp", b.at, i);
+                        writeBmp(burstDir / name, b.frames[i].data(), hw, hh, hw);
+                        if (f) std::fprintf(f, "%zu %.2f\n", i, b.times[i]);
+                    }
+                    if (f) std::fclose(f);
+                    log("render: burst at %d s written (%zu frames)", b.at, b.frames.size());
+                    b.frames.clear();
+                }
+            }
+        }
         // A photo asked for with F12 or LB + Y (kernel/xam_imports.cpp).
         if (nfsc::input::gPhotoRequest.exchange(false))
         {
