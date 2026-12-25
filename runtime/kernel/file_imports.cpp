@@ -1,4 +1,5 @@
 #include <chrono>
+#include <atomic>
 #include "../import_stats.h"
 // File-system imports, mapped onto host folders.
 //
@@ -26,6 +27,8 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+
+std::atomic<int64_t> nfsc_last_movie_read_ms{ -1000000 };
 
 namespace fs = std::filesystem;
 using namespace nfsc;
@@ -474,6 +477,16 @@ PPC_FUNC(__imp__NtReadFile)
 #endif
         gpu::d3d12::BeforeHostWrite(buffer, length);  // ReadFile can't write pages the GPU watches
         got = std::fread(base + buffer, 1, length, f->file);
+        {
+            // A cutscene is playing: Xenia's frame limiter paces vblanks at the movie's 30 fps meanwhile
+            // (third_party/xenia-gpu/src/xenia/gpu/graphics_system.cc, NFSC_MOVIE_FPS).
+            const std::string& gp = f->guestPath;
+            bool movie = gp.size() > 4 && (gp.find("MOVIES") != std::string::npos || gp.find("movies") != std::string::npos) &&
+                         (gp.compare(gp.size() - 4, 4, ".wmv") == 0 || gp.compare(gp.size() - 4, 4, ".WMV") == 0);
+            if (movie)
+                nfsc_last_movie_read_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count();
+        }
         {
             // Every 10 s, report how much was read and from which file last.
             static uint64_t reads = 0, bytes = 0;

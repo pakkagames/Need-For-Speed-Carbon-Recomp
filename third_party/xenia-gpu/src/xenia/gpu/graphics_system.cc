@@ -9,7 +9,9 @@
 
 #include "xenia/gpu/graphics_system.h"
 
+#include <atomic>
 #include <charconv>
+#include <chrono>
 #include <cstdlib>
 
 #include "third_party/fmt/include/fmt/format.h"
@@ -41,6 +43,9 @@ DEFINE_bool(
     "Store shaders persistently and load them when loading games to avoid "
     "runtime spikes and freezes when playing the game not for the first time.",
     "GPU.Debug");
+
+// Set by nfsc's file reads (runtime/kernel/file_imports.cpp) when a MOVIES\ file is read.
+extern std::atomic<int64_t> nfsc_last_movie_read_ms;
 
 namespace xe {
 namespace gpu {
@@ -168,7 +173,7 @@ X_STATUS GraphicsSystem::Setup(cpu::Processor* processor,
               normalized_framerate_limit = 60;
             }
 
-            const double vsync_duration_d =
+            double vsync_duration_d =
                 cvars::vsync
                     ? std::max<double>(5.0,
                                        1000.0 / static_cast<double>(
@@ -191,8 +196,31 @@ X_STATUS GraphicsSystem::Setup(cpu::Processor* processor,
             constexpr double duration_scalar = 1.0;
 #endif
 
+            // nfsc: while the game reads a movie file (WMV cutscenes, 30 fps
+            // video), pace vblanks at NFSC_MOVIE_FPS (default 30, 0 = off) like
+            // the console, so each video frame shows for the same time; at 60
+            // the game showed them unevenly and cutscenes juddered.
+            static const int movie_fps = [] {
+              const char* e = std::getenv("NFSC_MOVIE_FPS");
+              return e ? std::atoi(e) : 30;
+            }();
+            const double base_vsync_duration_d = vsync_duration_d;
+            bool movie_pacing = false;
+
             while (frame_limiter_worker_running_) {
               ClearStaleFrameRate();
+              {
+                int64_t now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now().time_since_epoch()).count();
+                bool movie = movie_fps > 0 && cvars::vsync &&
+                             now_ms - nfsc_last_movie_read_ms.load(std::memory_order_relaxed) < 1500;
+                if (movie != movie_pacing) {
+                  movie_pacing = movie;
+                  vsync_duration_d = movie ? 1000.0 / movie_fps : base_vsync_duration_d;
+                  XELOGI("nfsc: vblanks at {} Hz ({})", 1000.0 / vsync_duration_d,
+                         movie ? "movie playing" : "movie ended");
+                }
+              }
 
               // If there is no title running then there is no need for guest
               // frame limiter thread.
