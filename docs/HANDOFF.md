@@ -109,3 +109,7 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
 - Freeze report (2026-12-25): when no frame is presented for 2 s, gpu.cpp's gpu-freeze-watch thread logs once what Xenia's
   command processor is doing ("gpu: no frame for N s; ... waits (WAIT_REG_MEM) for memory/register X & mask vs ref" or
   "isn't in a wait (last packet opcode ...)"), from volatiles set in pm4_command_processor_implement.h. Boot check: no false reports.
+- Tried (and reverted): releasing a whole 4 MB "hot" region on a write fault (after 120 faults/s in it). Faults fell 3x, but
+  each whole-region invalidation is expensive and the region is re-watched piece by piece right away, so guest1's fault time
+  went 0.8 -> 1.9 s per 10 s and free roam fell to 51 fps. Don't retry that shape. A better idea, if any: make the caches
+  treat those regions as always dirty (don't re-watch them) instead of invalidating more.
