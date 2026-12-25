@@ -7,4 +7,3 @@ NFSC_IMPORT_STATS=1
 NFSC_SHOT_TIMES=150,200,240,260,280
 NFSC_CONTENT_DIR=C:\Users\thetr\Downloads\Need for Speed - Carbon (USA) (En,Es)\nfsc-test-content
 NFSC_LOCK_LOG_MS=10
-NFSC_FPS_LIMIT=30

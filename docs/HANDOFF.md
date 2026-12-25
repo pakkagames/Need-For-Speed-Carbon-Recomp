@@ -88,3 +88,5 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   to "Offline: press F12 or LB + Y to save a photo." Back + Y was tried first, but Back leaves photo mode. Tested with a script
   (lb@310+1, y@310.4+0.4): photo saved, photo mode stays open. The saved frame includes the photo-mode button bar.
 - The flickering caution sign: the user didn't see it with full readback (not yet seen again with none).
+- 30 fps check (2026-12-24): NFSC_FPS_LIMIT=30 gives a steady 30 fps, game speed normal (the scripted menu route stays in step),
+  audio clean. scripts/nfsc-play-30fps.bat (copied to the PC root) is for the user to compare the cutscene camera shake.
