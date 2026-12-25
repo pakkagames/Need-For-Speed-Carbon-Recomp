@@ -31,6 +31,10 @@
 #include <map>
 #include <cstdio>
 
+extern "C" volatile uint32_t nfsc_cp_last_opcode = 0, nfsc_cp_wait_addr = 0, nfsc_cp_wait_ref = 0, nfsc_cp_wait_mask = 0,
+    nfsc_cp_wait_info = 0, nfsc_cp_wait_value = 0;
+extern "C" volatile int64_t nfsc_cp_wait_since_ms = 0;
+
 using namespace nfsc;
 
 namespace nfsc::probes { void Report(); }
@@ -855,8 +859,41 @@ namespace nfsc::gpu
         log("gpu: read pointer written back to 0x%08X", TranslatePhysical(address));
     }
 
+    // A frame that takes over 2 s: log what Xenia's command processor is doing (set in
+    // third_party/xenia-gpu/src/xenia/gpu/pm4_command_processor_implement.h), once per freeze.
+    std::atomic<int64_t> gLastSwapMs{ 0 };
+    int64_t steadyMs()
+    {
+        return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+    void freezeWatch()
+    {
+        nfsc::kernel::NameHostThread(L"gpu-freeze-watch");
+        bool reported = false;
+        for (;;)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(250));
+            int64_t stalled = steadyMs() - gLastSwapMs.load();
+            if (stalled < 2000) { reported = false; continue; }
+            if (reported) continue;
+            reported = true;
+            int64_t since = nfsc_cp_wait_since_ms;
+            if (since)
+                log("gpu: no frame for %.1f s; Xenia's command processor waits (WAIT_REG_MEM) for %s 0x%08X & 0x%08X vs 0x%08X "
+                    "(info 0x%X, last value 0x%08X) for %.1f s",
+                    stalled / 1000.0, (nfsc_cp_wait_info & 0x10) ? "memory" : "register", nfsc_cp_wait_addr, nfsc_cp_wait_mask,
+                    nfsc_cp_wait_ref, nfsc_cp_wait_info, nfsc_cp_wait_value, (steadyMs() - since) / 1000.0);
+            else
+                log("gpu: no frame for %.1f s; Xenia's command processor isn't in a wait (last packet opcode 0x%02X)",
+                    stalled / 1000.0, nfsc_cp_last_opcode);
+        }
+    }
+
     void OnSwap()
     {
+        gLastSwapMs = steadyMs();
+        static bool watchStarted = [] { std::thread(freezeWatch).detach(); return true; }();
+        (void)watchStarted;
         uint64_t n = ++gFrames;
         nfsc::textscan::Tick();
         if (n == 1 || n % 300 == 0)

@@ -389,9 +389,16 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_CountOverflow(uint32_t count) {
   return false;
 }
 XE_NOINLINE
+// nfsc: what the command processor is doing, for runtime/kernel/gpu.cpp's freeze report (a frame
+// that takes over 2 s logs these). Plain volatiles: a diagnostic, races are harmless.
+extern "C" volatile uint32_t nfsc_cp_last_opcode, nfsc_cp_wait_addr, nfsc_cp_wait_ref, nfsc_cp_wait_mask,
+    nfsc_cp_wait_info, nfsc_cp_wait_value;
+extern "C" volatile int64_t nfsc_cp_wait_since_ms;
+
 bool COMMAND_PROCESSOR::ExecutePacketType3(uint32_t packet) XE_RESTRICT {
   // Type-3 packet.
   uint32_t opcode = (packet >> 8) & 0x7F;
+  nfsc_cp_last_opcode = opcode;
   uint32_t count = ((packet >> 16) & 0x3FFF) + 1;
   auto data_start_offset = reader_.read_offset();
 
@@ -744,6 +751,12 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_WAIT_REG_MEM(
                 : register_file_->values[poll_reg_addr];
 
   bool matched = false;
+  nfsc_cp_wait_addr = poll_reg_addr;
+  nfsc_cp_wait_ref = ref;
+  nfsc_cp_wait_mask = mask;
+  nfsc_cp_wait_info = wait_info;
+  nfsc_cp_wait_since_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now().time_since_epoch()).count();
 
   do {
     uint32_t value = value_ref;
@@ -759,6 +772,7 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_WAIT_REG_MEM(
       }
     }
     matched = MatchValueAndRef(value & mask, ref, wait_info);
+    nfsc_cp_wait_value = value;
 
     if (!matched) {
       // Wait.
@@ -785,6 +799,7 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_WAIT_REG_MEM(
       }
     }
   } while (!matched);
+  nfsc_cp_wait_since_ms = 0;
 
   return true;
 }
