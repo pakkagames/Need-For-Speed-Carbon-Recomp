@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <cstdlib>
 #include <iterator>
 #include <mutex>
 #include <string>
@@ -48,7 +49,7 @@ Memory* g_memory = nullptr;
 std::atomic<uint64_t> g_fault_count{0}, g_fault_ns{0};
 // Fault statistics since the last FaultReport (updated under the global lock).
 uint64_t g_region_faults[kPhysicalSize >> 22], g_read_faults, g_write_faults, g_released_pages, g_releases,
-    g_rewatched_pages;
+    g_rewatched_pages, g_hot_releases;
 
 LONG CALLBACK FaultHandler(PEXCEPTION_POINTERS info) {
   if (!g_memory || info->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION ||
@@ -94,9 +95,9 @@ uint64_t Memory::fault_nanoseconds() const { return g_fault_ns; }
 std::string Memory::FaultReport() {
   auto lock = global_critical_region::Acquire();
   char text[512];
-  int n = std::snprintf(text, sizeof(text), "%llu write, %llu read; %llu releases of %.1f pages avg; %llu pages watched; top 4 MB regions:",
+  int n = std::snprintf(text, sizeof(text), "%llu write, %llu read; %llu releases of %.1f pages avg (%llu whole hot regions); %llu pages watched; top 4 MB regions:",
                         (unsigned long long)g_write_faults, (unsigned long long)g_read_faults,
-                        (unsigned long long)g_releases, g_releases ? double(g_released_pages) / g_releases : 0.0,
+                        (unsigned long long)g_releases, g_releases ? double(g_released_pages) / g_releases : 0.0, (unsigned long long)g_hot_releases,
                         (unsigned long long)g_rewatched_pages);
   for (int k = 0; k < 6; k++) {
     size_t best = 0;
@@ -107,7 +108,7 @@ std::string Memory::FaultReport() {
     g_region_faults[best] = 0;
   }
   std::fill(std::begin(g_region_faults), std::end(g_region_faults), 0);
-  g_read_faults = g_write_faults = g_released_pages = g_releases = g_rewatched_pages = 0;
+  g_read_faults = g_write_faults = g_released_pages = g_releases = g_rewatched_pages = g_hot_releases = 0;
   std::string out = text;
   {
     std::lock_guard tl(g_thread_faults_lock);
@@ -321,6 +322,38 @@ bool Memory::HandleWriteFault(void* host_address, bool write) {
     }
     g_region_faults[physical >> 22]++;
     (write ? g_write_faults : g_read_faults)++;
+    // Hot regions: the game rewrites some 4 MB regions every frame (dynamic vertex data), and each
+    // fault only releases what the caches had uploaded from around the page (about 256 KB), so one
+    // region faulted about 19 times a frame. After NFSC_HOT_REGION_FAULTS (default 120) write faults
+    // in a region within one second, a write fault there invalidates and releases the whole region.
+    // The caches are told about all of it, so nothing goes stale (data that wasn't rewritten is just
+    // uploaded again). Skipped if the region has read-watched pages (resolve data). 0 turns it off.
+    static const uint32_t hot_threshold = [] {
+      const char* e = std::getenv("NFSC_HOT_REGION_FAULTS");
+      return e ? uint32_t(std::atoi(e)) : 120u;
+    }();
+    if (write && hot_threshold) {
+      static uint32_t window_faults[kPhysicalSize >> 22], last_window_faults[kPhysicalSize >> 22];
+      static uint64_t window_start = 0;
+      uint64_t now = GetTickCount64();
+      if (now - window_start >= 1000) {
+        std::copy(std::begin(window_faults), std::end(window_faults), std::begin(last_window_faults));
+        std::fill(std::begin(window_faults), std::end(window_faults), 0);
+        window_start = now;
+      }
+      uint32_t region = physical >> 22;
+      window_faults[region]++;
+      if (last_window_faults[region] >= hot_threshold || window_faults[region] >= hot_threshold) {
+        uint32_t region_first = (region << 22) / page_size_, region_pages = (1u << 22) / page_size_;
+        bool has_read = false;
+        for (uint32_t i = 0; i < region_pages && !has_read; i++) has_read = (watched_[region_first + i] & kWatchRead) != 0;
+        if (!has_read) {
+          g_hot_releases++;
+          InvalidateRange(region << 22, 1u << 22, true);
+          return true;
+        }
+      }
+    }
     InvalidateRange(physical & ~(page_size_ - 1), page_size_, write);
     return true;
   }
