@@ -106,3 +106,6 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   - One 8.2 s freeze in the first run (at 1240 s): the main thread spun in the GPU-fence wait (sub_826E0250 from 826DBE14
     826E3F5C 82500724), while GPU_Commands was only 12% busy. Not seen in the second run. If it comes back, log Xenia's
     command processor state (read pointer, current packet) when a frame takes over 2 s.
+- Freeze report (2026-12-25): when no frame is presented for 2 s, gpu.cpp's gpu-freeze-watch thread logs once what Xenia's
+  command processor is doing ("gpu: no frame for N s; ... waits (WAIT_REG_MEM) for memory/register X & mask vs ref" or
+  "isn't in a wait (last packet opcode ...)"), from volatiles set in pm4_command_processor_implement.h. Boot check: no false reports.
