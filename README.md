@@ -128,8 +128,8 @@ Cutscenes (WMV videos) play at 30 fps like the console; the game goes back to 60
 
 - **More play-testing:** career progress past the first events, photo mode, all the menus. Problems found by
   playing go in `docs/HANDOFF.md`.
-- **Audio:** XAudio's mixer still runs late now and then in free roam (a scalar filter loop in the game's code);
-  the dropouts are concealed, not gone.
+- **Audio:** the free-roam dropouts are fixed (the mixer waited on the XMA decoder when a sound started). Voices
+  still need a listen in a real play session.
 - **Frame rate in the heaviest scenes:** the main thread waits on Xenia's command processor, and about 8% of
   its time goes to write faults on GPU-watched memory.
 - **Memory:** the graphics driver's slow growth (about 1 MB a minute).
