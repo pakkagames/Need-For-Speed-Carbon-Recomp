@@ -192,6 +192,15 @@ namespace nfsc::ea
                 return;
             }
             if (t == "PING") { sendPacket(c, "PING", 0, {{"TID", tid}}); return; }
+            // ---- Messenger (friends and presence): ID numbers each request. Nobody has friends yet. ----
+            std::string id = get(f, "ID");
+            if (t == "AUTH")
+            {
+                sendPacket(c, "AUTH", 0, {{"ID", id}, {"TITL", "Need for Speed Carbon"}, {"USER", "Player"}});
+                return;
+            }
+            if (t == "RGET") { sendPacket(c, "RGET", 0, {{"ID", id}, {"SIZE", "0"}}); return; }
+            if (t == "PSET" || t == "PADD" || t == "RADD") { sendPacket(c, type, 0, {{"ID", id}}); return; }
             if (t == "LLST")
             {
                 // One lobby that holds every game.
@@ -205,6 +214,12 @@ namespace nfsc::ea
                 sendPacket(c, "GLST", 0, {{"TID", tid}, {"LID", get(f, "LID").empty() ? "1" : get(f, "LID")},
                     {"LOBBY-NUM-GAMES", "0"}, {"LOBBY-MAX-GAMES", "1000"}, {"FAVORITE-GAMES", "0"},
                     {"FAVORITE-PLAYERS", "0"}, {"NUM-GAMES", "0"}});
+                return;
+            }
+            if (t == "rank" || t == "mtrx")
+            {
+                // Stats and metrics: accepted (nothing is kept yet).
+                sendPacket(c, type, flagsTxn, {{"TXN", txn}});
                 return;
             }
             if (t == "fsys" && (txn == "Ping" || txn == "MemCheck")) return;  // keep-alives
@@ -225,9 +240,26 @@ namespace nfsc::ea
             sendPacket(c, type, flagsTxn, {{"TXN", txn}});
         }
 
+        std::string base64(const std::string& in)
+        {
+            std::string out;
+            int val = 0, bits = -8;
+            for (char ch : in)
+            {
+                const char* tbl = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+                const char* p = std::strchr(tbl, ch);
+                if (!p || !ch) { if (ch == '%' ) break; continue; }
+                val = (val << 6) + int(p - tbl);
+                bits += 6;
+                if (bits >= 0) { out += char((val >> bits) & 0xFF); bits -= 8; }
+            }
+            return out;
+        }
+
         void client(SOCKET c)
         {
             std::vector<char> buf;
+            std::string big;
             char chunk[4096];
             int n;
             while ((n = ::recv(c, chunk, sizeof chunk, 0)) > 0)
@@ -242,7 +274,19 @@ namespace nfsc::ea
                     uint32_t flagsTxn = uint32_t(uint8_t(buf[4])) << 24 | uint32_t(uint8_t(buf[5])) << 16 |
                                         uint32_t(uint8_t(buf[6])) << 8 | uint8_t(buf[7]);
                     Fields f = parse(buf.data() + 12, len - 12);
-                    log("ea: <- %.4s %08X %s", buf.data(), flagsTxn, text(f).c_str());
+                    if ((flagsTxn >> 24) == 0xB0 && !get(f, "data").empty())
+                    {
+                        // A message too big for one packet: base64 pieces of the whole ("size" = total bytes).
+                        big += base64(get(f, "data"));
+                        size_t total = std::strtoul(get(f, "size").c_str(), nullptr, 10);
+                        if (big.size() < total) { buf.erase(buf.begin(), buf.begin() + len); continue; }
+                        f = parse(big.data(), big.size());
+                        big.clear();
+                        flagsTxn = 0x80000000u | (flagsTxn & 0xFFFFFF);
+                    }
+                    std::string shown = text(f);
+                    if (shown.size() > 600) shown = shown.substr(0, 600) + "...";
+                    log("ea: <- %.4s %08X %s", buf.data(), flagsTxn, shown.c_str());
                     handle(c, buf.data(), flagsTxn, f);
                     buf.erase(buf.begin(), buf.begin() + len);
                 }
