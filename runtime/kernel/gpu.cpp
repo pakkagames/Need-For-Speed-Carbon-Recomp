@@ -8,6 +8,7 @@
 //
 // Packet formats follow the Xenos PM4 layout as documented by Xenia and the AMD R500/R600 docs.
 #include "gpu.h"
+#include "xenia/nfsc_stats.h"
 #include "guest.h"
 #include "threads.h"
 #include "thread_cpu.h"
@@ -911,8 +912,11 @@ namespace nfsc::gpu
         double seconds = std::chrono::duration<double>(now - windowStart).count();
         if (seconds >= 10)
         {
-            log("gpu: %.1f fps over %.0f s (%llu frames, slowest %.0f ms)", windowFrames / seconds, seconds,
-                (unsigned long long)windowFrames, worstMs);
+            static uint64_t lastPresented = 0;
+            uint64_t presented = xe::nfsc_stats::presented_frames.load();
+            log("gpu: %.1f fps over %.0f s (%llu frames, slowest %.0f ms; %llu presented directly)", windowFrames / seconds,
+                seconds, (unsigned long long)windowFrames, worstMs, (unsigned long long)(presented - lastPresented));
+            lastPresented = presented;
             nfsc::kernel::ReportThreadCpu(seconds);
             windowStart = now;
             windowFrames = 0;

@@ -323,6 +323,10 @@ class D3D12CommandProcessor final : public CommandProcessor {
   void IssueSwap(uint32_t frontbuffer_ptr, uint32_t frontbuffer_width,
                  uint32_t frontbuffer_height) override;
   void NfscCaptureSwapTexture();
+  // nfsc: copies the swap texture into the direct-present swap chain's back buffer (returns false if
+  // it can't this frame), and recreates the swap chain between frames when needed.
+  bool NfscRecordPresent(ID3D12Resource* texture, const D3D12_RESOURCE_DESC& desc, bool swap_rb);
+  void NfscPreparePresent();
 
   void OnPrimaryBufferEnd() override;
 

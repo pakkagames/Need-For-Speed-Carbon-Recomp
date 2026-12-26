@@ -6,6 +6,8 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -16,6 +18,7 @@
 
 #include "settings.h"
 #include "video_menu.h"
+#include "xenia/nfsc_stats.h"
 
 namespace nfsc::gpu::d3d12 { bool Requested(); }  // kernel/gpu.h
 
@@ -23,7 +26,13 @@ namespace nfsc::render::window
 {
     namespace
     {
-        constexpr UINT kApplySettings = WM_APP + 1;
+        constexpr UINT kApplySettings = WM_APP + 1, kOverlayChanged = WM_APP + 2;
+        // Direct presentation (Xenia presents the GPU's frame through a DXGI swap chain on this child
+        // window, kept at the picture's 16:9 inside the main window). Hidden while the VIDEO ADVANCED
+        // page or its prompt is drawn: those frames come the read-back way and are painted with GDI.
+        // NFSC_DIRECT_PRESENT=0 always uses the read-back way.
+        HWND gPresentChild = nullptr;
+        std::atomic<bool> gChildShown{ false };
 
         std::mutex gLock;
         // Frames are 0x00RRGGBB, as GDI wants. Show converts into gBack (its own), then swaps it with
@@ -75,6 +84,35 @@ namespace nfsc::render::window
             gOverlayBits = static_cast<uint32_t*>(bits);
             SelectObject(gOverlayDc, gOverlayBitmap);
             gOverlayW = w; gOverlayH = h;
+        }
+
+        RECT letterbox(HWND hwnd, uint32_t w, uint32_t h)
+        {
+            RECT rc;
+            GetClientRect(hwnd, &rc);
+            if (!w || !h) { w = 1280; h = 720; }
+            int cw = rc.right, ch = rc.bottom;
+            int dw = cw, dh = int(int64_t(cw) * h / w);
+            if (dh > ch) { dh = ch; dw = int(int64_t(ch) * w / h); }
+            int dx = (cw - dw) / 2, dy = (ch - dh) / 2;
+            return RECT{ dx, dy, dx + dw, dy + dh };
+        }
+
+        void placeChild(HWND parent)
+        {
+            if (!gPresentChild) return;
+            RECT r = letterbox(parent, 16, 9);
+            SetWindowPos(gPresentChild, nullptr, r.left, r.top, r.right - r.left, r.bottom - r.top,
+                         SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+
+        LRESULT CALLBACK childProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+        {
+            if (msg == WM_ERASEBKGND) return 1;
+            if (msg == WM_PAINT) { PAINTSTRUCT ps; BeginPaint(hwnd, &ps); EndPaint(hwnd, &ps); return 0; }
+            // Clicks and keys belong to the main window.
+            if (msg == WM_NCHITTEST) return HTTRANSPARENT;
+            return DefWindowProcW(hwnd, msg, wp, lp);
         }
 
         // Borderless fullscreen on the window's monitor, or back to the window it had.
@@ -135,7 +173,8 @@ namespace nfsc::render::window
                     if (dx > 0) { RECT a{ 0, 0, dx, ch }, b{ dx + dw, 0, cw, ch }; FillRect(dc, &a, black); FillRect(dc, &b, black); }
                     SetStretchBltMode(dc, settings::Get().sharpScaling ? COLORONCOLOR : HALFTONE);
                     SetBrushOrgEx(dc, 0, 0, nullptr);
-                    if (videomenu::WantsDraw())
+                    if (gChildShown) {}  // the swap chain shows the picture
+                    else if (videomenu::WantsDraw())
                     {
                         ensureOverlay(dc, gWidth, gHeight);
                         std::memcpy(gOverlayBits, gFrame.data(), gFrame.size() * 4);
@@ -162,6 +201,15 @@ namespace nfsc::render::window
             }
             if (msg == WM_ERASEBKGND) return 1;
             if (msg == kApplySettings) { applyDisplay(hwnd); return 0; }
+            if (msg == WM_SIZE) { placeChild(hwnd); InvalidateRect(hwnd, nullptr, FALSE); }
+            if (msg == kOverlayChanged)
+            {
+                bool show = wp != 0;
+                if (gPresentChild) ShowWindow(gPresentChild, show ? SW_SHOWNA : SW_HIDE);
+                gChildShown = show && gPresentChild;
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
             // Alt + Enter: fullscreen on/off (saved like the menu's Display Mode).
             if (msg == WM_SYSKEYDOWN && wp == VK_RETURN && (HIWORD(lp) & KF_ALTDOWN) && !(HIWORD(lp) & KF_REPEAT))
             {
@@ -186,8 +234,22 @@ namespace nfsc::render::window
             RECT r{ 0, 0, 1280, 720 };
             AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW, FALSE);
             gWindow = CreateWindowW(wc.lpszClassName, nfsc::gpu::d3d12::Requested() ? L"Need for Speed Carbon (recompiled) - Direct3D 12" : L"Need for Speed Carbon (recompiled) - software renderer",
-                                    WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left,
+                                    WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left,
                                     r.bottom - r.top, nullptr, nullptr, wc.hInstance, nullptr);
+            const char* direct = std::getenv("NFSC_DIRECT_PRESENT");
+            if (nfsc::gpu::d3d12::Requested() && !(direct && direct[0] == '0'))
+            {
+                WNDCLASSW cc{};
+                cc.lpfnWndProc = childProc;
+                cc.hInstance = wc.hInstance;
+                cc.lpszClassName = L"NfscRecompPresent";
+                cc.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+                RegisterClassW(&cc);
+                gPresentChild = CreateWindowExW(WS_EX_NOPARENTNOTIFY, cc.lpszClassName, L"", WS_CHILD | WS_CLIPSIBLINGS,
+                                                0, 0, 16, 9, gWindow, nullptr, wc.hInstance, nullptr);
+                placeChild(gWindow);
+                xe::nfsc_stats::present_hwnd = gPresentChild;
+            }
             applyDisplay(gWindow);  // fullscreen from the settings file
             MSG msg;
             while (GetMessageW(&msg, nullptr, 0, 0) > 0)
@@ -203,6 +265,19 @@ namespace nfsc::render::window
         static std::once_flag started;
         std::call_once(started, [] { std::thread(thread).detach(); });
         videomenu::DetectVideoPage(rgba, width, height, stride);
+        if (gPresentChild)
+        {
+            // Show the swap chain's window while Xenia is presenting and the menu draws nothing.
+            static uint64_t lastPresented = 0;
+            static auto lastProgress = std::chrono::steady_clock::now();
+            uint64_t presented = xe::nfsc_stats::presented_frames.load();
+            auto now = std::chrono::steady_clock::now();
+            if (presented != lastPresented) { lastPresented = presented; lastProgress = now; }
+            bool menu = videomenu::WantsDraw();
+            xe::nfsc_stats::present_suspended = menu;
+            bool presenting = !menu && now - lastProgress < std::chrono::milliseconds(500) && presented > 0;
+            if (presenting != gChildShown.load()) PostMessageW(gWindow, kOverlayChanged, presenting ? 1 : 0, 0);
+        }
         gBack.resize(size_t(width) * height);
         for (uint32_t y = 0; y < height; y++)
         {

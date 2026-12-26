@@ -9,8 +9,10 @@
 
 #include "xenia/gpu/d3d12/d3d12_command_processor.h"
 #include "xenia/nfsc_stats.h"
+#include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <dxgi1_4.h>
 #include <sstream>
 #include <thread>
 #include "xenia/apu/audio_system.h"
@@ -2261,7 +2263,167 @@ struct NfscSwapReadback {
   bool pending = false;
 };
 NfscSwapReadback nfsc_swap_readbacks[3];
+
+// nfsc: direct presentation through a DXGI swap chain on the runtime's window (nfsc_stats::present_hwnd):
+// the swap texture is copied into a buffer and from there into the back buffer (a buffer-to-texture copy
+// takes any 8-bit layout, so the front buffer's red/blue swap needs no shader), then presented.
+struct NfscDirectPresent {
+  IDXGISwapChain3* swapchain = nullptr;
+  ID3D12Resource* buffers[3] = {};
+  ID3D12Resource* staging = nullptr;
+  uint64_t staging_size = 0;
+  void* hwnd = nullptr;
+  uint32_t width = 0, height = 0;
+  DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
+  // Wanted by the last frame (made before the next one, outside a submission).
+  void* want_hwnd = nullptr;
+  uint32_t want_width = 0, want_height = 0;
+  DXGI_FORMAT want_format = DXGI_FORMAT_UNKNOWN;
+  bool want_change = false;
+  bool present_after_submission = false;
+  bool failed = false;
+  uint64_t frame = 0;
+};
+NfscDirectPresent nfsc_present;
+
+void NfscReleasePresent() {
+  auto& p = nfsc_present;
+  for (auto*& b : p.buffers) {
+    if (b) b->Release();
+    b = nullptr;
+  }
+  if (p.swapchain) p.swapchain->Release();
+  p.swapchain = nullptr;
+  p.hwnd = nullptr;
+  p.width = p.height = 0;
+}
 }  // namespace
+
+void D3D12CommandProcessor::NfscPreparePresent() {
+  auto& p = nfsc_present;
+  if (!p.want_change || p.failed) return;
+  p.want_change = false;
+  // Nothing may still use the old buffers.
+  AwaitAllQueueOperationsCompletion();
+  NfscReleasePresent();
+  if (!p.want_hwnd) return;
+  const ui::d3d12::D3D12Provider& provider = GetD3D12Provider();
+  DXGI_SWAP_CHAIN_DESC1 desc = {};
+  desc.Width = p.want_width;
+  desc.Height = p.want_height;
+  desc.Format = p.want_format;
+  desc.SampleDesc.Count = 1;
+  desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+  desc.BufferCount = 3;
+  desc.Scaling = DXGI_SCALING_STRETCH;
+  desc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+  desc.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
+  IDXGISwapChain1* swapchain1 = nullptr;
+  HRESULT hr = provider.GetDXGIFactory()->CreateSwapChainForHwnd(
+      provider.GetDirectQueue(), HWND(p.want_hwnd), &desc, nullptr, nullptr, &swapchain1);
+  if (FAILED(hr) || FAILED(swapchain1->QueryInterface(IID_PPV_ARGS(&p.swapchain)))) {
+    if (swapchain1) swapchain1->Release();
+    XELOGE("nfsc: creating the direct-present swap chain failed (0x{:08X}); frames are read back instead",
+           uint32_t(hr));
+    p.failed = true;
+    p.swapchain = nullptr;
+    return;
+  }
+  swapchain1->Release();
+  // Alt + Enter is the runtime's (borderless fullscreen), not DXGI's.
+  provider.GetDXGIFactory()->MakeWindowAssociation(HWND(p.want_hwnd), DXGI_MWA_NO_ALT_ENTER);
+  for (UINT i = 0; i < 3; ++i) {
+    if (FAILED(p.swapchain->GetBuffer(i, IID_PPV_ARGS(&p.buffers[i])))) {
+      XELOGE("nfsc: getting the direct-present back buffers failed; frames are read back instead");
+      NfscReleasePresent();
+      p.failed = true;
+      return;
+    }
+  }
+  p.hwnd = p.want_hwnd;
+  p.width = p.want_width;
+  p.height = p.want_height;
+  p.format = p.want_format;
+  XELOGI("nfsc: presenting directly, {}x{}, {}", p.width, p.height,
+         p.format == DXGI_FORMAT_B8G8R8A8_UNORM ? "BGRA" : "RGBA");
+}
+
+bool D3D12CommandProcessor::NfscRecordPresent(ID3D12Resource* texture, const D3D12_RESOURCE_DESC& desc,
+                                              bool swap_rb) {
+  auto& p = nfsc_present;
+  void* hwnd = nfsc_stats::present_hwnd.load();
+  if (!hwnd || p.failed) {
+    if (p.swapchain && !hwnd) {
+      p.want_hwnd = nullptr;
+      p.want_change = true;
+    }
+    return false;
+  }
+  DXGI_FORMAT format = swap_rb ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
+  uint32_t width = uint32_t(desc.Width), height = desc.Height;
+  if (!p.swapchain || p.hwnd != hwnd || p.width != width || p.height != height || p.format != format) {
+    p.want_hwnd = hwnd;
+    p.want_width = width;
+    p.want_height = height;
+    p.want_format = format;
+    p.want_change = true;
+    return false;
+  }
+  ID3D12Device* device = GetD3D12Provider().GetDevice();
+  D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint;
+  UINT rows;
+  UINT64 row_size, total;
+  device->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, &rows, &row_size, &total);
+  if (total > p.staging_size) {
+    // Only between frames: the old buffer may still be in use by the GPU.
+    if (p.staging) {
+      AwaitAllQueueOperationsCompletion();
+      p.staging->Release();
+    }
+    p.staging = nullptr;
+    p.staging_size = 0;
+    D3D12_RESOURCE_DESC buffer_desc;
+    ui::d3d12::util::FillBufferResourceDesc(buffer_desc, total, D3D12_RESOURCE_FLAG_NONE);
+    if (FAILED(device->CreateCommittedResource(&ui::d3d12::util::kHeapPropertiesDefault, D3D12_HEAP_FLAG_NONE,
+                                               &buffer_desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                               IID_PPV_ARGS(&p.staging)))) {
+      p.failed = true;
+      return false;
+    }
+    p.staging_size = total;
+  }
+  ID3D12Resource* back = p.buffers[p.swapchain->GetCurrentBackBufferIndex() % 3];
+  // Texture -> staging buffer.
+  PushTransitionBarrier(texture, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE);
+  SubmitBarriers();
+  D3D12_TEXTURE_COPY_LOCATION dst, src;
+  dst.pResource = p.staging;
+  dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+  dst.PlacedFootprint = footprint;
+  src.pResource = texture;
+  src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+  src.SubresourceIndex = 0;
+  deferred_command_list_.D3DCopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
+  PushTransitionBarrier(texture, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+  PushTransitionBarrier(p.staging, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
+  PushTransitionBarrier(back, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST);
+  SubmitBarriers();
+  // Staging buffer -> back buffer, the same bytes read in the back buffer's layout.
+  D3D12_TEXTURE_COPY_LOCATION dst2, src2;
+  dst2.pResource = back;
+  dst2.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+  dst2.SubresourceIndex = 0;
+  src2.pResource = p.staging;
+  src2.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+  src2.PlacedFootprint = footprint;
+  src2.PlacedFootprint.Footprint.Format = format;
+  deferred_command_list_.D3DCopyTextureRegion(&dst2, 0, 0, 0, &src2, nullptr);
+  PushTransitionBarrier(back, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT);
+  PushTransitionBarrier(p.staging, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+  SubmitBarriers();
+  p.present_after_submission = true;
+  return true;
+}
 
 void D3D12CommandProcessor::NfscCaptureSwapTexture() {
   if (!nfsc_stats::swap_output) return;
@@ -2288,6 +2450,27 @@ void D3D12CommandProcessor::NfscCaptureSwapTexture() {
       newest->buffer->Unmap(0, &write_range);
     }
   }
+  D3D12_SHADER_RESOURCE_VIEW_DESC srv_desc;
+  xenos::TextureFormat frontbuffer_format;
+  ID3D12Resource* texture = texture_cache_->RequestSwapTexture(srv_desc, frontbuffer_format);
+  if (!texture) return;
+  D3D12_RESOURCE_DESC desc = texture->GetDesc();
+  if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D) return;
+  // Direct presentation (8-bit RGBA swap textures only), with a read-back every few frames.
+  {
+    UINT m = srv_desc.Shader4ComponentMapping;
+    bool swap_rb =
+        D3D12_DECODE_SHADER_4_COMPONENT_MAPPING(0, m) == D3D12_SHADER_COMPONENT_MAPPING_FROM_MEMORY_COMPONENT_2 &&
+        D3D12_DECODE_SHADER_4_COMPONENT_MAPPING(2, m) == D3D12_SHADER_COMPONENT_MAPPING_FROM_MEMORY_COMPONENT_0;
+    bool presented = false;
+    if (!nfsc_stats::present_suspended.load() && srv_desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM)
+      presented = NfscRecordPresent(texture, desc, swap_rb);
+    else if (nfsc_present.swapchain && nfsc_stats::present_suspended.load())
+      nfsc_present.present_after_submission = false;
+    uint64_t frame = nfsc_present.frame++;
+    int interval = std::max(1, nfsc_stats::readback_interval.load());
+    if (presented && frame % uint64_t(interval) != 0) return;
+  }
   NfscSwapReadback* slot = nullptr;
   for (auto& candidate : nfsc_swap_readbacks) {
     if (!candidate.pending) {
@@ -2296,12 +2479,6 @@ void D3D12CommandProcessor::NfscCaptureSwapTexture() {
     }
   }
   if (!slot) return;
-  D3D12_SHADER_RESOURCE_VIEW_DESC srv_desc;
-  xenos::TextureFormat frontbuffer_format;
-  ID3D12Resource* texture = texture_cache_->RequestSwapTexture(srv_desc, frontbuffer_format);
-  if (!texture) return;
-  D3D12_RESOURCE_DESC desc = texture->GetDesc();
-  if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D) return;
   ID3D12Device* device = GetD3D12Provider().GetDevice();
   D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint;
   UINT rows;
@@ -2359,9 +2536,20 @@ void D3D12CommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
   if (!presenter) {
     // nfsc: no presenter (the runtime shows the front buffer itself), but the frame must still end,
     // or the per-frame pools (constant buffers, descriptors) are never reclaimed.
+    NfscPreparePresent();
     if (BeginSubmission(true)) {
       NfscCaptureSwapTexture();
       EndSubmission(true);
+      if (nfsc_present.present_after_submission && nfsc_present.swapchain) {
+        nfsc_present.present_after_submission = false;
+        HRESULT hr = nfsc_present.swapchain->Present(0, 0);
+        if (FAILED(hr)) {
+          XELOGE("nfsc: Present failed (0x{:08X}); frames are read back instead", uint32_t(hr));
+          nfsc_present.failed = true;
+        } else {
+          nfsc_stats::presented_frames++;
+        }
+      }
     }
     return;
   }
