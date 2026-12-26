@@ -131,7 +131,7 @@ namespace
     void hexLog(const char* what, uint32_t id, const uint8_t* p, int n)
     {
         static int logged = 0;
-        if (logged++ > 400 || n <= 0) return;
+        if (logged++ > 3000 || n <= 0) return;
         std::string text;
         for (int i = 0; i < n && i < 160; i++) text += (p[i] >= 32 && p[i] < 127) ? char(p[i]) : '.';
         log("net: %s socket 0x%X: %d bytes \"%s\"", what, id, n, text.c_str());

@@ -248,7 +248,7 @@ namespace nfsc::ea
             {
                 const char* tbl = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
                 const char* p = std::strchr(tbl, ch);
-                if (!p || !ch) { if (ch == '%' ) break; continue; }
+                if (!p || !ch) continue;
                 val = (val << 6) + int(p - tbl);
                 bits += 6;
                 if (bits >= 0) { out += char((val >> bits) & 0xFF); bits -= 8; }
@@ -277,11 +277,16 @@ namespace nfsc::ea
                     if ((flagsTxn >> 24) == 0xB0 && !get(f, "data").empty())
                     {
                         // A message too big for one packet: base64 pieces of the whole ("size" = total bytes).
-                        big += base64(get(f, "data"));
+                        // The pieces are cut from one base64 text, so join them before decoding; '=' may come
+                        // escaped as %3d.
+                        std::string piece = get(f, "data");
+                        for (size_t q; (q = piece.find("%3d")) != std::string::npos;) piece.replace(q, 3, "=");
+                        big += piece;
                         size_t total = std::strtoul(get(f, "size").c_str(), nullptr, 10);
-                        if (big.size() < total) { buf.erase(buf.begin(), buf.begin() + len); continue; }
-                        f = parse(big.data(), big.size());
+                        if (big.size() * 3 / 4 < total) { buf.erase(buf.begin(), buf.begin() + len); continue; }
+                        std::string whole = base64(big);
                         big.clear();
+                        f = parse(whole.data(), whole.size());
                         flagsTxn = 0x80000000u | (flagsTxn & 0xFFFFFF);
                     }
                     std::string shown = text(f);
