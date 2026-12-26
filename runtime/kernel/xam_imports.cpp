@@ -48,19 +48,20 @@ namespace
     {
         uint16_t buttons = 0;
         uint8_t leftTrigger = 0, rightTrigger = 0;
-        int16_t lx = 0, ly = 0;
+        int16_t lx = 0, ly = 0, rx = 0, ry = 0;
         bool operator==(const Pad& o) const
         {
-            return buttons == o.buttons && leftTrigger == o.leftTrigger && rightTrigger == o.rightTrigger && lx == o.lx && ly == o.ly;
+            return buttons == o.buttons && leftTrigger == o.leftTrigger && rightTrigger == o.rightTrigger && lx == o.lx &&
+                   ly == o.ly && rx == o.rx && ry == o.ry;
         }
     };
 
     // NFSC_AUTO_INPUT="start@20,a@30,down@31": press a button at each time (seconds after start). A press
     // is held for at least 0.2 s and until the game has read the controller 4 times during it, so a game
     // slowed down by the software renderer still sees it.
-    // Also gas, brake (triggers) and steerleft, steerright (left stick), and "+seconds" to hold a press
+    // Also gas, brake (triggers) and steerleft, steerright (left stick), lookleft, lookright (right stick), and "+seconds" to hold a press
     // for that long: "gas@300+20".
-    enum class PressKind { Button, Gas, Brake, SteerLeft, SteerRight };
+    enum class PressKind { Button, Gas, Brake, SteerLeft, SteerRight, LookLeft, LookRight };
     struct Press { uint16_t button; double at; int reads = 0; bool done = false; PressKind kind = PressKind::Button; double hold = 0; };
     std::vector<Press>& autoPresses()
     {
@@ -86,7 +87,8 @@ namespace
                     for (auto& n : names)
                         if (name == n.name) { Press p{ n.bit, when }; p.hold = hold; out.push_back(p); }
                     struct { const char* name; PressKind kind; } analog[] = {
-                        {"gas", PressKind::Gas}, {"brake", PressKind::Brake}, {"steerleft", PressKind::SteerLeft}, {"steerright", PressKind::SteerRight} };
+                        {"gas", PressKind::Gas}, {"brake", PressKind::Brake}, {"steerleft", PressKind::SteerLeft}, {"steerright", PressKind::SteerRight},
+                        {"lookleft", PressKind::LookLeft}, {"lookright", PressKind::LookRight} };
                     for (auto& a : analog)
                         if (name == a.name) { Press p{ 0, when }; p.kind = a.kind; p.hold = hold; out.push_back(p); }
                 }
@@ -122,13 +124,16 @@ namespace
                 case PressKind::Brake: pad.leftTrigger = 255; break;
                 case PressKind::SteerLeft: pad.lx = -32767; break;
                 case PressKind::SteerRight: pad.lx = 32767; break;
+                case PressKind::LookLeft: pad.rx = -32767; break;
+                case PressKind::LookRight: pad.rx = 32767; break;
                 }
                 if (++p.reads >= 4 && now >= p.at + std::max(0.2, p.hold)) p.done = true;
             }
         }
 #if defined(_WIN32)
         // Keyboard: arrows = d-pad, Enter = Start, Esc/Backspace = Back, Space = A, Ctrl = B, X = X, Y = Y,
-        // Q/E = shoulder buttons, W/S = accelerate/brake (triggers), A/D = steer (left stick).
+        // Q/E = shoulder buttons, W/S = accelerate/brake (triggers), A/D = steer (left stick),
+        // I/J/K/L = right stick (the camera: photo mode's rotate, looking around).
         auto down = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
         if (down(VK_UP)) pad.buttons |= kUp;
         if (down(VK_DOWN)) pad.buttons |= kDown;
@@ -146,6 +151,10 @@ namespace
         if (down('S')) pad.leftTrigger = 255;
         if (down('A')) pad.lx = -32767;
         if (down('D')) pad.lx = 32767;
+        if (down('J')) pad.rx = -32767;
+        if (down('L')) pad.rx = 32767;
+        if (down('I')) pad.ry = 32767;
+        if (down('K')) pad.ry = -32767;
         // A controller on the PC (XInput, the first one connected), on top of the keyboard.
         {
             static auto getState = [] {
@@ -164,6 +173,8 @@ namespace
                     pad.rightTrigger = std::max(pad.rightTrigger, g.bRightTrigger);
                     if (std::abs(g.sThumbLX) > XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE) pad.lx = g.sThumbLX;
                     if (std::abs(g.sThumbLY) > XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE) pad.ly = g.sThumbLY;
+                    if (std::abs(g.sThumbRX) > XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE) pad.rx = g.sThumbRX;
+                    if (std::abs(g.sThumbRY) > XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE) pad.ry = g.sThumbRY;
                     break;
                 }
         }
@@ -182,7 +193,7 @@ namespace
         if (nfsc::videomenu::FilterPad(pad.buttons, pad.lx, pad.ly, down(VK_F10)))
         {
             pad.buttons = 0;
-            pad.lx = pad.ly = 0;
+            pad.lx = pad.ly = pad.rx = pad.ry = 0;
             pad.leftTrigger = pad.rightTrigger = 0;
         }
 #endif
@@ -251,6 +262,8 @@ PPC_FUNC(__imp__XamInputGetState)
         *guest::ptr<uint8_t>(out + 7) = pad.rightTrigger;
         store16(out + 8, uint16_t(pad.lx));
         store16(out + 10, uint16_t(pad.ly));
+        store16(out + 12, uint16_t(pad.rx));
+        store16(out + 14, uint16_t(pad.ry));
     }
     ctx.r3.u64 = kErrorSuccess;
 }
