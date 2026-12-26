@@ -8,3 +8,4 @@ NFSC_SHOT_TIMES=180,300,380
 NFSC_CONTENT_DIR=C:\Users\thetr\Downloads\Need for Speed - Carbon (USA) (En,Es)\nfsc-test-content
 NFSC_LOCK_LOG_MS=10
 NFSC_RESOLUTION_SCALE=2
+NFSC_NO_DISPLAY=1

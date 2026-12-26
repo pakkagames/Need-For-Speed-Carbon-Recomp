@@ -205,7 +205,8 @@ namespace nfsc::gpu::d3d12
         gMemory = std::make_unique<xe::Memory>(guest::base(), std::getenv("NFSC_GPU_PROTECTED_VIEW") ? nullptr : nfsc::HostPhysicalView());
         gProcessor = std::make_unique<xe::cpu::Processor>(gMemory.get());
         gKernel = std::make_unique<xe::kernel::KernelState>(gMemory.get(), onInterrupt, nullptr);
-        if (!std::getenv("NFSC_GUEST_FRONTBUFFER"))
+        // NFSC_NO_DISPLAY=1 (a test): no swap readback and nothing shown, to measure the display path.
+        if (!std::getenv("NFSC_GUEST_FRONTBUFFER") && !std::getenv("NFSC_NO_DISPLAY"))
             xe::nfsc_stats::swap_output = [](const void* data, uint32_t width, uint32_t height, uint32_t pitch,
                                              uint32_t format) { queueHostFrame(data, width, height, pitch, format); };
         gGraphics = std::make_unique<xe::gpu::d3d12::D3D12GraphicsSystem>();
