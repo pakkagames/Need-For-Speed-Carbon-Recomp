@@ -164,3 +164,10 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   test-content\ (NFSC_CONTENT_DIR and NFSC_SETTINGS_FILE of test runs), old\ (old logs, frames, Xenia files: deletable).
 - The build script sets those test paths itself; run-env.txt no longer carries them.
 - The runtime writes frame files only when NFSC_FRAMES_DIR is set (tests). Photos are PNG (WIC), "NFS Carbon <date time>.png".
+
+### Rumble and 120 FPS (2026-12-26)
+- XamInputSetState forwards the game's XINPUT_VIBRATION (two big-endian u16 at r5) to XInputSetState on the
+  controller XamInputGetState last found (gXInputUser); zeroed at exit. Log: "rumble: L / R (...)", first three.
+  Verified the game sends values (22615/0 in a wall scrape); not yet felt on a real controller.
+- fps_cap 120 (settings, menu, NFSC_FPS_CAP for tests). With no NFSC_FPS_LIMIT the cap alone sets the vblank rate.
+  Game time is delta-based (KeQueryPerformanceFrequency once per frame). 1440p free roam: about 85-90 fps.

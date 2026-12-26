@@ -140,3 +140,6 @@ Cutscenes (WMV videos) play at 30 fps like the console; the game goes back to 60
   its time goes to write faults on GPU-watched memory.
 - **Memory:** the graphics driver's slow growth (about 1 MB a minute).
 - **Online modes:** Xbox Live features are stubs that report "offline".
+
+Controller rumble: the game's vibration is passed on to the PC controller (turn it off with the game's own vibration
+setting, or NFSC_RUMBLE=0). Options > Video > Advanced > Frame rate also offers 120 FPS for high-refresh displays.
