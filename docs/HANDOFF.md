@@ -191,3 +191,16 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
 - Needed for online: XGI sessions (XSessionCreate/Search/Join... via XMsg 0xFB), XLiveBase (0xFC), real XNet
   UDP/TCP sockets with XNADDR <-> IP mapping, QoS, and a matchmaking server of our own (Xenia Canary
   Netplay and its Xenia-WebServices REST server do the same for Xenia and are the reference).
+- Progress (2026-12-26 evening). Test env for online: NFSC_NET_PROBE=1 NFSC_XNADDR=E6 NFSC_DNS_OVERRIDE=127.0.0.1
+  NFSC_EA_LOCAL_SERVER=18220 NFSC_EA_SERVICE=127.0.0.1:18220; route: 5 rights from Career to QUICK MATCH, then A, and
+  no more presses (A on "Connecting to EA Nation..." is Cancel).
+- The game talks FESL (SDK 2.9.5.1, clientString nfs-360) to 18220, Theater to theaterPort, messenger to messengerPort.
+  Working: fsys Hello/MemCheck, acct GetUserIdsByXuids (needs "userIds.{<xuid>}.userId", else it offers account
+  creation, which needs Xbox Live billing), acct XBL360Login, fsys GetPingSites, Theater CONN/USER, messenger
+  AUTH/RGET. After Theater LLST the game closes all three connections and goes back to the main menu without a
+  message: the next thing to find. Quick Match is the FESL "pnow" (PlayNow) service in the SDK (resultType
+  CREATE/LIST/JOIN/NOSERVER/NOMATCH, props.{games}, props.{reservation}); it never got that far yet.
+- Theater message types in the game: KEEP LLST CONN RDAT HGAM KGAM LDAT RGAM UPLA HTSN USER UGAM ECNL ABUS GRST HACK
+  PCNT EGAM PDAT EGRS DISC HXFR GREM HLST GLST HTRS PING PLVT GDET GDAT PENT RESV CGAM HMRQ QLEN HOMG EGRQ RCLM KICK
+  UBRA HTFN RLST EGEG UGDE.
+- Everyone has XUID 0xE000000000000001 and gamertag "Player" for now; online needs one per player.
