@@ -9,3 +9,4 @@ NFSC_CONTENT_DIR=C:\Users\thetr\Downloads\Need for Speed - Carbon (USA) (En,Es)\
 NFSC_SETTINGS_FILE=C:\Users\thetr\Downloads\Need for Speed - Carbon (USA) (En,Es)\nfsc-test-content\settings.ini
 NFSC_LOCK_LOG_MS=10
 NFSC_RESOLUTION_SCALE=3
+NFSC_READBACK_INTERVAL=15

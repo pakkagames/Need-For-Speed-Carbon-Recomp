@@ -205,6 +205,10 @@ namespace nfsc::gpu::d3d12
         gMemory = std::make_unique<xe::Memory>(guest::base(), std::getenv("NFSC_GPU_PROTECTED_VIEW") ? nullptr : nfsc::HostPhysicalView());
         gProcessor = std::make_unique<xe::cpu::Processor>(gMemory.get());
         gKernel = std::make_unique<xe::kernel::KernelState>(gMemory.get(), onInterrupt, nullptr);
+        // While Xenia presents directly, a frame is still read back every NFSC_READBACK_INTERVAL frames
+        // (default 4: menu detection, screenshots, photos).
+        if (const char* e = std::getenv("NFSC_READBACK_INTERVAL"); e && std::atoi(e) > 0)
+            xe::nfsc_stats::readback_interval = std::atoi(e);
         // NFSC_NO_DISPLAY=1 (a test): no swap readback and nothing shown, to measure the display path.
         if (!std::getenv("NFSC_GUEST_FRONTBUFFER") && !std::getenv("NFSC_NO_DISPLAY"))
             xe::nfsc_stats::swap_output = [](const void* data, uint32_t width, uint32_t height, uint32_t pitch,
