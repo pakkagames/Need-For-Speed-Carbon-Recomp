@@ -84,7 +84,9 @@ PPC_FUNC(__imp__NetDll_XNetGetEthernetLinkStatus)
 {
     NFSC_IMPORT_CALL(NetDll_XNetGetEthernetLinkStatus);
     kernel::NoteCaller("XNetGetEthernetLinkStatus", uint32_t(ctx.lr), 0);
-    ctx.r3.u64 = 0;
+    // NFSC_NET_PROBE=1 (online work): a cable at 100 Mbit full duplex.
+    static const bool probe = [] { const char* e = std::getenv("NFSC_NET_PROBE"); return e && *e == '1'; }();
+    ctx.r3.u64 = probe ? 0x1 | 0x4 | 0x10 : 0;
 }
 
 // DWORD WSAWaitForMultipleEvents(DWORD Caller, DWORD Count, HANDLE* Events, BOOL WaitAll, DWORD Timeout,

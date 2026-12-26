@@ -408,7 +408,9 @@ PPC_FUNC(__imp__XamUserGetSigninState)
 {
     NFSC_IMPORT_CALL(XamUserGetSigninState);
     kernel::NoteCaller("XamUserGetSigninState", uint32_t(ctx.lr), ctx.r3.u32);
-    ctx.r3.u64 = ctx.r3.u32 == 0 ? 1 : 0;
+    // NFSC_NET_PROBE=1 (online work): signed in to Xbox Live (2).
+    static const bool probe = [] { const char* e = std::getenv("NFSC_NET_PROBE"); return e && *e == '1'; }();
+    ctx.r3.u64 = ctx.r3.u32 == 0 ? (probe ? 2 : 1) : 0;
 }
 
 // XamUserGetXUID(user, type, XUID* out)
@@ -638,7 +640,7 @@ PPC_FUNC(__imp__XMsgStartIORequestEx)
     NFSC_IMPORT_CALL(XMsgStartIORequestEx);
     guest::setBase(base);
     static int logged = 0;
-    if (logged++ < 20)
+    if (logged++ < 200)
         log("xmsg: async request to app 0x%08X, message 0x%08X, buffer 0x%08X (%u bytes)", ctx.r3.u32, ctx.r4.u32,
             ctx.r6.u32, ctx.r7.u32);
     ctx.r3.u64 = completeOverlapped(ctx.r5.u32, kErrorSuccess);
@@ -650,7 +652,7 @@ PPC_FUNC(__imp__XMsgStartIORequest)
     NFSC_IMPORT_CALL(XMsgStartIORequest);
     guest::setBase(base);
     static int logged = 0;
-    if (logged++ < 20)
+    if (logged++ < 200)
         log("xmsg: async request to app 0x%08X, message 0x%08X, buffer 0x%08X (%u bytes)", ctx.r3.u32, ctx.r4.u32,
             ctx.r6.u32, ctx.r7.u32);
     ctx.r3.u64 = completeOverlapped(ctx.r5.u32, kErrorSuccess);
@@ -661,7 +663,7 @@ PPC_FUNC(__imp__XMsgInProcessCall)
 {
     NFSC_IMPORT_CALL(XMsgInProcessCall);
     static int logged = 0;
-    if (logged++ < 20) log("xmsg: call to app 0x%08X, message 0x%08X", ctx.r3.u32, ctx.r4.u32);
+    if (logged++ < 200) log("xmsg: call to app 0x%08X, message 0x%08X", ctx.r3.u32, ctx.r4.u32);
     guest::setBase(base);
     // XMP (app 0xFA) 0x7001B = XMPGetPlaybackController: Param1 -> { client, controller*, locked* }.
     // Report that the game controls music playback and that it is not locked (as Xenia does).

@@ -181,3 +181,13 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   (the game enumerates type 2 on device 0 at boot). Reader tested on Linux against generated packages
   (consecutive and chained files, more than 0xAA blocks); not yet with a real package.
 - Only the user's own packages: there is no unlock without them (the user asked; paid content stays paid).
+
+### Online (started 2026-12-26)
+- Main menu: ... QUICK RACE, CUSTOM MATCH, QUICK MATCH (Xbox Live modes); no System Link entry seen.
+- NFSC_NET_PROBE=1 (+ NFSC_XNADDR=E6): cable up and user 0 signed in to Live (state 2). The game then
+  sends XMsg app 0xFB (XGI) 0x000B0006 (XUserSetContext, 24 bytes) and crashes about 75 s in on guest
+  thread 33: write to guest 0x18 in sub_82A83880+0x3B2 (r31=0x18, null base), from sub_82937B00+0x35B,
+  sub_8294CE80. Something Live-side the game expected to be filled (an XGI/XLiveBase reply) is null.
+- Needed for online: XGI sessions (XSessionCreate/Search/Join... via XMsg 0xFB), XLiveBase (0xFC), real XNet
+  UDP/TCP sockets with XNADDR <-> IP mapping, QoS, and a matchmaking server of our own (Xenia Canary
+  Netplay and its Xenia-WebServices REST server do the same for Xenia and are the reference).
