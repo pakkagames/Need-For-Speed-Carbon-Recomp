@@ -204,3 +204,8 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   PCNT EGAM PDAT EGRS DISC HXFR GREM HLST GLST HTRS PING PLVT GDET GDAT PENT RESV CGAM HMRQ QLEN HOMG EGRQ RCLM KICK
   UBRA HTFN RLST EGEG UGDE.
 - Everyone has XUID 0xE000000000000001 and gamertag "Player" for now; online needs one per player.
+- The disconnect after LLST is not about LLST (holding its answer 8 s changes nothing). Just before it the game makes
+  XLiveBase (app 0xFC) calls 0x58004, 0x58020 (friends enumerate in Xenia's notes), 0x58004, 0x58037, each with a
+  0x1E28-byte buffer and the same 0x82B9A070 pointer, then cancels an overlapped (XMsgCancelIORequest from
+  sub_82A9CAD8, callers sub_829CFE70 / sub_82A305D8 / sub_82A30BE0 / sub_82A3E958) and closes all EA connections.
+  Next: answer 0x58020/0x58037 properly (empty lists that complete) and find which overlapped it gave up on.
