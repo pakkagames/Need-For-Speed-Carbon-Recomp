@@ -113,3 +113,20 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   each whole-region invalidation is expensive and the region is re-watched piece by piece right away, so guest1's fault time
   went 0.8 -> 1.9 s per 10 s and free roam fell to 51 fps. Don't retry that shape. A better idea, if any: make the caches
   treat those regions as always dirty (don't re-watch them) instead of invalidating more.
+
+### Graphics settings page (2026-12-26)
+- Options > Video (the game's own page, Brightness only) shows an extra "(X) Advanced" prompt; X (or F10 anywhere) opens
+  *VIDEO ADVANCED* (render/video_menu.cpp), drawn over the game with GDI in the style of its option pages (star, dotted
+  title bar, yellow selection and arrows, Bahnschrift condensed). While open, the game gets no input (xam_imports.cpp readPad
+  -> videomenu::FilterPad); buttons held at close are kept from the game until released.
+- The game's Video page is recognised from the picture: a white-pixel template of its "VIDEO" title at (410,118) of 1280x720,
+  under 6% mismatch (all FE packages, FeOptionsScreen.fng etc., stay loaded, so memory doesn't tell which page is up).
+- Settings (render/settings.cpp, nfsc-data/settings.ini): resolution_scale 1-3 -> Xenia draw_resolution_scale_x/y and
+  anisotropic -1..5 -> anisotropic_override, both read at GPU start (NFSC_RESOLUTION_SCALE overrides); fps_cap 30/60 -> Xenia's
+  frame limiter each vblank (nfsc_fps_cap); fullscreen (borderless, Alt+Enter) and sharp/smooth scaling in render/window.cpp,
+  which now also letterboxes to keep 16:9.
+- Shots: ui_SSS.bmp is the shown picture with the page drawn on it (when it draws).
+- Frames are now shown by a "present" thread: Xenia's command thread only copies the readback (gpu_d3d12.cpp queueHostFrame).
+  1440p free roam: 30 fps before, 50 after, 58.7 with no display at all (NFSC_NO_DISPLAY=1), so the GPU is fine (RTX 4060 Ti)
+  and the CPU display path (readback copy, conversion, GDI scaling) costs the rest. Next: present through a DXGI swap chain from
+  the swap texture (no readback), keeping the GDI path for when the menu is drawn.
