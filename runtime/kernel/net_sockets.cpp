@@ -818,4 +818,55 @@ PPC_FUNC(__imp__NetDll_XNetInAddrToServer)
 // XNetGetConnectStatus(caller, IN_ADDR): XNET_CONNECT_STATUS_CONNECTED.
 PPC_FUNC(__imp__NetDll_XNetGetConnectStatus) { NET_ENTRY(NetDll_XNetGetConnectStatus); ctx.r3.u64 = 2; }
 PPC_FUNC(__imp__NetDll_XNetConnect) { NET_ENTRY(NetDll_XNetConnect); ctx.r3.u64 = 0; }
+
+// ---- QoS: every probe answered at once, 20 ms, 10 Mbit/s each way. ----
+// XNQOS: u32 count, u32 pending, then XNQOSINFO[count] (24 bytes: u8 flags, u8 reserved, u16 probes sent,
+// u16 probes received, u16 data size, u32 data pointer, u16 min RTT, u16 median RTT, u32 up bps, u32 down bps).
+namespace
+{
+    uint32_t makeQos(uint32_t count)
+    {
+        uint32_t x = kernel::AllocateObject(8 + 24 * std::max<uint32_t>(count, 1));
+        std::memset(guest::ptr<uint8_t>(x), 0, 8 + 24 * std::max<uint32_t>(count, 1));
+        guest::store32(x, count);
+        for (uint32_t i = 0; i < count; i++)
+        {
+            uint32_t e = x + 8 + i * 24;
+            *guest::ptr<uint8_t>(e) = 0x01 | 0x02;  // XNET_XNQOSINFO_COMPLETE | TARGET_CONTACTED
+            *guest::ptr<uint16_t>(e + 2) = __builtin_bswap16(4);
+            *guest::ptr<uint16_t>(e + 4) = __builtin_bswap16(4);
+            *guest::ptr<uint16_t>(e + 12) = __builtin_bswap16(20);
+            *guest::ptr<uint16_t>(e + 14) = __builtin_bswap16(20);
+            guest::store32(e + 16, 10000000);
+            guest::store32(e + 20, 10000000);
+        }
+        return x;
+    }
+    void signalEvent(uint32_t handle)
+    {
+        if (handle) if (auto o = kernel::ResolveHandle(handle)) kernel::Signal(*o, 1);
+    }
+}
+// XNetQosServiceLookup(caller, flags, event, XNQOS** out)
+PPC_FUNC(__imp__NetDll_XNetQosServiceLookup)
+{
+    NET_ENTRY(NetDll_XNetQosServiceLookup);
+    if (ctx.r6.u32) guest::store32(ctx.r6.u32, makeQos(1));
+    signalEvent(ctx.r5.u32);
+    ctx.r3.u64 = 0;
+}
+// XNetQosLookup(caller, cxna, apxna, apxnkid, apxnkey, cina, aina, adwServiceId, [stack] probes, bps, flags,
+// event, XNQOS** out)
+PPC_FUNC(__imp__NetDll_XNetQosLookup)
+{
+    NET_ENTRY(NetDll_XNetQosLookup);
+    uint32_t count = ctx.r4.u32 + ctx.r8.u32, out = guest::load32(ctx.r1.u32 + 0x74);
+    log("net: QoS lookup of %u peers and %u servers", ctx.r4.u32, ctx.r8.u32);
+    if (out) guest::store32(out, makeQos(count));
+    signalEvent(guest::load32(ctx.r1.u32 + 0x6C));
+    ctx.r3.u64 = 0;
+}
+PPC_FUNC(__imp__NetDll_XNetQosListen) { NET_ENTRY(NetDll_XNetQosListen); ctx.r3.u64 = 0; }
+PPC_FUNC(__imp__NetDll_XNetQosRelease) { NET_ENTRY(NetDll_XNetQosRelease); ctx.r3.u64 = 0; }
+PPC_FUNC(__imp__NetDll_XNetQosGetListenStats) { NET_ENTRY(NetDll_XNetQosGetListenStats); ctx.r3.u64 = 0; }
 #endif
