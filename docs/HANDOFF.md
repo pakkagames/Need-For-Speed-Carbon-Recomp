@@ -146,3 +146,8 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
 - Right stick (2026-12-26): the pad reader never passed the right stick (XINPUT_STATE +12/+14), so photo mode's Rotate Camera
   did nothing. Now from XInput (with its dead zone), I/J/K/L on the keyboard, and lookleft/lookright script presses.
   Checked in photo mode: the camera turns.
+- Post-processing (2026-12-26): direct present now runs Xenia's own apply-gamma compute pass (the game's 256-entry or PWL
+  ramp, as Xenia's presenter does; our path had skipped it) and optionally FXAA / FXAA extreme (nfsc_stats::fxaa, from
+  the Anti-aliasing setting, applies at once) into a 10-bit output texture, copied to an R10G10B10A2 swap chain. The
+  readback of presented frames is taken from that output (DXGI format 24), so shots show the final picture.
+  1440p + FXAA: 59.9 fps median. Menu frames (GDI path) are still the raw swap texture.
