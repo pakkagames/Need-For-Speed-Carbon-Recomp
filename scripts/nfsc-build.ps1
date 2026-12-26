@@ -5,7 +5,9 @@ $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [En
 foreach ($name in "INCLUDE", "LIB", "LIBPATH", "EXTERNAL_INCLUDE") { Remove-Item "env:$name" -ErrorAction SilentlyContinue }
 # NFS Carbon recomp: set up, build and test on this PC.
 #
-# Steps (each logged to nfsc-build.log; nfsc-build-status.txt shows the current step):
+# Lives in the game folder's dev\ folder (logs in dev\logs); the build folders it uses (tools, nfsc-src,
+# nfsc-recomp) stay in the game folder itself, hidden, because CMake keeps their full paths.
+# Steps (each logged to dev\logs\nfsc-build.log; dev\logs\nfsc-build-status.txt shows the current step):
 #   1. Download LLVM (portable, from LLVM's official GitHub releases) into tools\llvm, if not there yet
 #   2. Unpack the project source (nfsc-src.zip, the repo's files) into nfsc-src\ and clone the public
 #      XenonRecomp into it at the commit the repo pins
@@ -17,19 +19,22 @@ foreach ($name in "INCLUDE", "LIB", "LIBPATH", "EXTERNAL_INCLUDE") { Remove-Item
 
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
-$Root = Split-Path -Parent $MyInvocation.MyCommand.Path
-$Log = Join-Path $Root "nfsc-build.log"
-$Status = Join-Path $Root "nfsc-build-status.txt"
+$Dev = Split-Path -Parent $MyInvocation.MyCommand.Path
+$Root = Split-Path -Parent $Dev
+$Logs = Join-Path $Dev "logs"
+New-Item -ItemType Directory -Force -Path $Logs | Out-Null
+$Log = Join-Path $Logs "nfsc-build.log"
+$Status = Join-Path $Logs "nfsc-build-status.txt"
 $Tools = Join-Path $Root "tools"
 $Repo = Join-Path $Root "nfsc-src"
-$SourceZip = Join-Path $Root "nfsc-src.zip"
+$SourceZip = Join-Path $Dev "nfsc-src.zip"
 $XenonRecompCommit = "ddd128bcca99fe8bfbb99bea583c972351fa6ace"
 # Never let git or its credential manager wait for a sign-in; everything cloned here is public.
 $env:GIT_TERMINAL_PROMPT = "0"
 $env:GCM_INTERACTIVE = "never"
 $GameDir = Join-Path $Root "nfsc-recomp\Need for Speed - Carbon (USA) (En,Es)"
 $Xex = Join-Path $GameDir "default.xex"
-Start-Transcript -Path (Join-Path $Root "nfsc-build-transcript.log") -Force | Out-Null
+Start-Transcript -Path (Join-Path $Logs "nfsc-build-transcript.log") -Force | Out-Null
 
 "" | Set-Content $Log
 function Step($text) {
@@ -129,7 +134,7 @@ try {
 
     # ---- 2. Source ----
     Step "2/6 Unpacking the project source"
-    if (-not (Test-Path $SourceZip)) { throw "nfsc-src.zip not found next to this script" }
+    if (-not (Test-Path $SourceZip)) { throw "nfsc-src.zip not found in $Dev" }
     Expand-Archive -Path $SourceZip -DestinationPath $Repo -Force
     # NFSC_XENIA=1 in run-env.txt: run the game in Xenia Canary instead (for comparing behaviour).
     $runEnvFile = Join-Path $Repo "run-env.txt"
@@ -218,7 +223,7 @@ try {
     # Its errors go to nfsc-d3d12-build.log and do not stop the run; NFSC_D3D12_ONLY=1 skips the game run.
     if ((Test-Path $runEnvFile) -and (Select-String -Path $runEnvFile -Pattern '^\s*NFSC_BUILD_D3D12=1' -Quiet)) {
         Step "5b Building the Direct3D 12 renderer (xenia_d3d12)"
-        $d3dLog = Join-Path $Root "nfsc-d3d12-build.log"
+        $d3dLog = Join-Path $Logs "nfsc-d3d12-build.log"
         $ErrorActionPreference = "Continue"
         & ninja -C $build -k 0 xenia_d3d12 2>&1 | Out-File -FilePath $d3dLog -Encoding utf8
         $d3dCode = $LASTEXITCODE
@@ -236,20 +241,25 @@ try {
     Step "6/6 Running nfsc.exe (90 s, or NFSC_RUN_SECONDS from run-env.txt)"
     $env:NFSC_GAME_DIR = $GameDir
     $env:NFSC_DATA_DIR = Join-Path $Root "nfsc-data"
+    # Test runs keep their own screenshots, saves and settings in dev\ (run-env.txt can still override).
+    $env:NFSC_FRAMES_DIR = Join-Path $Dev "test-frames"
+    $env:NFSC_PHOTO_DIR = Join-Path $Dev "test-frames"
+    $env:NFSC_CONTENT_DIR = Join-Path $Dev "test-content"
+    $env:NFSC_SETTINGS_FILE = Join-Path $Dev "test-content\settings.ini"
     $env:NFSC_GPU_DEBUG = "1"
     $env:NFSC_MEM_DEBUG = "1"
     # The disc image, if it sits next to this script: files missing from the extracted folder are read from it.
     $iso = Get-ChildItem -Path $Root -Filter *.iso -File -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($iso) { $env:NFSC_ISO = $iso.FullName }
     # Extra settings for this run, from the source zip (KEY=VALUE per line).
-    $runEnv = Join-Path $Root "nfsc-src\run-env.txt"
+    $runEnv = Join-Path $Repo "run-env.txt"
     if (Test-Path $runEnv) {
         foreach ($line in Get-Content $runEnv) {
             if ($line -match '^\s*([A-Za-z_][A-Za-z0-9_]*)=(.*)$') { Set-Item "env:$($Matches[1])" $Matches[2].Trim() }
         }
     }
-    $runLog = Join-Path $Root "nfsc-run.log"
-    $runErr = Join-Path $Root "nfsc-run-stderr.log"
+    $runLog = Join-Path $Logs "nfsc-run.log"
+    $runErr = Join-Path $Logs "nfsc-run-stderr.log"
     $p = Start-Process -FilePath (Join-Path $build "nfsc.exe") -ArgumentList "`"$Xex`"" -RedirectStandardOutput $runLog `
                        -RedirectStandardError $runErr -PassThru -NoNewWindow
     $null = $p.Handle  # keep the handle open, so the exit code can still be read after the process ends
@@ -269,6 +279,6 @@ try {
 }
 Stop-Transcript | Out-Null
 if (-not $NoPause) {
-    Write-Host "`nFinished. See nfsc-build.log. This window closes in 30 seconds."
+    Write-Host "`nFinished. See dev\logs\nfsc-build.log. This window closes in 30 seconds."
     Start-Sleep -Seconds 30
 }

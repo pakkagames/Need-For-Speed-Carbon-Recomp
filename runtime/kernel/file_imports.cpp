@@ -385,6 +385,16 @@ namespace
 namespace nfsc::files
 {
     std::filesystem::path DataDir() { return gDataDir; }
+    std::filesystem::path FramesDir()
+    {
+        const char* e = std::getenv("NFSC_FRAMES_DIR");
+        return e && *e ? std::filesystem::path(e) : std::filesystem::path();
+    }
+    std::filesystem::path PhotosDir()
+    {
+        const char* e = std::getenv("NFSC_PHOTO_DIR");
+        return e && *e ? std::filesystem::path(e) : gDataDir / "photos";
+    }
 
     void Mount(const std::string& name, const std::filesystem::path& folder)
     {

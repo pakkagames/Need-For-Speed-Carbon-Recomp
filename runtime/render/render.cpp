@@ -30,6 +30,14 @@
 #include <unordered_map>
 #include <vector>
 #include <cstdio>
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#include <wincodec.h>
+#pragma comment(lib, "windowscodecs.lib")
+#pragma comment(lib, "ole32.lib")
+#endif
 #include <ctime>
 #include <filesystem>
 
@@ -170,8 +178,56 @@ namespace nfsc::render
         int gCaptureIndex = 0;
         uint64_t gCaptureLastDraws = 0;
 
+#if defined(_WIN32)
+    // A PNG through Windows' own encoder (WIC); rgba is 0xAABBGGRR. Returns false if it couldn't.
+    bool writePng(const std::filesystem::path& path, const uint32_t* rgba, uint32_t width, uint32_t height)
+    {
+        HRESULT init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        bool ok = false;
+        IWICImagingFactory* factory = nullptr;
+        IWICStream* stream = nullptr;
+        IWICBitmapEncoder* encoder = nullptr;
+        IWICBitmapFrameEncode* frame = nullptr;
+        std::vector<uint8_t> bgr(size_t(width) * height * 3);
+        for (size_t i = 0; i < size_t(width) * height; i++)
+        {
+            uint32_t p = rgba[i];
+            bgr[i * 3 + 0] = uint8_t(p >> 16);
+            bgr[i * 3 + 1] = uint8_t(p >> 8);
+            bgr[i * 3 + 2] = uint8_t(p);
+        }
+        if (SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory))) &&
+            SUCCEEDED(factory->CreateStream(&stream)) &&
+            SUCCEEDED(stream->InitializeFromFilename(path.wstring().c_str(), GENERIC_WRITE)) &&
+            SUCCEEDED(factory->CreateEncoder(GUID_ContainerFormatPng, nullptr, &encoder)) &&
+            SUCCEEDED(encoder->Initialize(stream, WICBitmapEncoderNoCache)) &&
+            SUCCEEDED(encoder->CreateNewFrame(&frame, nullptr)) && SUCCEEDED(frame->Initialize(nullptr)) &&
+            SUCCEEDED(frame->SetSize(width, height)))
+        {
+            WICPixelFormatGUID format = GUID_WICPixelFormat24bppBGR;
+            if (SUCCEEDED(frame->SetPixelFormat(&format)) && format == GUID_WICPixelFormat24bppBGR &&
+                SUCCEEDED(frame->WritePixels(height, width * 3, UINT(bgr.size()), bgr.data())) &&
+                SUCCEEDED(frame->Commit()) && SUCCEEDED(encoder->Commit()))
+                ok = true;
+        }
+        if (frame) frame->Release();
+        if (encoder) encoder->Release();
+        if (stream) stream->Release();
+        if (factory) factory->Release();
+        if (SUCCEEDED(init)) CoUninitialize();
+        if (!ok)
+        {
+            std::error_code ec;
+            std::filesystem::remove(path, ec);  // a partly written file
+        }
+        return ok;
+    }
+#else
+    bool writePng(const std::filesystem::path&, const uint32_t*, uint32_t, uint32_t) { return false; }
+#endif
+
         // Writes 0xAABBGGRR pixels as a 24-bit BMP.
-        void writeBmp(const std::filesystem::path& path, const uint32_t* rgba, uint32_t w, uint32_t h, uint32_t stride)
+    void writeBmp(const std::filesystem::path& path, const uint32_t* rgba, uint32_t w, uint32_t h, uint32_t stride)
         {
             std::ofstream f(path, std::ios::binary);
             uint32_t rowBytes = w * 3, padded = (rowBytes + 3) & ~3u, size = 54 + padded * h;
@@ -947,7 +1003,8 @@ namespace nfsc::render
                         int(windowOffset.window_x_offset), int(windowOffset.window_y_offset), destBase, dPitch, dHeight,
                         uint32_t(destFormat), rowOffset ? " (lower tile)" : "", (unsigned long long)(draws - gCaptureLastDraws));
                     gCaptureLastDraws = draws;
-                    auto dir = files::DataDir() / "frames";
+                    auto dir = files::FramesDir();
+                    if (dir.empty()) dir = files::DataDir() / "frames";  // only with NFSC_CAPTURE (a debug switch)
                     std::error_code ec;
                     std::filesystem::create_directories(dir, ec);
                     char name[64];
@@ -1522,7 +1579,8 @@ namespace nfsc::render
         auto now = std::chrono::steady_clock::now();
         if (now - last < std::chrono::seconds(2)) return;
         last = now;
-        auto dir = files::DataDir() / "frames";
+        auto dir = files::FramesDir();
+        if (dir.empty()) return;  // not a test run
         std::error_code ec;
         std::filesystem::create_directories(dir, ec);
         char name[32];
@@ -1567,7 +1625,8 @@ namespace nfsc::render
             }
         window::Show(rgba.data(), width, height, width);
         if (!save) return;
-        auto dir = files::DataDir() / "frames";
+        auto dir = files::FramesDir();
+        if (dir.empty()) return;  // not a test run
         std::error_code ec;
         std::filesystem::create_directories(dir, ec);
         writeBmp(dir / "latest.bmp", rgba.data(), width, height, width);
@@ -1641,7 +1700,8 @@ namespace nfsc::render
             if (nextShot < shotTimes.size() && t >= shotTimes[nextShot])
             {
                 while (nextShot < shotTimes.size() && shotTimes[nextShot] <= t) nextShot++;
-                auto shotDir = files::DataDir() / "frames";
+                auto shotDir = files::FramesDir();
+                if (shotDir.empty()) shotDir = files::DataDir() / "frames";
                 std::error_code shotEc;
                 std::filesystem::create_directories(shotDir, shotEc);
                 char name[32];
@@ -1686,7 +1746,8 @@ namespace nfsc::render
                 if (int(b.frames.size()) >= b.count)
                 {
                     b.done = true;
-                    auto burstDir = files::DataDir() / "frames";
+                    auto burstDir = files::FramesDir();
+                    if (burstDir.empty()) burstDir = files::DataDir() / "frames";
                     std::error_code burstEc;
                     std::filesystem::create_directories(burstDir, burstEc);
                     char name[48];
@@ -1707,7 +1768,7 @@ namespace nfsc::render
         // A photo asked for with F12 or LB + Y (kernel/xam_imports.cpp).
         if (nfsc::input::gPhotoRequest.exchange(false))
         {
-            auto photoDir = files::DataDir() / "photos";
+            auto photoDir = files::PhotosDir();
             std::error_code photoEc;
             std::filesystem::create_directories(photoDir, photoEc);
             std::time_t now = std::time(nullptr);
@@ -1717,20 +1778,27 @@ namespace nfsc::render
 #else
             localtime_r(&now, &tm);
 #endif
-            char name[64];
-            std::strftime(name, sizeof name, "photo_%Y-%m-%d_%H-%M-%S.bmp", &tm);
-            auto path = photoDir / name;
-            for (int n = 2; std::filesystem::exists(path, photoEc) && n < 100; n++)
+            char stamp[32];
+            std::strftime(stamp, sizeof stamp, "%Y-%m-%d %H-%M-%S", &tm);
+            // "NFS Carbon 2026-12-26 14-05-09.png" (", 2" etc. for more in the same second).
+            auto pathFor = [&](int n, const char* ext) {
+                char name[96];
+                if (n < 2) std::snprintf(name, sizeof name, "NFS Carbon %s.%s", stamp, ext);
+                else std::snprintf(name, sizeof name, "NFS Carbon %s %d.%s", stamp, n, ext);
+                return photoDir / name;
+            };
+            auto path = pathFor(1, "png");
+            for (int n = 2; std::filesystem::exists(path, photoEc) && n < 100; n++) path = pathFor(n, "png");
+            if (!writePng(path, rgba.data(), width, height))
             {
-                char alt[80];
-                std::snprintf(alt, sizeof alt, "photo_%.19s_%d.bmp", name + 6, n);
-                path = photoDir / alt;
+                path.replace_extension(".bmp");
+                writeBmp(path, rgba.data(), width, height, width);
             }
-            writeBmp(path, rgba.data(), width, height, width);
             log("photo: saved %s", path.string().c_str());
         }
         if (!save) return;
-        auto dir = files::DataDir() / "frames";
+        auto dir = files::FramesDir();
+        if (dir.empty()) return;  // not a test run
         std::error_code ec;
         std::filesystem::create_directories(dir, ec);
         writeBmp(dir / "latest.bmp", rgba.data(), width, height, width);

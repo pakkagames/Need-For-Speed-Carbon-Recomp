@@ -1,11 +1,14 @@
-# Watches nfsc-src.zip next to this script; whenever it changes, runs nfsc-build.ps1 (build + 90 s test).
+# Watches dev\nfsc-src.zip (next to this script); whenever it changes, runs nfsc-build.ps1 (build + test).
 # Lets Claude upload new source and get results without clicking anything. Close this window to stop.
 $ErrorActionPreference = "Continue"
-$Root = Split-Path -Parent $MyInvocation.MyCommand.Path
-$Zip = Join-Path $Root "nfsc-src.zip"
-$Build = Join-Path $Root "nfsc-build.ps1"
-$State = Join-Path $Root "nfsc-watch-status.txt"
+$Dev = Split-Path -Parent $MyInvocation.MyCommand.Path
+$Zip = Join-Path $Dev "nfsc-src.zip"
+$Build = Join-Path $Dev "nfsc-build.ps1"
+$Logs = Join-Path $Dev "logs"
+New-Item -ItemType Directory -Force -Path $Logs | Out-Null
+$State = Join-Path $Logs "nfsc-watch-status.txt"
 $last = $null
+$Host.UI.RawUI.WindowTitle = "NFS Carbon build watcher (for Claude)"
 Write-Host "Watching $Zip. Close this window to stop." -ForegroundColor Cyan
 while ($true) {
     if (Test-Path $Zip) {

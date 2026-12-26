@@ -1,10 +1,8 @@
 NFSC_MEM_DEBUG=0
 NFSC_GPU_DEBUG=0
 NFSC_RUN_SECONDS=150
-NFSC_AUTO_INPUT=start@60,start@75,start@120
+NFSC_AUTO_INPUT=start@60,start@75,start@120,lb@136+1,y@136.4+0.4
 NFSC_ISO=C:\Users\thetr\Downloads\Need for Speed - Carbon (USA) (En,Es)\Need for Speed - Carbon (USA) (En,Es).iso
 NFSC_IMPORT_STATS=1
 NFSC_SHOT_TIMES=140
-NFSC_CONTENT_DIR=C:\Users\thetr\Downloads\Need for Speed - Carbon (USA) (En,Es)\nfsc-test-content
-NFSC_SETTINGS_FILE=C:\Users\thetr\Downloads\Need for Speed - Carbon (USA) (En,Es)\nfsc-test-content\settings.ini
 NFSC_LOCK_LOG_MS=10
