@@ -42,6 +42,7 @@ namespace nfsc::videomenu
         const Row kRows[] = {
             { "RESOLUTION", "Renders the game at a higher resolution for a sharper picture. On a 1080p screen, 1440p is scaled down for a sharper picture.", true },
             { "TEXTURE FILTERING", "Keeps road and building textures sharp at an angle (anisotropic filtering).", true },
+            { "ANTI-ALIASING", "Smooths jagged edges (FXAA). High smooths more, but softens the picture a little.", false },
             { "FRAME RATE", "The game's frame rate cap. Cutscene videos always play at 30 FPS.", false },
             { "DISPLAY MODE", "Borderless fullscreen on this monitor, or a window. Alt + Enter also switches.", false },
             { "SCALING", "How the picture is resized to the window: Smooth blends pixels, Sharp keeps them crisp.", false },
@@ -65,8 +66,9 @@ namespace nfsc::videomenu
                 case 4: return "8x";
                 default: return "16x";
                 }
-            case 2: return g.fpsCap == 30 ? "30 FPS" : "60 FPS";
-            case 3: return g.fullscreen ? "Fullscreen" : "Windowed";
+            case 2: return g.antiAliasing == 0 ? "Off" : g.antiAliasing == 1 ? "FXAA" : "FXAA (High)";
+            case 3: return g.fpsCap == 30 ? "30 FPS" : "60 FPS";
+            case 4: return g.fullscreen ? "Fullscreen" : "Windowed";
             default: return g.sharpScaling ? "Sharp" : "Smooth";
             }
         }
@@ -84,8 +86,9 @@ namespace nfsc::videomenu
                 g.anisotropic = kAnisoValues[i];
                 break;
             }
-            case 2: g.fpsCap = dir > 0 ? 60 : 30; break;
-            case 3: g.fullscreen = dir > 0; break;
+            case 2: g.antiAliasing = std::max(0, std::min(2, g.antiAliasing + dir)); break;
+            case 3: g.fpsCap = dir > 0 ? 60 : 30; break;
+            case 4: g.fullscreen = dir > 0; break;
             default: g.sharpScaling = dir > 0; break;
             }
         }
@@ -202,7 +205,8 @@ namespace nfsc::videomenu
             settings::Graphics before = g;
             change(g, gSel, (pressed & kRight) ? 1 : -1);
             changed = before.resolutionScale != g.resolutionScale || before.anisotropic != g.anisotropic ||
-                      before.fpsCap != g.fpsCap || before.fullscreen != g.fullscreen || before.sharpScaling != g.sharpScaling;
+                      before.fpsCap != g.fpsCap || before.fullscreen != g.fullscreen || before.sharpScaling != g.sharpScaling ||
+                      before.antiAliasing != g.antiAliasing;
         }
         if (pressed & kY) { g = settings::Defaults(); changed = true; }
         if (changed)
@@ -400,7 +404,7 @@ namespace nfsc::videomenu
         star(dc, X(404) + textWidth(dc, gFonts.title, "VIDEO ADVANCED") + int(4 * s), Y(126), int(6 * s), white);
 
         // Rows: label on the left, value on the right; the selected one in yellow between yellow arrows.
-        const int top = 214, step = 52;
+        const int top = 210, step = 50;
         for (int i = 0; i < kRowCount; i++)
         {
             int cy = top + i * step;

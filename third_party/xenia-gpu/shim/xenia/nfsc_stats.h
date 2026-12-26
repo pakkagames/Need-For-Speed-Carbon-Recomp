@@ -39,4 +39,7 @@ inline std::atomic<void*> present_hwnd{nullptr};
 inline std::atomic<bool> present_suspended{false};
 inline std::atomic<int> readback_interval{4};
 inline std::atomic<uint64_t> presented_frames{0};
+// Direct presentation's post-processing (the runtime's settings): FXAA 0 = off, 1 = FXAA, 2 = FXAA
+// extreme. The game's gamma ramp is always applied there, as Xenia's own presenter does.
+inline std::atomic<int> fxaa{0};
 }  // namespace xe::nfsc_stats

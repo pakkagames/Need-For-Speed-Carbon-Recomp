@@ -2272,6 +2272,10 @@ struct NfscDirectPresent {
   ID3D12Resource* buffers[3] = {};
   ID3D12Resource* staging = nullptr;
   uint64_t staging_size = 0;
+  // The gamma-corrected (and FXAA'd) picture, R10G10B10A2 like Xenia's guest output, kept in
+  // NON_PIXEL_SHADER_RESOURCE state.
+  ID3D12Resource* output = nullptr;
+  uint32_t output_width = 0, output_height = 0;
   void* hwnd = nullptr;
   uint32_t width = 0, height = 0;
   DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
@@ -2345,11 +2349,12 @@ void D3D12CommandProcessor::NfscPreparePresent() {
   p.height = p.want_height;
   p.format = p.want_format;
   XELOGI("nfsc: presenting directly, {}x{}, {}", p.width, p.height,
-         p.format == DXGI_FORMAT_B8G8R8A8_UNORM ? "BGRA" : "RGBA");
+         p.format == DXGI_FORMAT_R10G10B10A2_UNORM ? "10-bit, gamma and FXAA passes" : "8-bit");
 }
 
 bool D3D12CommandProcessor::NfscRecordPresent(ID3D12Resource* texture, const D3D12_RESOURCE_DESC& desc,
-                                              bool swap_rb) {
+                                              const D3D12_SHADER_RESOURCE_VIEW_DESC& srv_desc,
+                                              xenos::TextureFormat frontbuffer_format) {
   auto& p = nfsc_present;
   void* hwnd = nfsc_stats::present_hwnd.load();
   if (!hwnd || p.failed) {
@@ -2359,7 +2364,9 @@ bool D3D12CommandProcessor::NfscRecordPresent(ID3D12Resource* texture, const D3D
     }
     return false;
   }
-  DXGI_FORMAT format = swap_rb ? DXGI_FORMAT_B8G8R8A8_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
+  // The picture goes through Xenia's gamma (and FXAA) compute passes into a 10-bit texture, which is
+  // copied into the 10-bit back buffer.
+  const DXGI_FORMAT format = DXGI_FORMAT_R10G10B10A2_UNORM;
   uint32_t width = uint32_t(desc.Width), height = desc.Height;
   if (!p.swapchain || p.hwnd != hwnd || p.width != width || p.height != height || p.format != format) {
     p.want_hwnd = hwnd;
@@ -2369,57 +2376,185 @@ bool D3D12CommandProcessor::NfscRecordPresent(ID3D12Resource* texture, const D3D
     p.want_change = true;
     return false;
   }
-  ID3D12Device* device = GetD3D12Provider().GetDevice();
-  D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint;
-  UINT rows;
-  UINT64 row_size, total;
-  device->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, &rows, &row_size, &total);
-  if (total > p.staging_size) {
-    // Only between frames: the old buffer may still be in use by the GPU.
-    if (p.staging) {
+  const ui::d3d12::D3D12Provider& provider = GetD3D12Provider();
+  ID3D12Device* device = provider.GetDevice();
+
+  if (!p.output || p.output_width != width || p.output_height != height) {
+    if (p.output) {
       AwaitAllQueueOperationsCompletion();
-      p.staging->Release();
+      p.output->Release();
+      p.output = nullptr;
     }
-    p.staging = nullptr;
-    p.staging_size = 0;
-    D3D12_RESOURCE_DESC buffer_desc;
-    ui::d3d12::util::FillBufferResourceDesc(buffer_desc, total, D3D12_RESOURCE_FLAG_NONE);
-    if (FAILED(device->CreateCommittedResource(&ui::d3d12::util::kHeapPropertiesDefault, D3D12_HEAP_FLAG_NONE,
-                                               &buffer_desc, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
-                                               IID_PPV_ARGS(&p.staging)))) {
+    D3D12_RESOURCE_DESC output_desc = {};
+    output_desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+    output_desc.Width = width;
+    output_desc.Height = height;
+    output_desc.DepthOrArraySize = 1;
+    output_desc.MipLevels = 1;
+    output_desc.Format = format;
+    output_desc.SampleDesc.Count = 1;
+    output_desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+    if (FAILED(device->CreateCommittedResource(&ui::d3d12::util::kHeapPropertiesDefault,
+                                               provider.GetHeapFlagCreateNotZeroed(), &output_desc,
+                                               D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr,
+                                               IID_PPV_ARGS(&p.output)))) {
+      XELOGE("nfsc: creating the direct-present output texture failed; frames are read back instead");
       p.failed = true;
       return false;
     }
-    p.staging_size = total;
+    p.output_width = width;
+    p.output_height = height;
   }
-  ID3D12Resource* back = p.buffers[p.swapchain->GetCurrentBackBufferIndex() % 3];
-  // Texture -> staging buffer.
-  PushTransitionBarrier(texture, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE);
+
+  int fxaa_mode = nfsc_stats::fxaa.load();
+  bool use_fxaa = fxaa_mode > 0;
+  if (use_fxaa) {
+    // The FXAA input texture of the right size (as in Xenia's IssueSwap).
+    if (fxaa_source_texture_) {
+      D3D12_RESOURCE_DESC fxaa_desc = fxaa_source_texture_->GetDesc();
+      if (fxaa_desc.Width != width || fxaa_desc.Height != height) {
+        if (GetCompletedSubmission() < fxaa_source_texture_submission_) {
+          fxaa_source_texture_->AddRef();
+          resources_for_deletion_.emplace_back(fxaa_source_texture_submission_, fxaa_source_texture_.Get());
+        }
+        fxaa_source_texture_.Reset();
+        fxaa_source_texture_submission_ = 0;
+      }
+    }
+    if (!fxaa_source_texture_) {
+      D3D12_RESOURCE_DESC fxaa_desc = {};
+      fxaa_desc.Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D;
+      fxaa_desc.Width = width;
+      fxaa_desc.Height = height;
+      fxaa_desc.DepthOrArraySize = 1;
+      fxaa_desc.MipLevels = 1;
+      fxaa_desc.Format = kFxaaSourceTextureFormat;
+      fxaa_desc.SampleDesc.Count = 1;
+      fxaa_desc.Flags = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+      if (FAILED(device->CreateCommittedResource(&ui::d3d12::util::kHeapPropertiesDefault,
+                                                 provider.GetHeapFlagCreateNotZeroed(), &fxaa_desc,
+                                                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, nullptr,
+                                                 IID_PPV_ARGS(&fxaa_source_texture_)))) {
+        use_fxaa = false;
+      }
+    }
+  }
+
+  bool use_pwl_gamma_ramp = frontbuffer_format == xenos::TextureFormat::k_2_10_10_10 ||
+                            frontbuffer_format == xenos::TextureFormat::k_2_10_10_10_AS_16_16_16_16;
+  // Upload the gamma ramp if it changed (as in Xenia's IssueSwap; little-endian host).
+  if (!(use_pwl_gamma_ramp ? gamma_ramp_pwl_up_to_date_ : gamma_ramp_256_entry_table_up_to_date_)) {
+    uint32_t gamma_ramp_offset_bytes = use_pwl_gamma_ramp ? 256 * 4 : 0;
+    uint32_t gamma_ramp_upload_offset_bytes =
+        uint32_t(frame_current_ % kQueueFrames) * ((256 + 128 * 3) * 4) + gamma_ramp_offset_bytes;
+    uint32_t gamma_ramp_size_bytes = (use_pwl_gamma_ramp ? 128 * 3 : 256) * 4;
+    std::memcpy(gamma_ramp_upload_buffer_mapping_ + gamma_ramp_upload_offset_bytes,
+                use_pwl_gamma_ramp ? static_cast<const void*>(gamma_ramp_pwl_rgb())
+                                   : static_cast<const void*>(gamma_ramp_256_entry_table()),
+                gamma_ramp_size_bytes);
+    PushTransitionBarrier(gamma_ramp_buffer_.Get(), gamma_ramp_buffer_state_, D3D12_RESOURCE_STATE_COPY_DEST);
+    gamma_ramp_buffer_state_ = D3D12_RESOURCE_STATE_COPY_DEST;
+    SubmitBarriers();
+    deferred_command_list_.D3DCopyBufferRegion(gamma_ramp_buffer_.Get(), gamma_ramp_offset_bytes,
+                                               gamma_ramp_upload_buffer_.Get(), gamma_ramp_upload_offset_bytes,
+                                               gamma_ramp_size_bytes);
+    (use_pwl_gamma_ramp ? gamma_ramp_pwl_up_to_date_ : gamma_ramp_256_entry_table_up_to_date_) = true;
+  }
+
+  // Descriptors, all at once: gamma destination, source, (ramp if bindful), FXAA destination, FXAA source.
+  ui::d3d12::util::DescriptorCpuGpuHandlePair descriptors[5];
+  uint32_t ramp_slots = bindless_resources_used_ ? 0 : 1;
+  uint32_t descriptor_count = 2 + ramp_slots + (use_fxaa ? 2 : 0);
+  if (!RequestOneUseSingleViewDescriptors(descriptor_count, descriptors)) return false;
+  // Nothing that can change the descriptor heap from here on.
+  ui::d3d12::util::DescriptorCpuGpuHandlePair ramp_descriptor;
+  if (bindless_resources_used_) {
+    ramp_descriptor = GetSystemBindlessViewHandlePair(use_pwl_gamma_ramp ? SystemBindlessView::kGammaRampPWLSRV
+                                                                         : SystemBindlessView::kGammaRampTableSRV);
+  } else {
+    ramp_descriptor = descriptors[2];
+    WriteGammaRampSRV(use_pwl_gamma_ramp, ramp_descriptor.first);
+  }
+  const auto& fxaa_dest_descriptor = descriptors[2 + ramp_slots];
+  const auto& fxaa_source_descriptor = descriptors[3 + ramp_slots];
+
+  // Gamma: swap texture -> FXAA input (with luma) or straight into the output.
+  ID3D12Resource* gamma_dest = use_fxaa ? fxaa_source_texture_.Get() : p.output;
+  if (use_fxaa) fxaa_source_texture_submission_ = GetCurrentSubmission();
+  PushTransitionBarrier(gamma_dest, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                        D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+  D3D12_UNORDERED_ACCESS_VIEW_DESC uav_desc = {};
+  uav_desc.Format = use_fxaa ? kFxaaSourceTextureFormat : format;
+  uav_desc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+  device->CreateUnorderedAccessView(gamma_dest, nullptr, &uav_desc, descriptors[0].first);
+  device->CreateShaderResourceView(texture, &srv_desc, descriptors[1].first);
+  PushTransitionBarrier(gamma_ramp_buffer_.Get(), gamma_ramp_buffer_state_,
+                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+  gamma_ramp_buffer_state_ = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+  deferred_command_list_.D3DSetComputeRootSignature(apply_gamma_root_signature_.Get());
+  ApplyGammaConstants gamma_constants;
+  gamma_constants.size[0] = width;
+  gamma_constants.size[1] = height;
+  deferred_command_list_.D3DSetComputeRoot32BitConstants(UINT(ApplyGammaRootParameter::kConstants),
+                                                         sizeof(gamma_constants) / sizeof(uint32_t),
+                                                         &gamma_constants, 0);
+  deferred_command_list_.D3DSetComputeRootDescriptorTable(UINT(ApplyGammaRootParameter::kDestination),
+                                                          descriptors[0].second);
+  deferred_command_list_.D3DSetComputeRootDescriptorTable(UINT(ApplyGammaRootParameter::kSource),
+                                                          descriptors[1].second);
+  deferred_command_list_.D3DSetComputeRootDescriptorTable(UINT(ApplyGammaRootParameter::kRamp),
+                                                          ramp_descriptor.second);
+  SetExternalPipeline(use_pwl_gamma_ramp
+                          ? (use_fxaa ? apply_gamma_pwl_fxaa_luma_pipeline_.Get() : apply_gamma_pwl_pipeline_.Get())
+                          : (use_fxaa ? apply_gamma_table_fxaa_luma_pipeline_.Get()
+                                      : apply_gamma_table_pipeline_.Get()));
   SubmitBarriers();
-  D3D12_TEXTURE_COPY_LOCATION dst, src;
-  dst.pResource = p.staging;
-  dst.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-  dst.PlacedFootprint = footprint;
-  src.pResource = texture;
-  src.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-  src.SubresourceIndex = 0;
-  deferred_command_list_.D3DCopyTextureRegion(&dst, 0, 0, 0, &src, nullptr);
-  PushTransitionBarrier(texture, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
-  PushTransitionBarrier(p.staging, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_COPY_SOURCE);
+  uint32_t group_count_x = (width + 15) / 16, group_count_y = (height + 7) / 8;
+  deferred_command_list_.D3DDispatch(group_count_x, group_count_y, 1);
+  PushTransitionBarrier(gamma_dest, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+
+  if (use_fxaa) {
+    PushTransitionBarrier(p.output, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                          D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+    deferred_command_list_.D3DSetComputeRootSignature(fxaa_root_signature_.Get());
+    FxaaConstants fxaa_constants;
+    fxaa_constants.size[0] = width;
+    fxaa_constants.size[1] = height;
+    fxaa_constants.size_inv[0] = 1.0f / float(width);
+    fxaa_constants.size_inv[1] = 1.0f / float(height);
+    deferred_command_list_.D3DSetComputeRoot32BitConstants(UINT(FxaaRootParameter::kConstants),
+                                                           sizeof(fxaa_constants) / sizeof(uint32_t),
+                                                           &fxaa_constants, 0);
+    D3D12_UNORDERED_ACCESS_VIEW_DESC fxaa_uav_desc = {};
+    fxaa_uav_desc.Format = format;
+    fxaa_uav_desc.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE2D;
+    device->CreateUnorderedAccessView(p.output, nullptr, &fxaa_uav_desc, fxaa_dest_descriptor.first);
+    deferred_command_list_.D3DSetComputeRootDescriptorTable(UINT(FxaaRootParameter::kDestination),
+                                                            fxaa_dest_descriptor.second);
+    D3D12_SHADER_RESOURCE_VIEW_DESC fxaa_srv_desc = {};
+    fxaa_srv_desc.Format = kFxaaSourceTextureFormat;
+    fxaa_srv_desc.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+    fxaa_srv_desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    fxaa_srv_desc.Texture2D.MipLevels = 1;
+    device->CreateShaderResourceView(fxaa_source_texture_.Get(), &fxaa_srv_desc, fxaa_source_descriptor.first);
+    deferred_command_list_.D3DSetComputeRootDescriptorTable(UINT(FxaaRootParameter::kSource),
+                                                            fxaa_source_descriptor.second);
+    SetExternalPipeline(fxaa_mode >= 2 ? fxaa_extreme_pipeline_.Get() : fxaa_pipeline_.Get());
+    SubmitBarriers();
+    deferred_command_list_.D3DDispatch(group_count_x, group_count_y, 1);
+    PushTransitionBarrier(p.output, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                          D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+  }
+
+  // Output -> back buffer (same size and format).
+  ID3D12Resource* back = p.buffers[p.swapchain->GetCurrentBackBufferIndex() % 3];
+  PushTransitionBarrier(p.output, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_SOURCE);
   PushTransitionBarrier(back, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST);
   SubmitBarriers();
-  // Staging buffer -> back buffer, the same bytes read in the back buffer's layout.
-  D3D12_TEXTURE_COPY_LOCATION dst2, src2;
-  dst2.pResource = back;
-  dst2.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-  dst2.SubresourceIndex = 0;
-  src2.pResource = p.staging;
-  src2.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-  src2.PlacedFootprint = footprint;
-  src2.PlacedFootprint.Footprint.Format = format;
-  deferred_command_list_.D3DCopyTextureRegion(&dst2, 0, 0, 0, &src2, nullptr);
+  deferred_command_list_.D3DCopyResource(back, p.output);
   PushTransitionBarrier(back, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT);
-  PushTransitionBarrier(p.staging, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
+  PushTransitionBarrier(p.output, D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
   SubmitBarriers();
   p.present_after_submission = true;
   return true;
@@ -2463,13 +2598,21 @@ void D3D12CommandProcessor::NfscCaptureSwapTexture() {
         D3D12_DECODE_SHADER_4_COMPONENT_MAPPING(0, m) == D3D12_SHADER_COMPONENT_MAPPING_FROM_MEMORY_COMPONENT_2 &&
         D3D12_DECODE_SHADER_4_COMPONENT_MAPPING(2, m) == D3D12_SHADER_COMPONENT_MAPPING_FROM_MEMORY_COMPONENT_0;
     bool presented = false;
-    if (!nfsc_stats::present_suspended.load() && srv_desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM)
-      presented = NfscRecordPresent(texture, desc, swap_rb);
+    (void)swap_rb;  // the gamma pass reads through the view, which does the swap
+    if (!nfsc_stats::present_suspended.load())
+      presented = NfscRecordPresent(texture, desc, srv_desc, frontbuffer_format);
     else if (nfsc_present.swapchain && nfsc_stats::present_suspended.load())
       nfsc_present.present_after_submission = false;
     uint64_t frame = nfsc_present.frame++;
     int interval = std::max(1, nfsc_stats::readback_interval.load());
     if (presented && frame % uint64_t(interval) != 0) return;
+    // Presented: read back the final picture (gamma, FXAA), not the raw swap texture.
+    if (presented && nfsc_present.output) {
+      texture = nfsc_present.output;
+      desc = texture->GetDesc();
+      srv_desc.Format = DXGI_FORMAT_R10G10B10A2_UNORM;
+      srv_desc.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+    }
   }
   NfscSwapReadback* slot = nullptr;
   for (auto& candidate : nfsc_swap_readbacks) {

@@ -9,6 +9,7 @@
 
 #include "../kernel/files.h"
 #include "../log.h"
+#include "xenia/nfsc_stats.h"
 
 std::atomic<int> nfsc_fps_cap{ 60 };
 
@@ -34,6 +35,7 @@ namespace nfsc::settings
             g.resolutionScale = clampInt(g.resolutionScale, 1, 3);
             g.anisotropic = clampInt(g.anisotropic, -1, 5);
             g.fpsCap = g.fpsCap <= 30 ? 30 : 60;
+            g.antiAliasing = clampInt(g.antiAliasing, 0, 2);
         }
 
         void load()
@@ -54,9 +56,11 @@ namespace nfsc::settings
                 else if (key == "fps_cap") gCurrent.fpsCap = v;
                 else if (key == "fullscreen") gCurrent.fullscreen = v != 0;
                 else if (key == "sharp_scaling") gCurrent.sharpScaling = v != 0;
+                else if (key == "anti_aliasing") gCurrent.antiAliasing = v;
             }
             sanitize(gCurrent);
             nfsc_fps_cap = gCurrent.fpsCap;
+            xe::nfsc_stats::fxaa = gCurrent.antiAliasing;
         }
 
         void save()
@@ -69,7 +73,9 @@ namespace nfsc::settings
                 << "anisotropic=" << gCurrent.anisotropic << "\n"
                 << "fps_cap=" << gCurrent.fpsCap << "\n"
                 << "fullscreen=" << (gCurrent.fullscreen ? 1 : 0) << "\n"
-                << "sharp_scaling=" << (gCurrent.sharpScaling ? 1 : 0) << "\n";
+                << "sharp_scaling=" << (gCurrent.sharpScaling ? 1 : 0) << "\n"
+                << "# anti_aliasing: 0 = off, 1 = FXAA, 2 = FXAA (high)\n"
+                << "anti_aliasing=" << gCurrent.antiAliasing << "\n";
         }
     }
 
@@ -87,6 +93,7 @@ namespace nfsc::settings
         gCurrent = g;
         sanitize(gCurrent);
         nfsc_fps_cap = gCurrent.fpsCap;
+        xe::nfsc_stats::fxaa = gCurrent.antiAliasing;
         save();
     }
 

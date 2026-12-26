@@ -14,6 +14,7 @@ namespace nfsc::settings
         int fpsCap = 60;          // 30 or 60
         bool fullscreen = false;  // borderless fullscreen on the window's monitor
         bool sharpScaling = false;  // nearest-pixel scaling to the window instead of smooth
+        int antiAliasing = 0;       // 0 = off, 1 = FXAA, 2 = FXAA (high)
     };
 
     // The current settings (loaded on first use). Change them through Set, which saves the file.

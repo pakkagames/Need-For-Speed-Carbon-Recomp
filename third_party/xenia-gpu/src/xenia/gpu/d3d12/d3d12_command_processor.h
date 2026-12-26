@@ -325,7 +325,9 @@ class D3D12CommandProcessor final : public CommandProcessor {
   void NfscCaptureSwapTexture();
   // nfsc: copies the swap texture into the direct-present swap chain's back buffer (returns false if
   // it can't this frame), and recreates the swap chain between frames when needed.
-  bool NfscRecordPresent(ID3D12Resource* texture, const D3D12_RESOURCE_DESC& desc, bool swap_rb);
+  bool NfscRecordPresent(ID3D12Resource* texture, const D3D12_RESOURCE_DESC& desc,
+                         const D3D12_SHADER_RESOURCE_VIEW_DESC& srv_desc,
+                         xenos::TextureFormat frontbuffer_format);
   void NfscPreparePresent();
 
   void OnPrimaryBufferEnd() override;
