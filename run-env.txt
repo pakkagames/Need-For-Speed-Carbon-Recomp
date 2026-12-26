@@ -1,7 +1,7 @@
 NFSC_MEM_DEBUG=0
 NFSC_GPU_DEBUG=0
 NFSC_RUN_SECONDS=150
-NFSC_AUTO_INPUT=start@60,start@75,start@120,lb@136+1,y@136.4+0.4
+NFSC_AUTO_INPUT=start@60,start@75,start@120
 NFSC_ISO=C:\Users\thetr\Downloads\Need for Speed - Carbon (USA) (En,Es)\Need for Speed - Carbon (USA) (En,Es).iso
 NFSC_IMPORT_STATS=1
 NFSC_SHOT_TIMES=140

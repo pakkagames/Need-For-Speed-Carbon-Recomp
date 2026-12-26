@@ -151,3 +151,16 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   the Anti-aliasing setting, applies at once) into a 10-bit output texture, copied to an R10G10B10A2 swap chain. The
   readback of presented frames is taken from that output (DXGI format 24), so shots show the final picture.
   1440p + FXAA: 59.9 fps median. Menu frames (GDI path) are still the raw swap texture.
+
+### Game folder layout (2026-12-26, scripts/organize-folder.ps1 ran once; dev\logs\organize.log lists every move)
+- Visible: the ISO, "Play Need for Speed Carbon.bat" (sets NFSC_PHOTO_DIR to Photos\, logs to dev\logs\nfsc-play.log),
+  Photos\, nfsc-data\ (content = saves, settings.ini, iso-cache, shader-cache), dev\.
+  Also there, untouched: "Claude outputs", Need-For-Speed-Carbon-Recomp.
+- Hidden, in place (CMake caches their full paths): tools\, nfsc-src\ (build in nfsc-src\build), nfsc-recomp\.
+- dev\: nfsc-watch.bat/.ps1 (the watcher: start dev\nfsc-watch.bat after a restart), nfsc-build.ps1/.bat,
+  nfsc-src.zip (upload here now), nfsc-play-30fps.bat, nfsc-play-full-readback.bat, README.txt,
+  logs\ (nfsc-build-status.txt, nfsc-build.log, nfsc-run-stderr.log, nfsc-play.log, nfsc-watch-status.txt, ...),
+  test-frames\ (NFSC_FRAMES_DIR and NFSC_PHOTO_DIR of test runs: shot_SSS.bmp, ui_SSS.bmp, latest.bmp, photos),
+  test-content\ (NFSC_CONTENT_DIR and NFSC_SETTINGS_FILE of test runs), old\ (old logs, frames, Xenia files: deletable).
+- The build script sets those test paths itself; run-env.txt no longer carries them.
+- The runtime writes frame files only when NFSC_FRAMES_DIR is set (tests). Photos are PNG (WIC), "NFS Carbon <date time>.png".

@@ -78,7 +78,7 @@ Controls: an Xbox controller (XInput) works as it is. Keyboard:
 | I / J / K / L | right stick (camera) |
 | F12 (or LB + Y on a controller) | save a photo |
 
-Photos: F12, or holding LB and pressing Y, saves the frame on screen to `nfsc-data/photos/` as a BMP. The game's
+Photos: F12, or holding LB and pressing Y, saves the frame on screen to the game folder's `Photos` as a PNG. The game's
 own photo-mode "Take Photo" (Y) only uploads to NeedforSpeed.com, which needs Xbox Live, so offline it
 shows a message that points to F12 / LB + Y.
 
