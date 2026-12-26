@@ -246,8 +246,8 @@ namespace nfsc::videomenu
             gFonts.title = makeFont(int(31 * s), FW_BOLD, true, L"Bahnschrift SemiBold Condensed");
             gFonts.row = makeFont(int(22 * s), FW_SEMIBOLD, false, L"Bahnschrift SemiBold SemiConden");
             gFonts.small = makeFont(int(18 * s), FW_NORMAL, false, L"Bahnschrift SemiCondensed");
-            gFonts.prompt = makeFont(int(24 * s), FW_SEMIBOLD, false, L"Bahnschrift SemiBold SemiConden");
-            gFonts.glyph = makeFont(int(21 * s), FW_BOLD, false, L"Bahnschrift");
+            gFonts.prompt = makeFont(int(20 * s), FW_SEMIBOLD, false, L"Bahnschrift SemiBold SemiConden");
+            gFonts.glyph = makeFont(int(19 * s), FW_BOLD, false, L"Bahnschrift");
             gFonts.height = height;
         }
 
@@ -299,7 +299,7 @@ namespace nfsc::videomenu
         int prompt(HDC dc, Canvas& c, double s, int x, int y, const char* button, const char* action)
         {
             GdiFlush();  // the pixels are written directly below
-            float ro = float(15.5 * s), ri = float(12.0 * s), edge = float(1.6 * s);
+            float ro = float(16.0 * s), ri = float(12.5 * s), edge = float(1.6 * s);
             int box = int(ro + edge + 2);
             for (int py = y - box; py <= y + box; py++)
                 for (int px = x - box; px <= x + box; px++)
@@ -316,9 +316,9 @@ namespace nfsc::videomenu
                     if (ring > 0) c.blend(px, py, px + 1, py + 1, 0xF4F4F4, ring);
                 }
             text(dc, gFonts.glyph, x, y, RGB(246, 246, 246), button, DT_CENTER);
-            int tx = x + int(ro + 9 * s);
+            int tx = x + int(ro + 7 * s);
             text(dc, gFonts.prompt, tx + std::max(1, int(1.5 * s)), y + std::max(1, int(1.5 * s)), RGB(8, 8, 10), action);
-            text(dc, gFonts.prompt, tx, y, RGB(204, 204, 206), action);
+            text(dc, gFonts.prompt, tx, y, RGB(194, 194, 197), action);
             return x + int(186 * s);
         }
 
