@@ -246,8 +246,8 @@ namespace nfsc::videomenu
             gFonts.title = makeFont(int(31 * s), FW_BOLD, true, L"Bahnschrift SemiBold Condensed");
             gFonts.row = makeFont(int(22 * s), FW_SEMIBOLD, false, L"Bahnschrift SemiBold SemiConden");
             gFonts.small = makeFont(int(18 * s), FW_NORMAL, false, L"Bahnschrift SemiCondensed");
-            gFonts.prompt = makeFont(int(21 * s), FW_SEMIBOLD, false, L"Bahnschrift SemiBold SemiConden");
-            gFonts.glyph = makeFont(int(17 * s), FW_BOLD, false, L"Bahnschrift SemiBold");
+            gFonts.prompt = makeFont(int(24 * s), FW_SEMIBOLD, false, L"Bahnschrift SemiBold SemiConden");
+            gFonts.glyph = makeFont(int(21 * s), FW_BOLD, false, L"Bahnschrift");
             gFonts.height = height;
         }
 
@@ -294,20 +294,32 @@ namespace nfsc::videomenu
             return sz.cx;
         }
 
-        // A button prompt like the game's: a white ring with the button's letter, then the action.
-        int prompt(HDC dc, double s, int x, int y, const char* button, const char* action)
+        // A button prompt like the game's: a thick white ring with a dark edge and dark inside, a bold
+        // letter, then the action in light grey with a soft shadow. Slots are 186 px apart (at 720p).
+        int prompt(HDC dc, Canvas& c, double s, int x, int y, const char* button, const char* action)
         {
-            int rad = int(12 * s);
-            HPEN pen = CreatePen(PS_SOLID, std::max(1, int(2 * s)), RGB(235, 235, 235));
-            HGDIOBJ oldPen = SelectObject(dc, pen);
-            HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(HOLLOW_BRUSH));
-            Ellipse(dc, x - rad, y - rad, x + rad, y + rad);
-            SelectObject(dc, oldBrush);
-            SelectObject(dc, oldPen);
-            DeleteObject(pen);
-            text(dc, gFonts.glyph, x, y, RGB(235, 235, 235), button, DT_CENTER);
-            text(dc, gFonts.prompt, x + rad + int(6 * s), y, RGB(235, 235, 235), action);
-            return x + rad + int(6 * s) + textWidth(dc, gFonts.prompt, action) + int(30 * s);
+            GdiFlush();  // the pixels are written directly below
+            float ro = float(15.5 * s), ri = float(12.0 * s), edge = float(1.6 * s);
+            int box = int(ro + edge + 2);
+            for (int py = y - box; py <= y + box; py++)
+                for (int px = x - box; px <= x + box; px++)
+                {
+                    if (px < 0 || py < 0 || px >= c.w || py >= c.h) continue;
+                    float d = std::sqrt(float((px - x) * (px - x) + (py - y) * (py - y)));
+                    auto cover = [](float v) { return v < 0 ? 0.0f : v > 1 ? 1.0f : v; };
+                    // dark outline just outside the ring, the white ring, and the dark disc inside
+                    float outline = cover(ro + edge - d + 0.5f) * cover(d - (ro - 0.5f) + 0.5f);
+                    float ring = cover(ro - d + 0.5f) * cover(d - ri + 0.5f);
+                    float inside = cover(ri - d + 0.5f);
+                    if (outline > 0) c.blend(px, py, px + 1, py + 1, 0x08090C, 0.75f * outline);
+                    if (inside > 0) c.blend(px, py, px + 1, py + 1, 0x14161B, 0.85f * inside);
+                    if (ring > 0) c.blend(px, py, px + 1, py + 1, 0xF4F4F4, ring);
+                }
+            text(dc, gFonts.glyph, x, y, RGB(246, 246, 246), button, DT_CENTER);
+            int tx = x + int(ro + 9 * s);
+            text(dc, gFonts.prompt, tx + std::max(1, int(1.5 * s)), y + std::max(1, int(1.5 * s)), RGB(8, 8, 10), action);
+            text(dc, gFonts.prompt, tx, y, RGB(204, 204, 206), action);
+            return x + int(186 * s);
         }
 
         void star(HDC dc, int cx, int cy, int r, COLORREF color)
@@ -362,7 +374,7 @@ namespace nfsc::videomenu
         if (!visible)
         {
             // The game's Video page: one more prompt after its (B) Done and (Y) Defaults.
-            if (gOnVideoPage) prompt(dc, s, X(606), Y(640), "X", "Advanced");
+            if (gOnVideoPage) prompt(dc, c, s, X(628), Y(641), "X", "Advanced");
             return;
         }
 
@@ -416,8 +428,8 @@ namespace nfsc::videomenu
         if (needsRestart(g))
             text(dc, gFonts.small, X(320), Y(hy + 62), yellow, "Restart the game to use the new resolution and texture filtering.");
 
-        int px = prompt(dc, s, X(256), Y(640), "B", "Done");
-        prompt(dc, s, std::max(px, X(440)), Y(640), "Y", "Defaults");
+        int px = prompt(dc, c, s, X(256), Y(641), "B", "Done");
+        prompt(dc, c, s, px, Y(641), "Y", "Defaults");
     }
 #endif
 }
