@@ -75,6 +75,7 @@ Controls: an Xbox controller (XInput) works as it is. Keyboard:
 | Q / E | LB / RB |
 | Enter | Start (pause) |
 | Esc or Backspace | Back |
+| I / J / K / L | right stick (camera) |
 | F12 (or LB + Y on a controller) | save a photo |
 
 Photos: F12, or holding LB and pressing Y, saves the frame on screen to `nfsc-data/photos/` as a BMP. The game's

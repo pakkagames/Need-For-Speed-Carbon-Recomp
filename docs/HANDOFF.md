@@ -143,3 +143,6 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
 - Results (RTX 4060 Ti, free roam): 1440p 59.9 fps median (was 50 with GDI, 30 before the present thread); 2160p about 38
   fps whatever the readback interval (GPU-bound: 9x the pixels through Xenia's EDRAM emulation), 3.2 GB.
 - "Sharp" scaling only applies to the GDI path; DXGI's stretch is smooth.
+- Right stick (2026-12-26): the pad reader never passed the right stick (XINPUT_STATE +12/+14), so photo mode's Rotate Camera
+  did nothing. Now from XInput (with its dead zone), I/J/K/L on the keyboard, and lookleft/lookright script presses.
+  Checked in photo mode: the camera turns.
