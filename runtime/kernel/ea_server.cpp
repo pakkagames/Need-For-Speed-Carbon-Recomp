@@ -170,6 +170,42 @@ namespace nfsc::ea
                     {"profileId", id}, {"displayName", nameFor(xuid)}, {"name", nameFor(xuid)}, {"entitledGameFeatureWrappers.[]", "0"}});
                 return;
             }
+            if (t == "fsys" && txn == "GetPingSites")
+            {
+                sendPacket(c, "fsys", flagsTxn, {{"TXN", txn}, {"minPingSitesToPing", "0"}, {"pingSites.[]", "0"}});
+                return;
+            }
+            // ---- Theater (the game lobby service): uppercase types, TID numbers each request. ----
+            std::string tid = get(f, "TID");
+            if (t == "CONN")
+            {
+                sendPacket(c, "CONN", 0, {{"TID", tid}, {"TIME", std::to_string(std::time(nullptr))},
+                    {"activityTimeoutSecs", "240"}, {"PROT", get(f, "PROT")}});
+                return;
+            }
+            if (t == "USER")
+            {
+                std::string name = get(f, "NAME");
+                if (name.empty()) name = "Player";
+                sendPacket(c, "USER", 0, {{"TID", tid}, {"NAME", name}, {"CID", ""}});
+                return;
+            }
+            if (t == "PING") { sendPacket(c, "PING", 0, {{"TID", tid}}); return; }
+            if (t == "LLST")
+            {
+                // One lobby that holds every game.
+                sendPacket(c, "LLST", 0, {{"TID", tid}, {"NUM-LOBBIES", "1"}});
+                sendPacket(c, "LDAT", 0, {{"TID", tid}, {"FAVORITE-GAMES", "0"}, {"FAVORITE-PLAYERS", "0"}, {"LID", "1"},
+                    {"LOCALE", "en_US"}, {"MAX-GAMES", "1000"}, {"NAME", "nfs360"}, {"NUM-GAMES", "0"}, {"PASSING", "0"}});
+                return;
+            }
+            if (t == "GLST")
+            {
+                sendPacket(c, "GLST", 0, {{"TID", tid}, {"LID", get(f, "LID").empty() ? "1" : get(f, "LID")},
+                    {"LOBBY-NUM-GAMES", "0"}, {"LOBBY-MAX-GAMES", "1000"}, {"FAVORITE-GAMES", "0"},
+                    {"FAVORITE-PLAYERS", "0"}, {"NUM-GAMES", "0"}});
+                return;
+            }
             if (t == "fsys" && (txn == "Ping" || txn == "MemCheck")) return;  // keep-alives
             if (t == "fsys" && txn == "Goodbye") return;
             // Not known yet: answer with the transaction alone (success, no data), so the game shows what it
