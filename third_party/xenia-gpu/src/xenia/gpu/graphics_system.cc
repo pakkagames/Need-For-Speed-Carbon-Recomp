@@ -9,6 +9,7 @@
 
 #include "xenia/gpu/graphics_system.h"
 
+#include <algorithm>
 #include <atomic>
 #include <charconv>
 #include <chrono>
@@ -46,6 +47,8 @@ DEFINE_bool(
 
 // Set by nfsc's file reads (runtime/kernel/file_imports.cpp) when a MOVIES\ file is read.
 extern std::atomic<int64_t> nfsc_last_movie_read_ms;
+// The frame-rate cap from the settings (runtime/render/settings.cpp).
+extern std::atomic<int> nfsc_fps_cap;
 
 namespace xe {
 namespace gpu {
@@ -214,11 +217,18 @@ X_STATUS GraphicsSystem::Setup(cpu::Processor* processor,
                     std::chrono::steady_clock::now().time_since_epoch()).count();
                 bool movie = movie_fps > 0 && cvars::vsync &&
                              now_ms - nfsc_last_movie_read_ms.load(std::memory_order_relaxed) < 1500;
-                if (movie != movie_pacing) {
+                // The frame-rate cap from Options > Video > Advanced (30 or 60;
+                // runtime/render/settings.h); NFSC_FPS_LIMIT / framerate_limit
+                // set at start still wins when it's lower.
+                int cap = nfsc_fps_cap.load(std::memory_order_relaxed);
+                double normal = base_vsync_duration_d;
+                if (cvars::vsync && cap > 0) normal = std::max(normal, 1000.0 / cap);
+                double want = movie ? 1000.0 / movie_fps : normal;
+                if (movie != movie_pacing || want != vsync_duration_d) {
                   movie_pacing = movie;
-                  vsync_duration_d = movie ? 1000.0 / movie_fps : base_vsync_duration_d;
+                  vsync_duration_d = want;
                   XELOGI("nfsc: vblanks at {} Hz ({})", 1000.0 / vsync_duration_d,
-                         movie ? "movie playing" : "movie ended");
+                         movie ? "movie playing" : "no movie");
                 }
               }
 

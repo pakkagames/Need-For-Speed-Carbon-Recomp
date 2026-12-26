@@ -1,0 +1,421 @@
+#include "video_menu.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "settings.h"
+#include "window.h"
+#include "../log.h"
+
+namespace nfsc::videomenu
+{
+    namespace
+    {
+        enum : uint16_t
+        {
+            kUp = 0x0001, kDown = 0x0002, kLeft = 0x0004, kRight = 0x0008, kStart = 0x0010, kBack = 0x0020,
+            kA = 0x1000, kB = 0x2000, kX = 0x4000, kY = 0x8000,
+        };
+
+        std::mutex gLock;
+        bool gVisible = false;
+        std::atomic<bool> gOnVideoPage{ false };
+        int gSel = 0;
+        uint16_t gPrev = 0;        // buttons (with the stick as d-pad) at the last poll
+        uint16_t gSwallow = 0;     // buttons held when the page closed: kept from the game until released
+        bool gPrevF10 = false;
+        std::chrono::steady_clock::time_point gRepeatAt;
+
+        struct Row
+        {
+            const char* label;
+            const char* help;
+            bool restart;  // applies on the next start
+        };
+        const Row kRows[] = {
+            { "RESOLUTION", "Renders the game at a higher resolution for a sharper picture. Higher settings need a stronger graphics card.", true },
+            { "TEXTURE FILTERING", "Keeps road and building textures sharp at an angle (anisotropic filtering).", true },
+            { "FRAME RATE", "The game's frame rate cap. Cutscene videos always play at 30 FPS.", false },
+            { "DISPLAY MODE", "Borderless fullscreen on this monitor, or a window. Alt + Enter also switches.", false },
+            { "SCALING", "How the picture is resized to the window: Smooth blends pixels, Sharp keeps them crisp.", false },
+        };
+        constexpr int kRowCount = int(sizeof(kRows) / sizeof(kRows[0]));
+        const int kAnisoValues[] = { -1, 0, 2, 3, 4, 5 };
+
+        std::string valueText(const settings::Graphics& g, int row)
+        {
+            switch (row)
+            {
+            case 0: return g.resolutionScale == 1 ? "720p (Original)" : g.resolutionScale == 2 ? "1440p (2x)" : "2160p (3x)";
+            case 1:
+                switch (g.anisotropic)
+                {
+                case -1: return "Original";
+                case 0: return "Off";
+                case 1: return "1x";
+                case 2: return "2x";
+                case 3: return "4x";
+                case 4: return "8x";
+                default: return "16x";
+                }
+            case 2: return g.fpsCap == 30 ? "30 FPS" : "60 FPS";
+            case 3: return g.fullscreen ? "Fullscreen" : "Windowed";
+            default: return g.sharpScaling ? "Sharp" : "Smooth";
+            }
+        }
+
+        void change(settings::Graphics& g, int row, int dir)
+        {
+            switch (row)
+            {
+            case 0: g.resolutionScale = std::max(1, std::min(3, g.resolutionScale + dir)); break;
+            case 1:
+            {
+                int i = 0;
+                for (int k = 0; k < 6; k++) if (kAnisoValues[k] == g.anisotropic) i = k;
+                i = std::max(0, std::min(5, i + dir));
+                g.anisotropic = kAnisoValues[i];
+                break;
+            }
+            case 2: g.fpsCap = dir > 0 ? 60 : 30; break;
+            case 3: g.fullscreen = dir > 0; break;
+            default: g.sharpScaling = dir > 0; break;
+            }
+        }
+
+        bool needsRestart(const settings::Graphics& g)
+        {
+            settings::Graphics s = settings::AtStart();
+            return g.resolutionScale != s.resolutionScale || g.anisotropic != s.anisotropic;
+        }
+    }
+
+    bool Visible() { std::lock_guard l(gLock); return gVisible; }
+
+    namespace
+    {
+        // The game's Options > Video title ("VIDEO" between its stars) as white pixels, at 1280x720 from
+        // (410, 118): the page is recognised from the picture, since all the menu screens stay loaded.
+        const char* const kVideoTitle[] = {
+            ".....................................................................................................................",
+            ".....................................................................................................................",
+            ".....................................................................................................................",
+            "................###..........###.....###.....######...##.........######...######.......####...####...................",
+            "................###..........###.....###.....######...###........######...######......#####..######..................",
+            "................###..........###.....###.....###......####.......###.................###........####.................",
+            "................###..........###.....###.....##........####......##..................###.........###.................",
+            "................###..........###.....###.....##.........####.....##..................##...........##.................",
+            "................###..........###.....###.....##..........###.....##..................##...........##.................",
+            ".......#........###..........###.....###.....##...........##.....##..................##...........##.........#.......",
+            ".......##.......###..........###.....###.....##...........##.....##..................##...........##.........#.......",
+            ".......##........##.........###......###.....##...........##.....######...###........##...........##.........##......",
+            "....########.....###........###......###.....##...........##.....######...###........##...........##......#######....",
+            ".....#####.......###........###......###.....##...........##.....######...###........##...........##.......#####.....",
+            "......####........##.......###.......###.....##...........##.....##..................##...........##.......####......",
+            ".....#####........###......###.......###.....##...........##.....##..................##...........##.......#####.....",
+            ".....#...#.........##......###.......###.....##...........##.....##..................##...........##.......#...#.....",
+            "...................###....###........###.....##..........###.....##..................##...........##.................",
+            "...................###....###........###.....##........####......##..................##...........##.................",
+            "....................##....##.........###.....##........###.......##..................###.........###.................",
+            "....................##...###.........###.....###......###........###.................####.......###..................",
+            ".....................##..##..........###.....######...##.........######...######......#####...####...................",
+            ".....................#...##..........###.....######...#..........######...######.......####..####....................",
+            ".....................................................................................................................",
+            ".....................................................................................................................",
+            "....................................................................................................................."
+        };
+        constexpr int kTitleX = 410, kTitleY = 118;
+    }
+
+    void DetectVideoPage(const uint32_t* rgba, uint32_t width, uint32_t height, uint32_t stride)
+    {
+        int rows = int(sizeof(kVideoTitle) / sizeof(kVideoTitle[0]));
+        int cols = int(std::strlen(kVideoTitle[0]));
+        double sx = width / 1280.0, sy = height / 720.0;
+        int total = 0, wrong = 0;
+        for (int y = 0; y < rows; y++)
+            for (int x = 0; x < cols; x++)
+            {
+                uint32_t px = uint32_t((kTitleX + x + 0.5) * sx), py = uint32_t((kTitleY + y + 0.5) * sy);
+                if (px >= width || py >= height) return;
+                uint32_t p = rgba[size_t(py) * stride + px];
+                int r = p & 0xFF, g = (p >> 8) & 0xFF, b = (p >> 16) & 0xFF;
+                bool white = std::min(r, std::min(g, b)) > 170;
+                total++;
+                if (white != (kVideoTitle[y][x] == '#')) wrong++;
+            }
+        bool on = wrong * 100 < total * 6;
+        if (on != gOnVideoPage.load()) log("video menu: game's Video page %s", on ? "shown" : "left");
+        gOnVideoPage = on;
+    }
+    void SetOnVideoPage(bool on) { gOnVideoPage = on; }
+    bool OnVideoPage() { return gOnVideoPage; }
+    bool WantsDraw() { return Visible() || gOnVideoPage; }
+
+    bool FilterPad(uint16_t& buttons, int16_t lx, int16_t ly, bool f10Down)
+    {
+        std::lock_guard l(gLock);
+        uint16_t now = buttons;
+        // The left stick works as the d-pad.
+        if (ly > 16000) now |= kUp;
+        if (ly < -16000) now |= kDown;
+        if (lx < -16000) now |= kLeft;
+        if (lx > 16000) now |= kRight;
+        uint16_t pressed = uint16_t(now & ~gPrev);
+        bool f10 = f10Down && !gPrevF10;
+        gPrevF10 = f10Down;
+        // Held d-pad repeats: after 400 ms, then every 110 ms.
+        auto t = std::chrono::steady_clock::now();
+        uint16_t dirs = now & (kUp | kDown | kLeft | kRight);
+        if (pressed & dirs) gRepeatAt = t + std::chrono::milliseconds(400);
+        else if (dirs && t >= gRepeatAt) { pressed |= dirs; gRepeatAt = t + std::chrono::milliseconds(110); }
+        gPrev = now;
+
+        if (!gVisible)
+        {
+            gSwallow &= buttons;  // released buttons go back to the game
+            if (f10 || (gOnVideoPage && (pressed & kX)))
+            {
+                gVisible = true;
+                gSel = 0;
+                buttons = 0;
+                log("video menu: opened");
+                return true;
+            }
+            buttons &= uint16_t(~gSwallow);
+            return false;
+        }
+
+        settings::Graphics g = settings::Get();
+        bool changed = false;
+        if (pressed & kUp) gSel = (gSel + kRowCount - 1) % kRowCount;
+        if (pressed & kDown) gSel = (gSel + 1) % kRowCount;
+        if (pressed & (kLeft | kRight))
+        {
+            settings::Graphics before = g;
+            change(g, gSel, (pressed & kRight) ? 1 : -1);
+            changed = before.resolutionScale != g.resolutionScale || before.anisotropic != g.anisotropic ||
+                      before.fpsCap != g.fpsCap || before.fullscreen != g.fullscreen || before.sharpScaling != g.sharpScaling;
+        }
+        if (pressed & kY) { g = settings::Defaults(); changed = true; }
+        if (changed)
+        {
+            settings::Set(g);
+            render::window::SettingsChanged();
+        }
+        if ((pressed & (kB | kStart)) || f10)
+        {
+            gVisible = false;
+            gSwallow = buttons;  // e.g. B: the game would otherwise see it and leave its Video page too
+            log("video menu: closed (resolution x%d, anisotropic %d, %d fps, %s, %s)", g.resolutionScale, g.anisotropic,
+                g.fpsCap, g.fullscreen ? "fullscreen" : "windowed", g.sharpScaling ? "sharp" : "smooth");
+        }
+        buttons = 0;
+        return true;
+    }
+
+#if defined(_WIN32)
+    namespace
+    {
+        struct Fonts
+        {
+            int height = 0;
+            HFONT title = nullptr, row = nullptr, small = nullptr, glyph = nullptr;
+        } gFonts;
+
+        HFONT makeFont(int px, int weight, bool italic, const wchar_t* face)
+        {
+            return CreateFontW(-px, 0, 0, 0, weight, italic, FALSE, FALSE, DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
+                               ANTIALIASED_QUALITY, DEFAULT_PITCH, face);
+        }
+
+        void ensureFonts(int height)
+        {
+            if (gFonts.height == height) return;
+            for (HFONT f : { gFonts.title, gFonts.row, gFonts.small, gFonts.glyph })
+                if (f) DeleteObject(f);
+            double s = height / 720.0;
+            // Bahnschrift's condensed cuts are close to Carbon's interface type (Windows 10 and later).
+            gFonts.title = makeFont(int(31 * s), FW_BOLD, true, L"Bahnschrift SemiBold Condensed");
+            gFonts.row = makeFont(int(22 * s), FW_SEMIBOLD, false, L"Bahnschrift SemiBold SemiConden");
+            gFonts.small = makeFont(int(17 * s), FW_NORMAL, false, L"Bahnschrift SemiCondensed");
+            gFonts.glyph = makeFont(int(15 * s), FW_BOLD, false, L"Bahnschrift SemiBold");
+            gFonts.height = height;
+        }
+
+        // Pixel helpers on the 0x00RRGGBB frame.
+        struct Canvas
+        {
+            uint32_t* bits;
+            int w, h;
+            void blend(int x0, int y0, int x1, int y1, uint32_t rgb, float a0, float a1 = -1)
+            {
+                if (a1 < 0) a1 = a0;
+                x0 = std::max(0, x0); y0 = std::max(0, y0); x1 = std::min(w, x1); y1 = std::min(h, y1);
+                float r = float((rgb >> 16) & 0xFF), g = float((rgb >> 8) & 0xFF), b = float(rgb & 0xFF);
+                for (int x = x0; x < x1; x++)
+                {
+                    float a = x1 - x0 > 1 ? a0 + (a1 - a0) * float(x - x0) / float(x1 - x0 - 1) : a0;
+                    for (int y = y0; y < y1; y++)
+                    {
+                        uint32_t& p = bits[size_t(y) * w + x];
+                        float pr = float((p >> 16) & 0xFF), pg = float((p >> 8) & 0xFF), pb = float(p & 0xFF);
+                        p = (uint32_t(pr + (r - pr) * a) << 16) | (uint32_t(pg + (g - pg) * a) << 8) | uint32_t(pb + (b - pb) * a);
+                    }
+                }
+            }
+        };
+
+        void text(HDC dc, HFONT font, int x, int y, COLORREF color, const std::string& s, UINT align = DT_LEFT)
+        {
+            SelectObject(dc, font);
+            SetTextColor(dc, color);
+            RECT r{ x - 2000, y - 200, x + 2000, y + 200 };
+            if (align == DT_LEFT) r.left = x;
+            if (align == DT_RIGHT) r.right = x;
+            std::wstring w(s.begin(), s.end());
+            DrawTextW(dc, w.c_str(), int(w.size()), &r, align | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+        }
+
+        int textWidth(HDC dc, HFONT font, const std::string& s)
+        {
+            SelectObject(dc, font);
+            std::wstring w(s.begin(), s.end());
+            SIZE sz{};
+            GetTextExtentPoint32W(dc, w.c_str(), int(w.size()), &sz);
+            return sz.cx;
+        }
+
+        // A button prompt like the game's: a white ring with the button's letter, then the action.
+        int prompt(HDC dc, double s, int x, int y, const char* button, const char* action)
+        {
+            int rad = int(11 * s);
+            HPEN pen = CreatePen(PS_SOLID, std::max(1, int(2 * s)), RGB(235, 235, 235));
+            HGDIOBJ oldPen = SelectObject(dc, pen);
+            HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(HOLLOW_BRUSH));
+            Ellipse(dc, x - rad, y - rad, x + rad, y + rad);
+            SelectObject(dc, oldBrush);
+            SelectObject(dc, oldPen);
+            DeleteObject(pen);
+            text(dc, gFonts.glyph, x, y, RGB(235, 235, 235), button, DT_CENTER);
+            text(dc, gFonts.small, x + rad + int(6 * s), y, RGB(235, 235, 235), action);
+            return x + rad + int(6 * s) + textWidth(dc, gFonts.small, action) + int(30 * s);
+        }
+
+        void star(HDC dc, int cx, int cy, int r, COLORREF color)
+        {
+            POINT pts[10];
+            for (int i = 0; i < 10; i++)
+            {
+                double a = -3.14159265 / 2 + i * 3.14159265 / 5;
+                double rr = (i % 2) ? r * 0.45 : r;
+                pts[i] = { LONG(cx + rr * std::cos(a)), LONG(cy + rr * std::sin(a)) };
+            }
+            HBRUSH brush = CreateSolidBrush(color);
+            HPEN pen = CreatePen(PS_SOLID, 1, color);
+            HGDIOBJ ob = SelectObject(dc, brush), op = SelectObject(dc, pen);
+            Polygon(dc, pts, 10);
+            SelectObject(dc, ob); SelectObject(dc, op);
+            DeleteObject(brush); DeleteObject(pen);
+        }
+
+        void arrow(HDC dc, int cx, int cy, int size, bool right, COLORREF color, int thickness)
+        {
+            HPEN pen = CreatePen(PS_SOLID, thickness, color);
+            HGDIOBJ op = SelectObject(dc, pen);
+            int d = right ? 1 : -1;
+            MoveToEx(dc, cx - d * size / 2, cy - size, nullptr);
+            LineTo(dc, cx + d * size / 2, cy);
+            LineTo(dc, cx - d * size / 2, cy + size);
+            SelectObject(dc, op);
+            DeleteObject(pen);
+        }
+    }
+
+    void Draw(HDC dc, uint32_t* bits, int width, int height)
+    {
+        bool visible;
+        int sel;
+        {
+            std::lock_guard l(gLock);
+            visible = gVisible;
+            sel = gSel;
+        }
+        // Laid out like the game's Options > Video page, in 1280x720 units (centred if not 16:9).
+        double s = height / 720.0;
+        int ox = int((width - 1280 * s) / 2);
+        auto X = [&](double v) { return ox + int(v * s); };
+        auto Y = [&](double v) { return int(v * s); };
+        ensureFonts(height);
+        SetBkMode(dc, TRANSPARENT);
+        Canvas c{ bits, width, height };
+        const COLORREF yellow = RGB(236, 224, 24), white = RGB(240, 240, 240), grey = RGB(178, 178, 184);
+
+        if (!visible)
+        {
+            // The game's Video page: one more prompt after its (B) Done and (Y) Defaults.
+            if (gOnVideoPage) prompt(dc, s, X(606), Y(640), "X", "Advanced");
+            return;
+        }
+
+        settings::Graphics g = settings::Get();
+        // Cover the game's page (its Brightness row) and dim the scene a little, as its pages do.
+        c.blend(0, 0, width, height, 0x000000, 0.25f);
+        c.blend(X(262), Y(168), X(700), Y(612), 0x06080A, 0.88f);
+        c.blend(X(700), Y(168), X(990), Y(612), 0x06080A, 0.88f, 0.0f);
+        c.blend(0, Y(620), width, Y(662), 0x000000, 0.7f);
+
+        // Title bar: dark band with dotted teal edges, the star, *VIDEO ADVANCED*.
+        c.blend(X(300), Y(106), X(980), Y(150), 0x0A0E12, 0.75f, 0.2f);
+        for (int x = 300; x < 980; x += 7)
+        {
+            float a = 0.9f * (1.0f - float(x - 300) / 700.0f);
+            c.blend(X(x), Y(104), X(x + 3), Y(106), 0x58C4BA, a);
+            c.blend(X(x), Y(151), X(x + 3), Y(153), 0x58C4BA, a);
+        }
+        star(dc, X(286), Y(124), int(30 * s), RGB(82, 190, 178));
+        star(dc, X(386), Y(126), int(6 * s), white);
+        text(dc, gFonts.title, X(396), Y(127), white, "VIDEO ADVANCED");
+        star(dc, X(404) + textWidth(dc, gFonts.title, "VIDEO ADVANCED") + int(4 * s), Y(126), int(6 * s), white);
+
+        // Rows: label on the left, value on the right; the selected one in yellow between yellow arrows.
+        const int top = 214, step = 52;
+        for (int i = 0; i < kRowCount; i++)
+        {
+            int cy = top + i * step;
+            bool on = i == sel;
+            text(dc, gFonts.row, X(320), Y(cy), on ? yellow : grey, kRows[i].label);
+            text(dc, gFonts.row, X(628), Y(cy), on ? white : grey, valueText(g, i), DT_RIGHT);
+            if (on)
+            {
+                c.blend(X(320), Y(cy + 16), X(628), Y(cy + 19), 0x58C4BA, 0.85f);  // teal bar, like the slider's
+                arrow(dc, X(292), Y(cy), int(10 * s), false, yellow, std::max(2, int(3 * s)));
+                arrow(dc, X(656), Y(cy), int(10 * s), true, yellow, std::max(2, int(3 * s)));
+            }
+            else
+                for (int x = 320; x < 628; x += 9) c.blend(X(x), Y(cy + 18), X(x + 4), Y(cy + 20), 0x8A8A92, 0.6f);
+        }
+
+        // Help for the selected row (and the restart note in yellow), wrapped under the list.
+        int hy = top + kRowCount * step + 4;
+        SelectObject(dc, gFonts.small);
+        SetTextColor(dc, RGB(205, 205, 210));
+        std::string help = kRows[sel].help;
+        std::wstring wh(help.begin(), help.end());
+        RECT hr{ X(320), Y(hy), X(900), Y(hy + 60) };
+        DrawTextW(dc, wh.c_str(), int(wh.size()), &hr, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
+        if (needsRestart(g))
+            text(dc, gFonts.small, X(320), Y(hy + 62), yellow, "Restart the game to use the new resolution and texture filtering.");
+
+        int px = prompt(dc, s, X(256), Y(640), "B", "Done");
+        prompt(dc, s, std::max(px, X(440)), Y(640), "Y", "Defaults");
+    }
+#endif
+}

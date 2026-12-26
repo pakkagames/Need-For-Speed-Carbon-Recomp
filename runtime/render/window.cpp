@@ -5,10 +5,15 @@
 #define NOMINMAX
 #include <windows.h>
 
+#include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <mutex>
 #include <thread>
 #include <vector>
+
+#include "settings.h"
+#include "video_menu.h"
 
 namespace nfsc::gpu::d3d12 { bool Requested(); }  // kernel/gpu.h
 
@@ -16,10 +21,64 @@ namespace nfsc::render::window
 {
     namespace
     {
+        constexpr UINT kApplySettings = WM_APP + 1;
+
         std::mutex gLock;
         std::vector<uint32_t> gFrame;  // 0x00RRGGBB, as GDI wants
         uint32_t gWidth = 0, gHeight = 0;
         HWND gWindow = nullptr;
+        bool gFullscreen = false;
+        RECT gWindowedRect{};
+
+        // A DIB section the overlay (the VIDEO ADVANCED page) is drawn on, at the frame's size.
+        HDC gOverlayDc = nullptr;
+        HBITMAP gOverlayBitmap = nullptr;
+        uint32_t* gOverlayBits = nullptr;
+        uint32_t gOverlayW = 0, gOverlayH = 0;
+
+        void ensureOverlay(HDC screen, uint32_t w, uint32_t h)
+        {
+            if (gOverlayDc && gOverlayW == w && gOverlayH == h) return;
+            if (!gOverlayDc) gOverlayDc = CreateCompatibleDC(screen);
+            if (gOverlayBitmap) DeleteObject(gOverlayBitmap);
+            BITMAPINFO bi{};
+            bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+            bi.bmiHeader.biWidth = LONG(w);
+            bi.bmiHeader.biHeight = -LONG(h);
+            bi.bmiHeader.biPlanes = 1;
+            bi.bmiHeader.biBitCount = 32;
+            bi.bmiHeader.biCompression = BI_RGB;
+            void* bits = nullptr;
+            gOverlayBitmap = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+            gOverlayBits = static_cast<uint32_t*>(bits);
+            SelectObject(gOverlayDc, gOverlayBitmap);
+            gOverlayW = w; gOverlayH = h;
+        }
+
+        // Borderless fullscreen on the window's monitor, or back to the window it had.
+        void applyDisplay(HWND hwnd)
+        {
+            bool want = settings::Get().fullscreen;
+            if (want == gFullscreen) { InvalidateRect(hwnd, nullptr, FALSE); return; }
+            if (want)
+            {
+                GetWindowRect(hwnd, &gWindowedRect);
+                MONITORINFO mi{ sizeof(mi) };
+                GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi);
+                SetWindowLongW(hwnd, GWL_STYLE, WS_POPUP | WS_VISIBLE);
+                SetWindowPos(hwnd, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top, mi.rcMonitor.right - mi.rcMonitor.left,
+                             mi.rcMonitor.bottom - mi.rcMonitor.top, SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+            }
+            else
+            {
+                SetWindowLongW(hwnd, GWL_STYLE, WS_OVERLAPPEDWINDOW | WS_VISIBLE);
+                SetWindowPos(hwnd, HWND_NOTOPMOST, gWindowedRect.left, gWindowedRect.top,
+                             gWindowedRect.right - gWindowedRect.left, gWindowedRect.bottom - gWindowedRect.top,
+                             SWP_FRAMECHANGED | SWP_SHOWWINDOW);
+            }
+            gFullscreen = want;
+            InvalidateRect(hwnd, nullptr, TRUE);
+        }
 
         LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         {
@@ -32,21 +91,52 @@ namespace nfsc::render::window
                 std::lock_guard lock(gLock);
                 if (gWidth && gHeight)
                 {
-                    BITMAPINFO bi{};
-                    bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
-                    bi.bmiHeader.biWidth = LONG(gWidth);
-                    bi.bmiHeader.biHeight = -LONG(gHeight);  // top-down
-                    bi.bmiHeader.biPlanes = 1;
-                    bi.bmiHeader.biBitCount = 32;
-                    bi.bmiHeader.biCompression = BI_RGB;
-                    SetStretchBltMode(dc, HALFTONE);
-                    StretchDIBits(dc, 0, 0, rc.right, rc.bottom, 0, 0, int(gWidth), int(gHeight), gFrame.data(), &bi,
-                                  DIB_RGB_COLORS, SRCCOPY);
+                    // Keep the picture's shape: black bars where the window's shape differs.
+                    int cw = rc.right, ch = rc.bottom;
+                    int dw = cw, dh = int(int64_t(cw) * gHeight / gWidth);
+                    if (dh > ch) { dh = ch; dw = int(int64_t(ch) * gWidth / gHeight); }
+                    int dx = (cw - dw) / 2, dy = (ch - dh) / 2;
+                    HBRUSH black = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+                    if (dy > 0) { RECT a{ 0, 0, cw, dy }, b{ 0, dy + dh, cw, ch }; FillRect(dc, &a, black); FillRect(dc, &b, black); }
+                    if (dx > 0) { RECT a{ 0, 0, dx, ch }, b{ dx + dw, 0, cw, ch }; FillRect(dc, &a, black); FillRect(dc, &b, black); }
+                    SetStretchBltMode(dc, settings::Get().sharpScaling ? COLORONCOLOR : HALFTONE);
+                    SetBrushOrgEx(dc, 0, 0, nullptr);
+                    if (videomenu::WantsDraw())
+                    {
+                        ensureOverlay(dc, gWidth, gHeight);
+                        std::memcpy(gOverlayBits, gFrame.data(), gFrame.size() * 4);
+                        videomenu::Draw(gOverlayDc, gOverlayBits, int(gWidth), int(gHeight));
+                        GdiFlush();
+                        StretchBlt(dc, dx, dy, dw, dh, gOverlayDc, 0, 0, int(gWidth), int(gHeight), SRCCOPY);
+                    }
+                    else
+                    {
+                        BITMAPINFO bi{};
+                        bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+                        bi.bmiHeader.biWidth = LONG(gWidth);
+                        bi.bmiHeader.biHeight = -LONG(gHeight);  // top-down
+                        bi.bmiHeader.biPlanes = 1;
+                        bi.bmiHeader.biBitCount = 32;
+                        bi.bmiHeader.biCompression = BI_RGB;
+                        StretchDIBits(dc, dx, dy, dw, dh, 0, 0, int(gWidth), int(gHeight), gFrame.data(), &bi,
+                                      DIB_RGB_COLORS, SRCCOPY);
+                    }
                 }
                 EndPaint(hwnd, &ps);
                 return 0;
             }
             if (msg == WM_ERASEBKGND) return 1;
+            if (msg == kApplySettings) { applyDisplay(hwnd); return 0; }
+            // Alt + Enter: fullscreen on/off (saved like the menu's Display Mode).
+            if (msg == WM_SYSKEYDOWN && wp == VK_RETURN && (HIWORD(lp) & KF_ALTDOWN) && !(HIWORD(lp) & KF_REPEAT))
+            {
+                settings::Graphics g = settings::Get();
+                g.fullscreen = !g.fullscreen;
+                settings::Set(g);
+                applyDisplay(hwnd);
+                return 0;
+            }
+            if (msg == WM_SYSCHAR && wp == VK_RETURN) return 0;  // no beep
             return DefWindowProcW(hwnd, msg, wp, lp);
         }
 
@@ -63,6 +153,7 @@ namespace nfsc::render::window
             gWindow = CreateWindowW(wc.lpszClassName, nfsc::gpu::d3d12::Requested() ? L"Need for Speed Carbon (recompiled) - Direct3D 12" : L"Need for Speed Carbon (recompiled) - software renderer",
                                     WS_OVERLAPPEDWINDOW | WS_VISIBLE, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left,
                                     r.bottom - r.top, nullptr, nullptr, wc.hInstance, nullptr);
+            applyDisplay(gWindow);  // fullscreen from the settings file
             MSG msg;
             while (GetMessageW(&msg, nullptr, 0, 0) > 0)
             {
@@ -76,6 +167,7 @@ namespace nfsc::render::window
     {
         static std::once_flag started;
         std::call_once(started, [] { std::thread(thread).detach(); });
+        videomenu::DetectVideoPage(rgba, width, height, stride);
         {
             std::lock_guard lock(gLock);
             gWidth = width; gHeight = height;
@@ -89,10 +181,16 @@ namespace nfsc::render::window
         }
         if (gWindow) InvalidateRect(gWindow, nullptr, FALSE);
     }
+
+    void SettingsChanged()
+    {
+        if (gWindow) PostMessageW(gWindow, kApplySettings, 0, 0);
+    }
 }
 #else
 namespace nfsc::render::window
 {
     void Show(const uint32_t*, uint32_t, uint32_t, uint32_t) {}
+    void SettingsChanged() {}
 }
 #endif

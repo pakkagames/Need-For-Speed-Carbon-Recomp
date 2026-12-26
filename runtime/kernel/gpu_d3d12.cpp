@@ -7,6 +7,11 @@
 
 #include "gpu.h"
 #include "xenia/gpu/gpu_flags.h"
+#include "../render/settings.h"
+
+// Defined in Xenia's texture_cache.cc (no header declares them).
+DECLARE_int32(draw_resolution_scale_x);
+DECLARE_int32(draw_resolution_scale_y);
 #include "thread_cpu.h"
 
 #include <atomic>
@@ -127,6 +132,16 @@ namespace nfsc::gpu::d3d12
         {
             cvars::framerate_limit = uint64_t(std::atoi(f));
             log("d3d12: vblanks at %d Hz (NFSC_FPS_LIMIT)", std::atoi(f));
+        }
+        // Options > Video > Advanced (render/settings.h): resolution and texture filtering are read here, once.
+        {
+            nfsc::settings::Graphics g = nfsc::settings::Get();
+            if (!std::getenv("NFSC_RESOLUTION_SCALE"))
+                cvars::draw_resolution_scale_x = cvars::draw_resolution_scale_y = g.resolutionScale;
+            else
+                cvars::draw_resolution_scale_x = cvars::draw_resolution_scale_y = std::atoi(std::getenv("NFSC_RESOLUTION_SCALE"));
+            cvars::anisotropic_override = g.anisotropic;
+            nfsc::settings::MarkStarted();
         }
         xe::InitializeLogging("nfsc");
         if (!xe::gpu::d3d12::D3D12GraphicsSystem::IsAvailable())

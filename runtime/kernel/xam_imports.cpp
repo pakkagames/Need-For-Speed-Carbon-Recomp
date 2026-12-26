@@ -27,6 +27,7 @@
 using namespace nfsc;
 
 namespace nfsc::input { std::atomic<bool> gPhotoRequest{ false }; }
+#include "../render/video_menu.h"
 
 namespace
 {
@@ -176,6 +177,13 @@ namespace
             bool isDown = combo || down(VK_F12);
             if (isDown && !wasDown) nfsc::input::gPhotoRequest = true;
             wasDown = isDown;
+        }
+        // Options > Video > Advanced (render/video_menu.cpp): while it's open the game gets no input.
+        if (nfsc::videomenu::FilterPad(pad.buttons, pad.lx, pad.ly, down(VK_F10)))
+        {
+            pad.buttons = 0;
+            pad.lx = pad.ly = 0;
+            pad.leftTrigger = pad.rightTrigger = 0;
         }
 #endif
         return pad;
