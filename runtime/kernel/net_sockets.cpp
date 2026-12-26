@@ -375,6 +375,7 @@ PPC_FUNC(__imp__NetDll_closesocket)
     Sock* s = find(ctx.r4.u32);
     if (!s) { ctx.r3.u64 = fail(WSAENOTSOCK); return; }
     ::closesocket(s->s);
+    log("net: closesocket 0x%X", ctx.r4.u32);
     gSocks.erase(ctx.r4.u32);
     ctx.r3.u64 = 0;
 }
@@ -519,6 +520,7 @@ PPC_FUNC(__imp__NetDll_recv)
     NET_ENTRY(NetDll_recv);
     int n = ::recv(hostSock(ctx.r4.u32), guest::ptr<char>(ctx.r5.u32), int(ctx.r6.u32), int(ctx.r7.u32));
     if (n > 0) hexLog("recv", ctx.r4.u32, guest::ptr<uint8_t>(ctx.r5.u32), n);
+    if (n == 0 || (n < 0 && WSAGetLastError() != WSAEWOULDBLOCK)) log("net: recv 0x%X: %d (error %d)", ctx.r4.u32, n, WSAGetLastError());
     ctx.r3.u64 = n == SOCKET_ERROR ? fail(WSAGetLastError()) : uint32_t(n);
 }
 
@@ -527,6 +529,7 @@ PPC_FUNC(__imp__NetDll_send)
     NET_ENTRY(NetDll_send);
     hexLog("send", ctx.r4.u32, guest::ptr<uint8_t>(ctx.r5.u32), int(ctx.r6.u32));
     int n = ::send(hostSock(ctx.r4.u32), guest::ptr<char>(ctx.r5.u32), int(ctx.r6.u32), int(ctx.r7.u32));
+    if (n != int(ctx.r6.u32)) log("net: send 0x%X: %d of %u bytes (error %d)", ctx.r4.u32, n, ctx.r6.u32, WSAGetLastError());
     ctx.r3.u64 = n == SOCKET_ERROR ? fail(WSAGetLastError()) : uint32_t(n);
 }
 

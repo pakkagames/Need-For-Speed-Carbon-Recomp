@@ -143,7 +143,6 @@ namespace nfsc::ea
                 Fields r{{"TXN", txn}};
                 int n = std::atoi(get(f, "xuids.[]").c_str());
                 r.push_back({"userInfo.[]", std::to_string(n)});
-                r.push_back({"userIds.{}", std::to_string(n)});
                 for (int i = 0; i < n; i++)
                 {
                     std::string xuid = get(f, "xuids." + std::to_string(i)), p = "userInfo." + std::to_string(i) + ".";
@@ -199,7 +198,7 @@ namespace nfsc::ea
                 sendPacket(c, "AUTH", 0, {{"ID", id}, {"TITL", "Need for Speed Carbon"}, {"USER", "Player"}});
                 return;
             }
-            if (t == "RGET") { sendPacket(c, "RGET", 0, {{"ID", id}, {"SIZE", "0"}}); return; }
+            if (t == "RGET") { sendPacket(c, "RGET", 0, {{"ID", id}, {"LIST", get(f, "LIST")}, {"SIZE", "0"}}); return; }
             if (t == "PSET" || t == "PADD" || t == "RADD") { sendPacket(c, type, 0, {{"ID", id}}); return; }
             if (t == "LLST")
             {
