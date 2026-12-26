@@ -26,8 +26,11 @@ namespace nfsc::render::window
         constexpr UINT kApplySettings = WM_APP + 1;
 
         std::mutex gLock;
-        std::vector<uint32_t> gFrame;  // 0x00RRGGBB, as GDI wants
-        uint32_t gWidth = 0, gHeight = 0;
+        // Frames are 0x00RRGGBB, as GDI wants. Show converts into gBack (its own), then swaps it with
+        // gFrame under the lock; the paint swaps gFrame into gPaint and draws that without the lock.
+        std::vector<uint32_t> gBack, gFrame, gPaint;
+        uint32_t gBackW = 0, gBackH = 0, gWidth = 0, gHeight = 0, gPaintW = 0, gPaintH = 0;
+        bool gNewFrame = false;
         HWND gWindow = nullptr;
         bool gFullscreen = false;
         RECT gWindowedRect{};
@@ -107,8 +110,20 @@ namespace nfsc::render::window
                 HDC dc = BeginPaint(hwnd, &ps);
                 RECT rc;
                 GetClientRect(hwnd, &rc);
-                std::lock_guard lock(gLock);
-                if (gWidth && gHeight)
+                std::string capture;
+                {
+                    std::lock_guard lock(gLock);
+                    if (gNewFrame)
+                    {
+                        std::swap(gFrame, gPaint);
+                        gPaintW = gWidth; gPaintH = gHeight;
+                        gNewFrame = false;
+                    }
+                    std::swap(capture, gCapturePath);
+                }
+                const uint32_t gWidth = gPaintW, gHeight = gPaintH;
+                const std::vector<uint32_t>& gFrame = gPaint;
+                if (gWidth && gHeight && gFrame.size() >= size_t(gWidth) * gHeight)
                 {
                     // Keep the picture's shape: black bars where the window's shape differs.
                     int cw = rc.right, ch = rc.bottom;
@@ -126,7 +141,7 @@ namespace nfsc::render::window
                         std::memcpy(gOverlayBits, gFrame.data(), gFrame.size() * 4);
                         videomenu::Draw(gOverlayDc, gOverlayBits, int(gWidth), int(gHeight));
                         GdiFlush();
-                        if (!gCapturePath.empty()) { saveBmp(gCapturePath, gOverlayBits, gWidth, gHeight); gCapturePath.clear(); }
+                        if (!capture.empty()) saveBmp(capture, gOverlayBits, gWidth, gHeight);
                         StretchBlt(dc, dx, dy, dw, dh, gOverlayDc, 0, 0, int(gWidth), int(gHeight), SRCCOPY);
                     }
                     else
@@ -188,16 +203,22 @@ namespace nfsc::render::window
         static std::once_flag started;
         std::call_once(started, [] { std::thread(thread).detach(); });
         videomenu::DetectVideoPage(rgba, width, height, stride);
+        gBack.resize(size_t(width) * height);
+        for (uint32_t y = 0; y < height; y++)
+        {
+            const uint32_t* src = rgba + size_t(y) * stride;
+            uint32_t* dst = gBack.data() + size_t(y) * width;
+            for (uint32_t x = 0; x < width; x++)
+            {
+                uint32_t p = src[x];
+                dst[x] = ((p & 0xFF) << 16) | (p & 0xFF00) | ((p >> 16) & 0xFF);
+            }
+        }
         {
             std::lock_guard lock(gLock);
+            std::swap(gBack, gFrame);
             gWidth = width; gHeight = height;
-            gFrame.resize(size_t(width) * height);
-            for (uint32_t y = 0; y < height; y++)
-                for (uint32_t x = 0; x < width; x++)
-                {
-                    uint32_t p = rgba[size_t(y) * stride + x];
-                    gFrame[size_t(y) * width + x] = ((p & 0xFF) << 16) | (p & 0xFF00) | ((p >> 16) & 0xFF);
-                }
+            gNewFrame = true;
         }
         if (gWindow) InvalidateRect(gWindow, nullptr, FALSE);
     }

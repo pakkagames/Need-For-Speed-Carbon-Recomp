@@ -22,6 +22,8 @@ DECLARE_int32(draw_resolution_scale_y);
 #include <unordered_map>
 #include <chrono>
 #include <cstdlib>
+#include <mutex>
+#include <condition_variable>
 #include <cstring>
 #include <memory>
 #include <thread>
@@ -118,6 +120,48 @@ namespace nfsc::gpu::d3d12
 
     bool Active() { return gActive; }
 
+    // Frames from Xenia's swap readback are copied here and shown by a thread of their own: converting
+    // and showing them on Xenia's command thread held up its GPU work (1440p ran at 30 fps that way).
+    // The newest frame wins; one the presenter hasn't got to yet is replaced.
+    namespace
+    {
+        std::mutex gFrameLock;
+        std::condition_variable gFrameReady;
+        std::vector<uint8_t> gPendingFrame, gPresentFrame;
+        uint32_t gPendingW = 0, gPendingH = 0, gPendingPitch = 0, gPendingFormat = 0;
+        bool gHavePending = false;
+
+        void presentThread()
+        {
+            nfsc::kernel::NameHostThread(L"present");
+            for (;;)
+            {
+                uint32_t w, h, pitch, format;
+                {
+                    std::unique_lock l(gFrameLock);
+                    gFrameReady.wait(l, [] { return gHavePending; });
+                    std::swap(gPendingFrame, gPresentFrame);
+                    w = gPendingW; h = gPendingH; pitch = gPendingPitch; format = gPendingFormat;
+                    gHavePending = false;
+                }
+                render::ShowHostFrame(gPresentFrame.data(), w, h, pitch, format);
+            }
+        }
+
+        void queueHostFrame(const void* data, uint32_t width, uint32_t height, uint32_t pitch, uint32_t format)
+        {
+            static std::once_flag started;
+            std::call_once(started, [] { std::thread(presentThread).detach(); });
+            std::lock_guard l(gFrameLock);
+            size_t bytes = size_t(pitch) * height;
+            if (gPendingFrame.size() < bytes) gPendingFrame.resize(bytes);
+            std::memcpy(gPendingFrame.data(), data, bytes);
+            gPendingW = width; gPendingH = height; gPendingPitch = pitch; gPendingFormat = format;
+            gHavePending = true;
+            gFrameReady.notify_one();
+        }
+    }
+
     bool Start()
     {
         if (gActive) return true;
@@ -163,7 +207,7 @@ namespace nfsc::gpu::d3d12
         gKernel = std::make_unique<xe::kernel::KernelState>(gMemory.get(), onInterrupt, nullptr);
         if (!std::getenv("NFSC_GUEST_FRONTBUFFER"))
             xe::nfsc_stats::swap_output = [](const void* data, uint32_t width, uint32_t height, uint32_t pitch,
-                                             uint32_t format) { render::ShowHostFrame(data, width, height, pitch, format); };
+                                             uint32_t format) { queueHostFrame(data, width, height, pitch, format); };
         gGraphics = std::make_unique<xe::gpu::d3d12::D3D12GraphicsSystem>();
         if (gGraphics->Setup(gProcessor.get(), gKernel.get(), nullptr, false) != 0)
         {

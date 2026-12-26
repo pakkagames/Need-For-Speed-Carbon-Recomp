@@ -1542,10 +1542,11 @@ namespace nfsc::render
         auto now = std::chrono::steady_clock::now();
         if (now - lastShown < std::chrono::milliseconds(33) || !width || !height || width > 4096 || height > 4096) return;
         lastShown = now;
-        bool save = now - last >= std::chrono::seconds(2);
+        bool save = now - last >= std::chrono::seconds(10);
         if (save) last = now;
         uint32_t pitch = (width + 31) & ~31u;
-        std::vector<uint32_t> rgba(size_t(width) * height);
+        static std::vector<uint32_t> rgba;  // reused: 15 MB a frame at 1440p
+        rgba.resize(size_t(width) * height);
         const uint32_t guestBase = 0xA0000000u + (physicalAddress & 0x1FFFFFFF);
         for (uint32_t y = 0; y < height; y++)
             for (uint32_t x = 0; x < width; x++)
