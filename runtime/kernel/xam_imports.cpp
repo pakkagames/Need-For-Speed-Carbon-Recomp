@@ -676,8 +676,28 @@ PPC_FUNC(__imp__XMsgInProcessCall)
             if (a < 0x40000000 || a >= 0xA0000000 || !VirtualQuery(guest::base() + a, &mbi, sizeof mbi) ||
                 mbi.State != MEM_COMMIT)
                 return std::string(" (value)");
-            for (int i = 0; i < 32; i += 4) { std::snprintf(b, sizeof b, " %08X", guest::load32(a + i)); s += b; }
-            return s;
+            std::string strings;
+            for (int i = 0; i < 32; i += 4)
+            {
+                uint32_t w = guest::load32(a + i);
+                std::snprintf(b, sizeof b, " %08X", w);
+                s += b;
+                // A word that points at text: show the text too.
+                MEMORY_BASIC_INFORMATION m2{};
+                if (w >= 0x40000000 && w < 0xA0000000 && VirtualQuery(guest::base() + w, &m2, sizeof m2) && m2.State == MEM_COMMIT)
+                {
+                    std::string t;
+                    for (uint32_t k = 0; k < 64; k++)
+                    {
+                        char ch = *guest::ptr<char>(w + k);
+                        if (ch == 0) break;
+                        if (ch < 32 || ch > 126) { t.clear(); break; }
+                        t += ch;
+                    }
+                    if (t.size() >= 4) strings += " [+" + std::to_string(i) + "]=\"" + t + "\"";
+                }
+            }
+            return s + strings;
         };
         log("xmsg: call to app 0x%08X, message 0x%08X, param1 0x%08X [%s ], param2 0x%08X [%s ]", ctx.r3.u32, ctx.r4.u32,
             ctx.r5.u32, dump(ctx.r5.u32).c_str(), ctx.r6.u32, dump(ctx.r6.u32).c_str());
@@ -705,4 +725,12 @@ PPC_FUNC(__imp__XMsgInProcessCall)
         if (lockedPtr) guest::store32(lockedPtr, 0);
     }
     ctx.r3.u64 = kErrorSuccess;
+}
+
+// XMsgCancelIORequest(XOVERLAPPED*, BOOL wait): nothing is ever left pending, so there is nothing to cancel.
+PPC_FUNC(__imp__XMsgCancelIORequest)
+{
+    NFSC_IMPORT_CALL(XMsgCancelIORequest);
+    log("xmsg: cancel request 0x%08X (lr %08X)", ctx.r3.u32, uint32_t(ctx.lr));
+    ctx.r3.u64 = 0;
 }
