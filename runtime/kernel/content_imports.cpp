@@ -44,6 +44,9 @@ namespace
     uint32_t complete(uint32_t overlapped, uint32_t result, uint32_t length = 0)
     {
         if (!overlapped) return result;
+        static const bool trace = std::getenv("NFSC_NET_PROBE") != nullptr;
+        static int traced = 0;
+        if (trace && traced++ < 300) log("overlapped 0x%08X completed: result 0x%X, %u", overlapped, result, length);
         guest::store32(overlapped + 0, result);
         guest::store32(overlapped + 4, length);
         guest::store32(overlapped + 24, result);
