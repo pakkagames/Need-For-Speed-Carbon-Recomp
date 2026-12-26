@@ -727,6 +727,13 @@ PPC_FUNC(__imp__XMsgInProcessCall)
         if (controllerPtr) guest::store32(controllerPtr, 0);
         if (lockedPtr) guest::store32(lockedPtr, 0);
     }
+    // XLiveBase (0xFC) requests that go to Xbox Live services (friends, messages, ...) fail, as with no
+    // Live connection; answering them "done" with an empty reply made the game's friends code assert.
+    if (ctx.r3.u32 == 0xFC && ctx.r4.u32 != 0x00058004 && ctx.r4.u32 != 0x00058007 && ctx.r4.u32 != 0x00058046)
+    {
+        ctx.r3.u64 = 0x80004005;  // E_FAIL
+        return;
+    }
     ctx.r3.u64 = kErrorSuccess;
 }
 
