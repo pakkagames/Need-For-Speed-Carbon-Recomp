@@ -103,6 +103,19 @@ namespace nfsc::ea
             return v.substr(0, v.find(':'));
         }
 
+        // Accounts: one per XUID, user id from the XUID's low bits, name as the game last gave it.
+        std::map<std::string, std::string> gNames;
+        uint32_t userIdFor(const std::string& xuid)
+        {
+            uint64_t x = std::strtoull(xuid.c_str(), nullptr, 10);
+            return uint32_t(100000 + (x ^ (x >> 32)) % 900000000);
+        }
+        std::string nameFor(const std::string& xuid)
+        {
+            auto it = gNames.find(xuid);
+            return it != gNames.end() ? it->second : "Player";
+        }
+
         void handle(SOCKET c, const char* type, uint32_t flagsTxn, const Fields& f)
         {
             std::string t(type, 4), txn = get(f, "TXN");
@@ -121,6 +134,22 @@ namespace nfsc::ea
                 });
                 // EA's servers followed Hello with a memory check (server-initiated: flags 0xC0, no number).
                 sendPacket(c, "fsys", 0xC0000000, {{"TXN", "MemCheck"}, {"memcheck.[]", "0"}, {"type", "0"}, {"salt", "5"}});
+                return;
+            }
+            if (t == "acct" && txn == "GetUserIdsByXuids")
+            {
+                // Every Xbox user has an EA account here: the user id is made from the XUID.
+                Fields r{{"TXN", txn}};
+                int n = std::atoi(get(f, "xuids.[]").c_str());
+                r.push_back({"userInfo.[]", std::to_string(n)});
+                for (int i = 0; i < n; i++)
+                {
+                    std::string xuid = get(f, "xuids." + std::to_string(i)), p = "userInfo." + std::to_string(i) + ".";
+                    r.push_back({p + "xuid", xuid});
+                    r.push_back({p + "userId", std::to_string(userIdFor(xuid))});
+                    r.push_back({p + "userName", nameFor(xuid)});
+                }
+                sendPacket(c, "acct", flagsTxn, r);
                 return;
             }
             if (t == "fsys" && (txn == "Ping" || txn == "MemCheck")) return;  // keep-alives
