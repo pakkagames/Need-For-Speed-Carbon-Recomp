@@ -669,7 +669,12 @@ PPC_FUNC(__imp__XMsgInProcessCall)
         auto dump = [](uint32_t a) {
             std::string s;
             char b[12];
-            for (int i = 0; a && i < 32; i += 4) { std::snprintf(b, sizeof b, " %08X", guest::load32(a + i)); s += b; }
+            // Only what is plainly a pointer to committed memory (a parameter may be a plain value).
+            MEMORY_BASIC_INFORMATION mbi{};
+            if (a < 0x40000000 || a >= 0xA0000000 || !VirtualQuery(guest::base() + a, &mbi, sizeof mbi) ||
+                mbi.State != MEM_COMMIT)
+                return std::string(" (value)");
+            for (int i = 0; i < 32; i += 4) { std::snprintf(b, sizeof b, " %08X", guest::load32(a + i)); s += b; }
             return s;
         };
         log("xmsg: call to app 0x%08X, message 0x%08X, param1 0x%08X [%s ], param2 0x%08X [%s ]", ctx.r3.u32, ctx.r4.u32,
