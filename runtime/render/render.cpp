@@ -37,6 +37,9 @@
 #include <wincodec.h>
 #pragma comment(lib, "windowscodecs.lib")
 #pragma comment(lib, "ole32.lib")
+#undef small  // rpcndr.h's
+#undef near
+#undef far
 #endif
 #include <ctime>
 #include <filesystem>
@@ -1738,10 +1741,10 @@ namespace nfsc::render
             {
                 if (b.done || t < b.at) continue;
                 uint32_t hw = width / 2, hh = height / 2;
-                std::vector<uint32_t> small(size_t(hw) * hh);
+                std::vector<uint32_t> half(size_t(hw) * hh);
                 for (uint32_t y = 0; y < hh; y++)
-                    for (uint32_t x = 0; x < hw; x++) small[size_t(y) * hw + x] = rgba[size_t(y * 2) * width + x * 2];
-                b.frames.push_back(std::move(small));
+                    for (uint32_t x = 0; x < hw; x++) half[size_t(y) * hw + x] = rgba[size_t(y * 2) * width + x * 2];
+                b.frames.push_back(std::move(half));
                 b.times.push_back(t * 1000.0);
                 if (int(b.frames.size()) >= b.count)
                 {
