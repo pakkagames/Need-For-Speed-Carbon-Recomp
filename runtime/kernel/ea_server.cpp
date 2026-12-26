@@ -119,6 +119,8 @@ namespace nfsc::ea
                     {"theaterIp", serverIp()},
                     {"theaterPort", std::to_string(theaterPort())},
                 });
+                // EA's servers followed Hello with a memory check (server-initiated: flags 0xC0, no number).
+                sendPacket(c, "fsys", 0xC0000000, {{"TXN", "MemCheck"}, {"memcheck.[]", "0"}, {"type", "0"}, {"salt", "5"}});
                 return;
             }
             if (t == "fsys" && (txn == "Ping" || txn == "MemCheck")) return;  // keep-alives
