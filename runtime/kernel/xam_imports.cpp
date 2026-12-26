@@ -663,8 +663,32 @@ PPC_FUNC(__imp__XMsgInProcessCall)
 {
     NFSC_IMPORT_CALL(XMsgInProcessCall);
     static int logged = 0;
-    if (logged++ < 200) log("xmsg: call to app 0x%08X, message 0x%08X", ctx.r3.u32, ctx.r4.u32);
     guest::setBase(base);
+    if (logged++ < 200)
+    {
+        auto dump = [](uint32_t a) {
+            std::string s;
+            char b[12];
+            for (int i = 0; a && i < 32; i += 4) { std::snprintf(b, sizeof b, " %08X", guest::load32(a + i)); s += b; }
+            return s;
+        };
+        log("xmsg: call to app 0x%08X, message 0x%08X, param1 0x%08X [%s ], param2 0x%08X [%s ]", ctx.r3.u32, ctx.r4.u32,
+            ctx.r5.u32, dump(ctx.r5.u32).c_str(), ctx.r6.u32, dump(ctx.r6.u32).c_str());
+    }
+    // XLiveBase (app 0xFC) 0x58007 = XOnlineGetServiceInfo(serviceId, XONLINE_SERVICE_INFO* out): where a
+    // title server is (u32 service id, IN_ADDR, u16 port, u16 reserved). Online, every service is our
+    // server: NFSC_EA_SERVICE=<ip:port> (default 127.0.0.1:20920).
+    if (ctx.r3.u32 == 0xFC && ctx.r4.u32 == 0x00058007 && ctx.r6.u32 && std::getenv("NFSC_NET_PROBE")) {
+        const char* e = std::getenv("NFSC_EA_SERVICE");
+        std::string v = e && *e ? e : "127.0.0.1:20920";
+        unsigned a = 127, b = 0, c = 0, d = 1, port = 20920;
+        std::sscanf(v.c_str(), "%u.%u.%u.%u:%u", &a, &b, &c, &d, &port);
+        guest::store32(ctx.r6.u32 + 0, ctx.r5.u32);
+        guest::store32(ctx.r6.u32 + 4, (a << 24) | (b << 16) | (c << 8) | d);
+        *guest::ptr<uint16_t>(ctx.r6.u32 + 8) = __builtin_bswap16(uint16_t(port));
+        *guest::ptr<uint16_t>(ctx.r6.u32 + 10) = 0;
+        log("xlive: service 0x%08X is at %s", ctx.r5.u32, v.c_str());
+    }
     // XMP (app 0xFA) 0x7001B = XMPGetPlaybackController: Param1 -> { client, controller*, locked* }.
     // Report that the game controls music playback and that it is not locked (as Xenia does).
     if (ctx.r3.u32 == 0xFA && ctx.r4.u32 == 0x0007001B && ctx.r5.u32) {

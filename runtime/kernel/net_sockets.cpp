@@ -227,7 +227,55 @@ namespace
         }
     }
     std::once_flag gPollStart;
-    void startPoll() { std::call_once(gPollStart, [] { std::thread(pollThread).detach(); }); }
+    void sniffServer();
+    void startPoll()
+    {
+        std::call_once(gPollStart, [] {
+            std::thread(pollThread).detach();
+            if (std::getenv("NFSC_LOBBY_SNIFF")) std::thread(sniffServer).detach();
+        });
+    }
+
+    // NFSC_LOBBY_SNIFF=<port>: a listener on 127.0.0.1 that logs what the game sends it and answers nothing,
+    // to learn the EA Nation protocol the game speaks.
+    void sniffServer()
+    {
+        startup();
+        SOCKET l = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        sockaddr_in a{};
+        a.sin_family = AF_INET;
+        a.sin_port = htons(uint16_t(std::atoi(std::getenv("NFSC_LOBBY_SNIFF"))));
+        inet_pton(AF_INET, "127.0.0.1", &a.sin_addr);
+        if (::bind(l, reinterpret_cast<sockaddr*>(&a), sizeof a) || ::listen(l, 4))
+        {
+            log("lobby sniff: can't listen on %s (%d)", addrText(a).c_str(), WSAGetLastError());
+            return;
+        }
+        log("lobby sniff: listening on %s", addrText(a).c_str());
+        for (;;)
+        {
+            SOCKET c = ::accept(l, nullptr, nullptr);
+            if (c == INVALID_SOCKET) return;
+            std::thread([c] {
+                char buf[4096];
+                int n;
+                while ((n = ::recv(c, buf, sizeof buf, 0)) > 0)
+                {
+                    std::string hex, text;
+                    char b[4];
+                    for (int i = 0; i < n && i < 256; i++)
+                    {
+                        std::snprintf(b, sizeof b, "%02X", uint8_t(buf[i]));
+                        hex += b;
+                        text += (buf[i] >= 32 && buf[i] < 127) ? buf[i] : '.';
+                    }
+                    log("lobby sniff: %d bytes: %s | %s", n, text.c_str(), hex.c_str());
+                }
+                log("lobby sniff: connection closed");
+                ::closesocket(c);
+            }).detach();
+        }
+    }
 
     // Guest fd_set <-> host.
     void readSet(uint32_t a, fd_set& set, std::vector<std::pair<uint32_t, SOCKET>>& map)
@@ -301,6 +349,7 @@ PPC_FUNC(__imp__NetDll_socket)
     NET_ENTRY(NetDll_socket);
     if (!net::Online()) { ctx.r3.u64 = fail(WSAENETDOWN); return; }
     startup();
+    startPoll();
     int type = int(ctx.r5.u32), proto = int(ctx.r6.u32);
     // IPPROTO_VDP (254, voice and data over UDP) and other console protocols: plain UDP / TCP.
     int hostProto = type == SOCK_DGRAM ? IPPROTO_UDP : IPPROTO_TCP;
