@@ -291,6 +291,12 @@ namespace nfsc::ea
                     std::string shown = text(f);
                     if (shown.size() > 600) shown = shown.substr(0, 600) + "...";
                     log("ea: <- %.4s %08X %s", buf.data(), flagsTxn, shown.c_str());
+                    // NFSC_EA_DELAY=<TYPE>:<ms> (tests): wait before answering that type, to see what the game does meanwhile.
+                    if (const char* d = std::getenv("NFSC_EA_DELAY"); d && std::strncmp(d, buf.data(), 4) == 0 && d[4] == ':')
+                    {
+                        log("ea: holding the %.4s answer for %s ms", buf.data(), d + 5);
+                        std::this_thread::sleep_for(std::chrono::milliseconds(std::atoi(d + 5)));
+                    }
                     handle(c, buf.data(), flagsTxn, f);
                     buf.erase(buf.begin(), buf.begin() + len);
                 }
