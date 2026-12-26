@@ -88,18 +88,4 @@ PPC_FUNC(__imp__NetDll_XNetGetEthernetLinkStatus)
     static const bool probe = [] { const char* e = std::getenv("NFSC_NET_PROBE"); return e && *e == '1'; }();
     ctx.r3.u64 = probe ? 0x1 | 0x4 | 0x10 : 0;
 }
-
-// DWORD WSAWaitForMultipleEvents(DWORD Caller, DWORD Count, HANDLE* Events, BOOL WaitAll, DWORD Timeout,
-// BOOL Alertable): there is no network, so nothing is ever signalled. Wait out the timeout (at most
-// 100 ms at a time) and report WSA_WAIT_TIMEOUT; returning at once made the game's network thread spin
-// on a core (millions of calls a second).
-PPC_FUNC(__imp__NetDll_WSAWaitForMultipleEvents)
-{
-    NFSC_IMPORT_CALL(NetDll_WSAWaitForMultipleEvents);
-    uint32_t timeout = ctx.r7.u32;
-    std::this_thread::sleep_for(std::chrono::milliseconds(timeout == 0 ? 1 : std::min<uint32_t>(timeout, 100)));
-    ctx.r3.u64 = 0x102;  // WSA_WAIT_TIMEOUT
-}
-
-// BOOL WSAResetEvent(DWORD Caller, HANDLE Event)
-PPC_FUNC(__imp__NetDll_WSAResetEvent) { NFSC_IMPORT_CALL(NetDll_WSAResetEvent); ctx.r3.u64 = 1; }
+// WSAWaitForMultipleEvents and the WSA event calls are in net_sockets.cpp.

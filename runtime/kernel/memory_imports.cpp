@@ -416,3 +416,21 @@ PPC_FUNC(__imp__ExFreePool)
 {
     NFSC_IMPORT_CALL(ExFreePool);
 }
+
+// XamAlloc(flags, size, void** out) / XamFree(ptr): XAM's own heap, from the same pool as ExAllocatePool.
+PPC_FUNC(__imp__XamAlloc)
+{
+    NFSC_IMPORT_CALL(XamAlloc);
+    nfsc::guest::setBase(base);
+    uint32_t size = ctx.r4.u32, out = ctx.r5.u32;
+    uint32_t p = allocate(gVirtual, alignUp(size ? size : 1, 0x10), 0x10, PAGE_READWRITE, gVirtualBytes);
+    if (p) std::memset(nfsc::guest::ptr<uint8_t>(p), 0, size);
+    if (out) nfsc::guest::store32(out, p);
+    ctx.r3.u64 = p ? 0 : 0x8007000E;  // E_OUTOFMEMORY
+}
+
+PPC_FUNC(__imp__XamFree)
+{
+    NFSC_IMPORT_CALL(XamFree);
+    ctx.r3.u64 = 0;
+}
