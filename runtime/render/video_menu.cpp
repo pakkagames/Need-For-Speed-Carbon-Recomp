@@ -40,7 +40,7 @@ namespace nfsc::videomenu
             bool restart;  // applies on the next start
         };
         const Row kRows[] = {
-            { "RESOLUTION", "Renders the game at a higher resolution for a sharper picture. Higher settings need a stronger graphics card.", true },
+            { "RESOLUTION", "Renders the game at a higher resolution for a sharper picture. On a 1080p screen, 1440p is scaled down for a sharper picture.", true },
             { "TEXTURE FILTERING", "Keeps road and building textures sharp at an angle (anisotropic filtering).", true },
             { "FRAME RATE", "The game's frame rate cap. Cutscene videos always play at 30 FPS.", false },
             { "DISPLAY MODE", "Borderless fullscreen on this monitor, or a window. Alt + Enter also switches.", false },
