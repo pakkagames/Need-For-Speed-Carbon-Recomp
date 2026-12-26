@@ -1,9 +1,13 @@
 NFSC_MEM_DEBUG=0
 NFSC_GPU_DEBUG=0
-NFSC_RUN_SECONDS=292
-NFSC_AUTO_INPUT=start@60,start@75,start@120,right@150,right@158,right@166,right@174,right@182,right@190,right@198,right@206,a@218,right@230,right@238,right@246,right@254,right@262,right@270,a@280
+NFSC_RUN_SECONDS=305
+NFSC_AUTO_INPUT=start@60,start@75,start@120,right@150,right@158,right@166,right@174,right@182,right@190,right@198,right@206,a@218,right@230,a@240,down@252,down@258,down@264
 NFSC_ISO=C:\Users\thetr\Downloads\Need for Speed - Carbon (USA) (En,Es)\Need for Speed - Carbon (USA) (En,Es).iso
 NFSC_IMPORT_STATS=1
-NFSC_SHOT_TIMES=214,226,234,242,250,258,266,274,286
+NFSC_SHOT_TIMES=236,246,256,262,268,300
 NFSC_CONTENT_DIR=C:\Users\thetr\Downloads\Need for Speed - Carbon (USA) (En,Es)\nfsc-test-content
 NFSC_LOCK_LOG_MS=10
+NFSC_FIND_TEXT=.fng|.FNG|FNG
+NFSC_FIND_TEXT_AT=272
+NFSC_FIND_TEXT_MIN=90000000
+NFSC_FIND_TEXT_MAX_HITS=40

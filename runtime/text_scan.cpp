@@ -68,7 +68,11 @@ namespace nfsc::textscan
                 wide.push_back(w);
             }
             std::vector<int> hits(needles.size() * 2, 0);
-            uint8_t* p = base;
+            // NFSC_FIND_TEXT_MIN=hex: skip hits below this guest address (e.g. 0x90000000 for heap only);
+            // NFSC_FIND_TEXT_MAX_HITS: hits logged per needle (default 12).
+            static const uint32_t minAddr = [] { const char* e = std::getenv("NFSC_FIND_TEXT_MIN"); return e ? uint32_t(std::strtoul(e, nullptr, 16)) : 0u; }();
+            static const int maxHits = [] { const char* e = std::getenv("NFSC_FIND_TEXT_MAX_HITS"); return e ? std::atoi(e) : 12; }();
+            uint8_t* p = base + minAddr;
             uint8_t* end = base + 0x100000000ull;
             MEMORY_BASIC_INFORMATION mbi;
             while (p < end && VirtualQuery(p, &mbi, sizeof mbi))
@@ -80,7 +84,7 @@ namespace nfsc::textscan
                     for (size_t i = 0; i < needles.size() * 2; i++)
                     {
                         const std::string& n = i % 2 ? wide[i / 2] : needles[i / 2];
-                        for (uint8_t* q = r; q + n.size() <= rEnd && hits[i] < 12; q++)
+                        for (uint8_t* q = r; q + n.size() <= rEnd && hits[i] < maxHits; q++)
                         {
                             q = static_cast<uint8_t*>(std::memchr(q, n[0], rEnd - q - n.size() + 1));
                             if (!q) break;
