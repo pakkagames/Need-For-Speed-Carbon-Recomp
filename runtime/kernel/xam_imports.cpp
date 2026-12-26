@@ -295,7 +295,7 @@ PPC_FUNC(__imp__XamInputSetState)
             });
         return fn;
     }();
-    if (enabled && in && setState && gXInputUser >= 0)
+    if (in)
     {
         XINPUT_VIBRATION v{};
         v.wLeftMotorSpeed = __builtin_bswap16(*guest::ptr<uint16_t>(in));
@@ -304,14 +304,16 @@ PPC_FUNC(__imp__XamInputSetState)
         static int logged = 0;
         if (v.wLeftMotorSpeed != lastL || v.wRightMotorSpeed != lastR)
         {
+            int u = gXInputUser;
             if ((v.wLeftMotorSpeed || v.wRightMotorSpeed) && logged < 3)
             {
                 logged++;
-                std::fprintf(stderr, "[nfsc] rumble: %u / %u\n", v.wLeftMotorSpeed, v.wRightMotorSpeed);
+                std::fprintf(stderr, "[nfsc] rumble: %u / %u (%s)\n", v.wLeftMotorSpeed, v.wRightMotorSpeed,
+                    !enabled ? "off: NFSC_RUMBLE=0" : u < 0 ? "no controller" : "sent to the controller");
             }
             lastL = v.wLeftMotorSpeed;
             lastR = v.wRightMotorSpeed;
-            setState(DWORD(gXInputUser), &v);
+            if (enabled && setState && u >= 0) setState(DWORD(u), &v);
         }
     }
 #endif
