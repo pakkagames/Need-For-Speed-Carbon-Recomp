@@ -5,6 +5,7 @@
 // <file name>.header so it can be listed again later. Opening a package (XamContentCreateEx) mounts its
 // folder under the root name the game picks ("save:" and so on), so the game's ordinary file calls
 // read and write real files there. Only the hard drive (device 1) exists.
+#include "dlc.h"
 #include "files.h"
 #include "../import_stats.h"
 #include "guest.h"
@@ -86,6 +87,14 @@ namespace
         return root / hex;
     }
 
+    // DLC packages from the player's DLC folder are unpacked the first time the game looks for
+    // marketplace content (type 2).
+    void importDlcOnce(uint32_t type)
+    {
+        static std::once_flag once;
+        if (type == 2) std::call_once(once, [] { dlc::Import(typeFolder(2)); });
+    }
+
     struct Package { fs::path folder, header; std::string fileName; };
 
     Package packageFor(uint32_t contentData)
@@ -138,6 +147,7 @@ PPC_FUNC(__imp__XamContentCreateEx)
     uint32_t overlapped = guest::load32(ctx.r1.u32 + 0x54);
     if (!data || root.empty()) { ctx.r3.u64 = complete(overlapped, kInvalidParameter); return; }
 
+    importDlcOnce(guest::load32(data + 4));
     Package p = packageFor(data);
     std::error_code ec;
     bool exists = fs::is_directory(p.folder, ec);
@@ -289,6 +299,7 @@ PPC_FUNC(__imp__XamContentCreateEnumerator)
     NFSC_IMPORT_CALL(XamContentCreateEnumerator);
     uint32_t device = ctx.r4.u32, type = ctx.r5.u32, items = ctx.r7.u32, sizePtr = ctx.r8.u32, out = ctx.r9.u32;
     Enumerator e;
+    importDlcOnce(type);
     if (device == 0 || device == kHardDrive)
     {
         std::error_code ec;

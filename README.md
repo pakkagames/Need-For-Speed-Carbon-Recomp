@@ -143,3 +143,7 @@ Cutscenes (WMV videos) play at 30 fps like the console; the game goes back to 60
 
 Controller rumble: the game's vibration is passed on to the PC controller (turn it off with the game's own vibration
 setting, or NFSC_RUMBLE=0). Options > Video > Advanced > Frame rate also offers 120 FPS for high-refresh displays.
+
+DLC: copy your own downloaded content packages from an Xbox 360 (`Content\0000000000000000\454107EC\00000002\`)
+into the game folder's `DLC` folder; the game unpacks them on its first look for marketplace content
+(runtime/kernel/dlc.cpp, STFS reader). Nothing is unlocked without the packages.

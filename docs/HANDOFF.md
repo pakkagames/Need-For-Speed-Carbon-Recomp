@@ -173,3 +173,11 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   Game time is delta-based (KeQueryPerformanceFrequency once per frame). 1440p free roam: about 85-90 fps.
 - 120 FPS limits (free roam, 4060 Ti): x1 (720p) 93-113 fps, x2 (1440p) 78-96 fps; NFSC_READBACK_INTERVAL=1000
   changes nothing. CPU-bound: guest1 ~80%, GPU_Commands ~54% (Xenia's command processor), gpu-wptr ~45% (spin poll).
+
+### DLC (2026-12-26)
+- runtime/kernel/dlc.cpp: STFS (LIVE/PIRS/CON) packages for title 454107EC, content type 2, from <game>\DLC
+  (NFSC_DLC_DIR) are unpacked once into the type-2 content folder with a .header (XCONTENT_DATA) and a .source
+  stamp; then the normal content code lists and mounts them. Triggered by the first type-2 enumerate/open
+  (the game enumerates type 2 on device 0 at boot). Reader tested on Linux against generated packages
+  (consecutive and chained files, more than 0xAA blocks); not yet with a real package.
+- Only the user's own packages: there is no unlock without them (the user asked; paid content stays paid).
