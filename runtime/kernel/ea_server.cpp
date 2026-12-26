@@ -142,12 +142,15 @@ namespace nfsc::ea
                 Fields r{{"TXN", txn}};
                 int n = std::atoi(get(f, "xuids.[]").c_str());
                 r.push_back({"userInfo.[]", std::to_string(n)});
+                r.push_back({"userIds.{}", std::to_string(n)});
                 for (int i = 0; i < n; i++)
                 {
                     std::string xuid = get(f, "xuids." + std::to_string(i)), p = "userInfo." + std::to_string(i) + ".";
                     r.push_back({p + "xuid", xuid});
                     r.push_back({p + "userId", std::to_string(userIdFor(xuid))});
                     r.push_back({p + "userName", nameFor(xuid)});
+                    // The SDK reads the answer as a map keyed by XUID ("userIds.{%s}.userId" in the game).
+                    r.push_back({"userIds.{" + xuid + "}.userId", std::to_string(userIdFor(xuid))});
                 }
                 sendPacket(c, "acct", flagsTxn, r);
                 return;

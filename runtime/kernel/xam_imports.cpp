@@ -640,7 +640,8 @@ PPC_FUNC(__imp__XMsgStartIORequestEx)
     NFSC_IMPORT_CALL(XMsgStartIORequestEx);
     guest::setBase(base);
     static int logged = 0;
-    if (logged++ < 200)
+    // XMP's 0x7001A (music playback state) repeats all game long; don't let it use up the log.
+    if (ctx.r3.u32 != 0xFA && logged++ < 200)
         log("xmsg: async request to app 0x%08X, message 0x%08X, buffer 0x%08X (%u bytes)", ctx.r3.u32, ctx.r4.u32,
             ctx.r6.u32, ctx.r7.u32);
     ctx.r3.u64 = completeOverlapped(ctx.r5.u32, kErrorSuccess);
@@ -652,7 +653,8 @@ PPC_FUNC(__imp__XMsgStartIORequest)
     NFSC_IMPORT_CALL(XMsgStartIORequest);
     guest::setBase(base);
     static int logged = 0;
-    if (logged++ < 200)
+    // XMP's 0x7001A (music playback state) repeats all game long; don't let it use up the log.
+    if (ctx.r3.u32 != 0xFA && logged++ < 200)
         log("xmsg: async request to app 0x%08X, message 0x%08X, buffer 0x%08X (%u bytes)", ctx.r3.u32, ctx.r4.u32,
             ctx.r6.u32, ctx.r7.u32);
     ctx.r3.u64 = completeOverlapped(ctx.r5.u32, kErrorSuccess);
