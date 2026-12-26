@@ -11,6 +11,7 @@
 // left unanswered, which shows what the game wants next.
 #include "../log.h"
 
+#include <cctype>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -128,7 +129,7 @@ namespace nfsc::ea
                     {"curTime", now()},
                     {"activityTimeoutSecs", "3600"},
                     {"messengerIp", serverIp()},
-                    {"messengerPort", "0"},
+                    {"messengerPort", std::to_string(theaterPort() + 5)},
                     {"theaterIp", serverIp()},
                     {"theaterPort", std::to_string(theaterPort())},
                 });
@@ -208,6 +209,16 @@ namespace nfsc::ea
             }
             if (t == "fsys" && (txn == "Ping" || txn == "MemCheck")) return;  // keep-alives
             if (t == "fsys" && txn == "Goodbye") return;
+            if (std::isupper(uint8_t(type[0])))
+            {
+                // Theater / messenger request not known yet: an empty answer with its number.
+                Fields r;
+                if (!tid.empty()) r.push_back({"TID", tid});
+                if (!get(f, "ID").empty()) r.push_back({"ID", get(f, "ID")});
+                log("ea: (guessing an empty answer for %.4s)", type);
+                sendPacket(c, type, 0, r);
+                return;
+            }
             // Not known yet: answer with the transaction alone (success, no data), so the game shows what it
             // asks for next. Each one is logged and then filled in properly.
             log("ea: (guessing an empty answer for %.4s %s)", type, txn.c_str());
@@ -271,6 +282,7 @@ namespace nfsc::ea
         // FESL on the given port (the game's own is 18220), the Theater (game lobby) service 5 above it.
         std::thread(listener, uint16_t(std::atoi(e))).detach();
         std::thread(listener, uint16_t(std::atoi(e) + 5)).detach();
+        std::thread(listener, uint16_t(std::atoi(e) + 10)).detach();  // messenger
     }
 }
 #else
