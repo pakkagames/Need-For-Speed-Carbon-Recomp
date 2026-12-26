@@ -635,7 +635,7 @@ PPC_FUNC(__imp__NetDll_WSAWaitForMultipleEvents)
     std::optional<int64_t> t;
     if (timeout != 0xFFFFFFFF) t = -int64_t(timeout) * 10000;
     uint32_t r = kernel::Wait(objects.data(), uint32_t(objects.size()), waitAll != 0, t);
-    ctx.r3.u64 = r == kernel::STATUS_TIMEOUT ? 0x102 : r;
+    ctx.r3.u64 = r == 0x102 ? 0x102 : r;  // STATUS_TIMEOUT (a macro in winnt.h)
 }
 
 PPC_FUNC(__imp__NetDll_WSAGetLastError) { NET_ENTRY(NetDll_WSAGetLastError); ctx.r3.u64 = tLastError; }
