@@ -42,7 +42,9 @@ namespace nfsc::textscan
 
         std::string context(const uint8_t* p, const uint8_t* lo, const uint8_t* hi, bool wide)
         {
-            const int span = wide ? 160 : 80;
+            // NFSC_FIND_TEXT_SPAN: bytes of context before a hit (twice that after); default 80.
+            static const int narrow = [] { const char* e = std::getenv("NFSC_FIND_TEXT_SPAN"); return e ? std::atoi(e) : 80; }();
+            const int span = wide ? narrow * 2 : narrow;
             const uint8_t* a = std::max(lo, p - span);
             const uint8_t* b = std::min(hi, p + span * 2);
             std::string s;
