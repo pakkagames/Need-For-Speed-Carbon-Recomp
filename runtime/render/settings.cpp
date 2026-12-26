@@ -20,7 +20,12 @@ namespace nfsc::settings
         bool gLoaded = false;
         Graphics gCurrent, gAtStart;
 
-        std::filesystem::path path() { return nfsc::files::DataDir() / "settings.ini"; }
+        // NFSC_SETTINGS_FILE: another file (test runs use their own, so they never change the player's).
+        std::filesystem::path path()
+        {
+            if (const char* e = std::getenv("NFSC_SETTINGS_FILE")) return e;
+            return nfsc::files::DataDir() / "settings.ini";
+        }
 
         int clampInt(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
 

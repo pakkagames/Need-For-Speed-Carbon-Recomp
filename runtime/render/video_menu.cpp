@@ -246,7 +246,7 @@ namespace nfsc::videomenu
             gFonts.title = makeFont(int(31 * s), FW_BOLD, true, L"Bahnschrift SemiBold Condensed");
             gFonts.row = makeFont(int(22 * s), FW_SEMIBOLD, false, L"Bahnschrift SemiBold SemiConden");
             gFonts.small = makeFont(int(18 * s), FW_NORMAL, false, L"Bahnschrift SemiCondensed");
-            gFonts.prompt = makeFont(int(20 * s), FW_SEMIBOLD, false, L"Bahnschrift SemiBold SemiConden");
+            gFonts.prompt = makeFont(int(20 * s), FW_NORMAL, false, L"Bahnschrift SemiCondensed");
             gFonts.glyph = makeFont(int(19 * s), FW_BOLD, false, L"Bahnschrift");
             gFonts.height = height;
         }
@@ -318,7 +318,7 @@ namespace nfsc::videomenu
             text(dc, gFonts.glyph, x, y, RGB(246, 246, 246), button, DT_CENTER);
             int tx = x + int(ro + 7 * s);
             text(dc, gFonts.prompt, tx + std::max(1, int(1.5 * s)), y + std::max(1, int(1.5 * s)), RGB(8, 8, 10), action);
-            text(dc, gFonts.prompt, tx, y, RGB(194, 194, 197), action);
+            text(dc, gFonts.prompt, tx, y, RGB(186, 186, 190), action);
             return x + int(186 * s);
         }
 
