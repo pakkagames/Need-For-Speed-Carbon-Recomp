@@ -110,7 +110,7 @@ namespace
     std::map<std::string, Package> gOpen;
 
     // Content enumerators: the XCONTENT_DATA records still to hand out.
-    struct Enumerator { std::vector<std::vector<uint8_t>> items; size_t next = 0; uint32_t itemSize = kContentDataSize; };
+    struct Enumerator { std::vector<std::vector<uint8_t>> items; size_t next = 0; uint32_t itemSize = kContentDataSize; uint32_t extra = 0; };
     std::map<uint32_t, Enumerator> gEnumerators;  // by handle
 
     uint32_t newEnumerator(Enumerator e)
@@ -358,4 +358,41 @@ PPC_FUNC(__imp__XamEnumerate)
     }
     if (returned) guest::store32(returned, count);
     ctx.r3.u64 = complete(overlapped, count ? kSuccess : kNoMoreFiles, count);
+}
+
+// XamCreateEnumeratorHandle(user, app, openMessage, closeMessage, extraSize, itemCount, flags, HANDLE* out):
+// an enumerator for one of XAM's apps (friends, sessions, ... on Xbox Live) with extraSize bytes the title
+// fills in (XamGetPrivateEnumStructureFromHandle). There is no Xbox Live, so every such list is empty.
+PPC_FUNC(__imp__XamCreateEnumeratorHandle)
+{
+    NFSC_IMPORT_CALL(XamCreateEnumeratorHandle);
+    uint32_t app = ctx.r4.u32, open = ctx.r5.u32, extraSize = ctx.r7.u32, out = ctx.r10.u32;
+    Enumerator e;
+    e.itemSize = 1;  // no items
+    if (extraSize)
+    {
+        e.extra = kernel::AllocateObject(extraSize);
+        std::memset(guest::ptr<uint8_t>(e.extra), 0, extraSize);
+    }
+    static int logged = 0;
+    if (logged++ < 20)
+        log("xam: enumerator for app 0x%X (messages 0x%X/0x%X, %u items, %u extra bytes): empty", app, open,
+            ctx.r6.u32, ctx.r8.u32, extraSize);
+    uint32_t handle = newEnumerator(std::move(e));
+    if (out) guest::store32(out, handle);
+    ctx.r3.u64 = kSuccess;
+}
+
+// XamGetPrivateEnumStructureFromHandle(handle, void** out)
+PPC_FUNC(__imp__XamGetPrivateEnumStructureFromHandle)
+{
+    NFSC_IMPORT_CALL(XamGetPrivateEnumStructureFromHandle);
+    uint32_t handle = ctx.r3.u32, out = ctx.r4.u32, extra = 0;
+    {
+        std::lock_guard lock(gLock);
+        auto it = gEnumerators.find(handle);
+        if (it != gEnumerators.end()) extra = it->second.extra;
+    }
+    if (out) guest::store32(out, extra);
+    ctx.r3.u64 = extra ? kSuccess : 0x6;  // ERROR_INVALID_HANDLE
 }
