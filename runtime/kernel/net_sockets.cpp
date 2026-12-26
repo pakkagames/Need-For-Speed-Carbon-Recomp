@@ -40,6 +40,8 @@
 
 using namespace nfsc;
 
+namespace nfsc::ea { void StartLocalServer(); }
+
 namespace nfsc::net
 {
     bool Online()
@@ -233,6 +235,7 @@ namespace
         std::call_once(gPollStart, [] {
             std::thread(pollThread).detach();
             if (std::getenv("NFSC_LOBBY_SNIFF")) std::thread(sniffServer).detach();
+            ea::StartLocalServer();
         });
     }
 

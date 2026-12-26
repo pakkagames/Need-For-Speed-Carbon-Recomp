@@ -1,0 +1,190 @@
+// Our own stand-in for EA Nation, the EA online service the game talks to (EA's servers are gone).
+//
+// The game reaches it through XOnlineGetServiceInfo (xam_imports.cpp) and an ordinary TCP connection
+// (net_sockets.cpp). It speaks EA's FESL protocol in plain text (on the console Xbox Live encrypted the
+// link): each packet is a 12-byte header (4-letter type such as "fsys" or "acct"; a u32 whose top byte is
+// flags and the rest the transaction number; a u32 length that includes the header) and then
+// "key=value" lines, ending with a NUL.
+//
+// NFSC_EA_LOCAL_SERVER=<port> (18220, as the game uses) runs it inside the game on 127.0.0.1 (the first step; later it moves out
+// so friends can share one). Every packet is logged; transactions it doesn't know yet are logged and
+// left unanswered, which shows what the game wants next.
+#include "../log.h"
+
+#include <chrono>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <map>
+#include <string>
+#include <thread>
+#include <vector>
+
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <winsock2.h>
+#include <ws2tcpip.h>
+
+namespace nfsc::ea
+{
+    namespace
+    {
+        using Fields = std::vector<std::pair<std::string, std::string>>;
+
+        std::string get(const Fields& f, const std::string& key)
+        {
+            for (auto& [k, v] : f) if (k == key) return v;
+            return {};
+        }
+
+        Fields parse(const char* p, size_t n)
+        {
+            Fields f;
+            std::string line;
+            for (size_t i = 0; i <= n; i++)
+            {
+                char c = i < n ? p[i] : '\n';
+                if (c == '\n' || c == '\0')
+                {
+                    auto eq = line.find('=');
+                    if (eq != std::string::npos) f.push_back({line.substr(0, eq), line.substr(eq + 1)});
+                    line.clear();
+                    if (c == '\0') break;
+                }
+                else line += c;
+            }
+            return f;
+        }
+
+        std::string text(const Fields& f)
+        {
+            std::string s;
+            for (auto& [k, v] : f) s += k + "=" + v + " ";
+            return s;
+        }
+
+        void sendPacket(SOCKET c, const char type[4], uint32_t flagsTxn, const Fields& f)
+        {
+            std::string body;
+            for (auto& [k, v] : f) body += k + "=" + v + "\n";
+            body += '\0';
+            uint32_t len = uint32_t(12 + body.size());
+            std::vector<char> out(12);
+            std::memcpy(out.data(), type, 4);
+            for (int i = 0; i < 4; i++) out[4 + i] = char(flagsTxn >> (24 - 8 * i));
+            for (int i = 0; i < 4; i++) out[8 + i] = char(len >> (24 - 8 * i));
+            out.insert(out.end(), body.begin(), body.end());
+            ::send(c, out.data(), int(out.size()), 0);
+            log("ea: -> %.4s %08X %s", type, flagsTxn, text(f).c_str());
+        }
+
+        std::string now()
+        {
+            std::time_t t = std::time(nullptr);
+            std::tm g{};
+            gmtime_s(&g, &t);
+            char b[64];
+            std::strftime(b, sizeof b, "\"%b-%d-%Y %H:%M:%S UTC\"", &g);
+            return b;
+        }
+
+        uint16_t theaterPort()
+        {
+            const char* e = std::getenv("NFSC_EA_LOCAL_SERVER");
+            return uint16_t((e && *e ? std::atoi(e) : 18220) + 5);
+        }
+
+        std::string serverIp()
+        {
+            const char* e = std::getenv("NFSC_EA_SERVICE");
+            std::string v = e && *e ? e : "127.0.0.1:20920";
+            return v.substr(0, v.find(':'));
+        }
+
+        void handle(SOCKET c, const char* type, uint32_t flagsTxn, const Fields& f)
+        {
+            std::string t(type, 4), txn = get(f, "TXN");
+            if (t == "fsys" && txn == "Hello")
+            {
+                sendPacket(c, "fsys", flagsTxn, {
+                    {"TXN", "Hello"},
+                    {"domainPartition.domain", "eagames"},
+                    {"domainPartition.subDomain", "NFS-2007"},
+                    {"curTime", now()},
+                    {"activityTimeoutSecs", "3600"},
+                    {"messengerIp", serverIp()},
+                    {"messengerPort", "0"},
+                    {"theaterIp", serverIp()},
+                    {"theaterPort", std::to_string(theaterPort())},
+                });
+                return;
+            }
+            if (t == "fsys" && (txn == "Ping" || txn == "MemCheck")) return;  // keep-alives
+            if (t == "fsys" && txn == "Goodbye") return;
+            log("ea: (no answer yet for %.4s %s)", type, txn.c_str());
+        }
+
+        void client(SOCKET c)
+        {
+            std::vector<char> buf;
+            char chunk[4096];
+            int n;
+            while ((n = ::recv(c, chunk, sizeof chunk, 0)) > 0)
+            {
+                buf.insert(buf.end(), chunk, chunk + n);
+                while (buf.size() >= 12)
+                {
+                    uint32_t len = uint32_t(uint8_t(buf[8])) << 24 | uint32_t(uint8_t(buf[9])) << 16 |
+                                   uint32_t(uint8_t(buf[10])) << 8 | uint8_t(buf[11]);
+                    if (len < 12 || len > 1 << 20) { log("ea: bad packet length %u", len); buf.clear(); break; }
+                    if (buf.size() < len) break;
+                    uint32_t flagsTxn = uint32_t(uint8_t(buf[4])) << 24 | uint32_t(uint8_t(buf[5])) << 16 |
+                                        uint32_t(uint8_t(buf[6])) << 8 | uint8_t(buf[7]);
+                    Fields f = parse(buf.data() + 12, len - 12);
+                    log("ea: <- %.4s %08X %s", buf.data(), flagsTxn, text(f).c_str());
+                    handle(c, buf.data(), flagsTxn, f);
+                    buf.erase(buf.begin(), buf.begin() + len);
+                }
+            }
+            log("ea: client left");
+            ::closesocket(c);
+        }
+
+        void listener(uint16_t port)
+        {
+            SOCKET l = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+            sockaddr_in a{};
+            a.sin_family = AF_INET;
+            a.sin_port = htons(port);
+            a.sin_addr.s_addr = htonl(INADDR_ANY);
+            if (::bind(l, reinterpret_cast<sockaddr*>(&a), sizeof a) || ::listen(l, 8))
+            {
+                log("ea: can't listen on port %u (%d)", port, WSAGetLastError());
+                return;
+            }
+            log("ea: EA Nation stand-in listening on port %u", port);
+            for (;;)
+            {
+                SOCKET c = ::accept(l, nullptr, nullptr);
+                if (c == INVALID_SOCKET) return;
+                log("ea: client connected");
+                std::thread(client, c).detach();
+            }
+        }
+    }
+
+    // Started once by the socket layer when NFSC_EA_LOCAL_SERVER is set.
+    void StartLocalServer()
+    {
+        const char* e = std::getenv("NFSC_EA_LOCAL_SERVER");
+        if (!e || !*e) return;
+        // FESL on the given port (the game's own is 18220), the Theater (game lobby) service 5 above it.
+        std::thread(listener, uint16_t(std::atoi(e))).detach();
+        std::thread(listener, uint16_t(std::atoi(e) + 5)).detach();
+    }
+}
+#else
+namespace nfsc::ea { void StartLocalServer() {} }
+#endif
