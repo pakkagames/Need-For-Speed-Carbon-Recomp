@@ -152,9 +152,27 @@ namespace nfsc::ea
                 sendPacket(c, "acct", flagsTxn, r);
                 return;
             }
+            if (t == "acct" && txn == "GetTos")
+            {
+                sendPacket(c, "acct", flagsTxn, {{"TXN", txn}, {"tos", "\"This is a fan-run stand-in for EA Nation. Play nice.\""}});
+                return;
+            }
+            if (t == "acct" && (txn == "XBL360Login" || txn == "XBLLogin" || txn == "Login" || txn == "XBL360AddAccount" || txn == "AddAccount"))
+            {
+                std::string xuid = get(f, "xuid");
+                if (!get(f, "gamertag").empty()) gNames[xuid] = get(f, "gamertag");
+                else if (!get(f, "name").empty()) gNames[xuid] = get(f, "name");
+                std::string id = std::to_string(userIdFor(xuid));
+                sendPacket(c, "acct", flagsTxn, {{"TXN", txn}, {"lkey", "NFSC" + id + "Lkey"}, {"userId", id},
+                    {"profileId", id}, {"displayName", nameFor(xuid)}, {"name", nameFor(xuid)}, {"entitledGameFeatureWrappers.[]", "0"}});
+                return;
+            }
             if (t == "fsys" && (txn == "Ping" || txn == "MemCheck")) return;  // keep-alives
             if (t == "fsys" && txn == "Goodbye") return;
-            log("ea: (no answer yet for %.4s %s)", type, txn.c_str());
+            // Not known yet: answer with the transaction alone (success, no data), so the game shows what it
+            // asks for next. Each one is logged and then filled in properly.
+            log("ea: (guessing an empty answer for %.4s %s)", type, txn.c_str());
+            sendPacket(c, type, flagsTxn, {{"TXN", txn}});
         }
 
         void client(SOCKET c)
