@@ -171,3 +171,5 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   Verified the game sends values (22615/0 in a wall scrape); not yet felt on a real controller.
 - fps_cap 120 (settings, menu, NFSC_FPS_CAP for tests). With no NFSC_FPS_LIMIT the cap alone sets the vblank rate.
   Game time is delta-based (KeQueryPerformanceFrequency once per frame). 1440p free roam: about 85-90 fps.
+- 120 FPS limits (free roam, 4060 Ti): x1 (720p) 93-113 fps, x2 (1440p) 78-96 fps; NFSC_READBACK_INTERVAL=1000
+  changes nothing. CPU-bound: guest1 ~80%, GPU_Commands ~54% (Xenia's command processor), gpu-wptr ~45% (spin poll).
