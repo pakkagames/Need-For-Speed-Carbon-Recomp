@@ -34,7 +34,7 @@ namespace nfsc::settings
         {
             g.resolutionScale = clampInt(g.resolutionScale, 1, 3);
             g.anisotropic = clampInt(g.anisotropic, -1, 5);
-            g.fpsCap = g.fpsCap <= 30 ? 30 : 60;
+            g.fpsCap = g.fpsCap <= 30 ? 30 : g.fpsCap >= 120 ? 120 : 60;
             g.antiAliasing = clampInt(g.antiAliasing, 0, 2);
         }
 
@@ -58,6 +58,8 @@ namespace nfsc::settings
                 else if (key == "sharp_scaling") gCurrent.sharpScaling = v != 0;
                 else if (key == "anti_aliasing") gCurrent.antiAliasing = v;
             }
+            // NFSC_FPS_CAP (tests): overrides the file's frame-rate cap.
+            if (const char* e = std::getenv("NFSC_FPS_CAP"); e && std::atoi(e) > 0) gCurrent.fpsCap = std::atoi(e);
             sanitize(gCurrent);
             nfsc_fps_cap = gCurrent.fpsCap;
             xe::nfsc_stats::fxaa = gCurrent.antiAliasing;

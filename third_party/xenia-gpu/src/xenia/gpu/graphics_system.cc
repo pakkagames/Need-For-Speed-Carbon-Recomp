@@ -217,12 +217,16 @@ X_STATUS GraphicsSystem::Setup(cpu::Processor* processor,
                     std::chrono::steady_clock::now().time_since_epoch()).count();
                 bool movie = movie_fps > 0 && cvars::vsync &&
                              now_ms - nfsc_last_movie_read_ms.load(std::memory_order_relaxed) < 1500;
-                // The frame-rate cap from Options > Video > Advanced (30 or 60;
+                // The frame-rate cap from Options > Video > Advanced (30, 60 or 120;
                 // runtime/render/settings.h); NFSC_FPS_LIMIT / framerate_limit
                 // set at start still wins when it's lower.
+                // 120 goes above framerate_limit's 60, so the cap sets the rate
+                // by itself unless NFSC_FPS_LIMIT asked for one.
                 int cap = nfsc_fps_cap.load(std::memory_order_relaxed);
+                static const bool explicit_limit = std::getenv("NFSC_FPS_LIMIT") != nullptr;
                 double normal = base_vsync_duration_d;
-                if (cvars::vsync && cap > 0) normal = std::max(normal, 1000.0 / cap);
+                if (cvars::vsync && cap > 0)
+                  normal = explicit_limit ? std::max(normal, 1000.0 / cap) : std::max(5.0, 1000.0 / cap);
                 double want = movie ? 1000.0 / movie_fps : normal;
                 if (movie != movie_pacing || want != vsync_duration_d) {
                   movie_pacing = movie;

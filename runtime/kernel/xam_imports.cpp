@@ -10,6 +10,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <algorithm>
@@ -27,6 +28,8 @@
 using namespace nfsc;
 
 namespace nfsc::input { std::atomic<bool> gPhotoRequest{ false }; }
+// The XInput slot of the controller in use (-1: none yet), for rumble.
+static std::atomic<int> gXInputUser{ -1 };
 #include "../render/video_menu.h"
 
 namespace
@@ -167,6 +170,7 @@ namespace
             for (DWORD user = 0; getState && user < 4; user++)
                 if (getState(user, &state) == ERROR_SUCCESS)
                 {
+                    gXInputUser = int(user);
                     const XINPUT_GAMEPAD& g = state.Gamepad;
                     pad.buttons |= g.wButtons;
                     pad.leftTrigger = std::max(pad.leftTrigger, g.bLeftTrigger);
@@ -268,10 +272,50 @@ PPC_FUNC(__imp__XamInputGetState)
     ctx.r3.u64 = kErrorSuccess;
 }
 
+// XamInputSetState(user, flags, XINPUT_VIBRATION* in): two big-endian motor speeds, passed on to the PC controller
+// (rumble). NFSC_RUMBLE=0 turns it off. The game's own vibration setting still applies: when it is off the game
+// sends zeros.
 PPC_FUNC(__imp__XamInputSetState)
 {
     NFSC_IMPORT_CALL(XamInputSetState);
-    ctx.r3.u64 = padConnected(ctx.r3.u32) ? kErrorSuccess : kErrorDeviceNotConnected;
+    uint32_t user = ctx.r3.u32, in = ctx.r5.u32;
+    if (!padConnected(user)) { ctx.r3.u64 = kErrorDeviceNotConnected; return; }
+#ifdef _WIN32
+    static const bool enabled = [] { const char* v = std::getenv("NFSC_RUMBLE"); return !v || std::atoi(v) != 0; }();
+    using Fn = DWORD(WINAPI*)(DWORD, XINPUT_VIBRATION*);
+    static Fn setState = [] {
+        HMODULE lib = LoadLibraryW(L"xinput1_4.dll");
+        if (!lib) lib = LoadLibraryW(L"xinput9_1_0.dll");
+        Fn fn = lib ? reinterpret_cast<Fn>(GetProcAddress(lib, "XInputSetState")) : Fn(nullptr);
+        if (fn)
+            std::atexit([] {
+                XINPUT_VIBRATION off{};
+                int u = gXInputUser;
+                if (u >= 0) setState(DWORD(u), &off);
+            });
+        return fn;
+    }();
+    if (enabled && in && setState && gXInputUser >= 0)
+    {
+        XINPUT_VIBRATION v{};
+        v.wLeftMotorSpeed = __builtin_bswap16(*guest::ptr<uint16_t>(in));
+        v.wRightMotorSpeed = __builtin_bswap16(*guest::ptr<uint16_t>(in + 2));
+        static uint16_t lastL = 0, lastR = 0;
+        static int logged = 0;
+        if (v.wLeftMotorSpeed != lastL || v.wRightMotorSpeed != lastR)
+        {
+            if ((v.wLeftMotorSpeed || v.wRightMotorSpeed) && logged < 3)
+            {
+                logged++;
+                std::fprintf(stderr, "[nfsc] rumble: %u / %u\n", v.wLeftMotorSpeed, v.wRightMotorSpeed);
+            }
+            lastL = v.wLeftMotorSpeed;
+            lastR = v.wRightMotorSpeed;
+            setState(DWORD(gXInputUser), &v);
+        }
+    }
+#endif
+    ctx.r3.u64 = kErrorSuccess;
 }
 
 namespace

@@ -43,7 +43,7 @@ namespace nfsc::videomenu
             { "RESOLUTION", "Renders the game at a higher resolution for a sharper picture. On a 1080p screen, 1440p is scaled down for a sharper picture.", true },
             { "TEXTURE FILTERING", "Keeps road and building textures sharp at an angle (anisotropic filtering).", true },
             { "ANTI-ALIASING", "Smooths jagged edges (FXAA). High smooths more, but softens the picture a little.", false },
-            { "FRAME RATE", "The game's frame rate cap. Cutscene videos always play at 30 FPS.", false },
+            { "FRAME RATE", "The game's frame rate cap. 120 FPS needs a 120 Hz display to look smooth. Cutscene videos always play at 30 FPS.", false },
             { "DISPLAY MODE", "Borderless fullscreen on this monitor, or a window. Alt + Enter also switches.", false },
             { "SCALING", "How the picture is resized to the window: Smooth blends pixels, Sharp keeps them crisp.", false },
         };
@@ -67,7 +67,7 @@ namespace nfsc::videomenu
                 default: return "16x";
                 }
             case 2: return g.antiAliasing == 0 ? "Off" : g.antiAliasing == 1 ? "FXAA" : "FXAA (High)";
-            case 3: return g.fpsCap == 30 ? "30 FPS" : "60 FPS";
+            case 3: return g.fpsCap == 30 ? "30 FPS" : g.fpsCap == 120 ? "120 FPS" : "60 FPS";
             case 4: return g.fullscreen ? "Fullscreen" : "Windowed";
             default: return g.sharpScaling ? "Sharp" : "Smooth";
             }
@@ -87,7 +87,7 @@ namespace nfsc::videomenu
                 break;
             }
             case 2: g.antiAliasing = std::max(0, std::min(2, g.antiAliasing + dir)); break;
-            case 3: g.fpsCap = dir > 0 ? 60 : 30; break;
+            case 3: g.fpsCap = dir > 0 ? (g.fpsCap >= 60 ? 120 : 60) : (g.fpsCap <= 60 ? 30 : 60); break;
             case 4: g.fullscreen = dir > 0; break;
             default: g.sharpScaling = dir > 0; break;
             }
