@@ -6,7 +6,9 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
+#include <string>
 #include <cstring>
 #include <mutex>
 #include <thread>
@@ -35,6 +37,23 @@ namespace nfsc::render::window
         HBITMAP gOverlayBitmap = nullptr;
         uint32_t* gOverlayBits = nullptr;
         uint32_t gOverlayW = 0, gOverlayH = 0;
+        std::string gCapturePath;  // RequestCapture
+
+        void saveBmp(const std::string& path, const uint32_t* bits, uint32_t w, uint32_t h)
+        {
+            BITMAPFILEHEADER fh{};
+            BITMAPINFOHEADER ih{};
+            ih.biSize = sizeof ih; ih.biWidth = LONG(w); ih.biHeight = -LONG(h); ih.biPlanes = 1; ih.biBitCount = 32;
+            ih.biCompression = BI_RGB;
+            fh.bfType = 0x4D42; fh.bfOffBits = sizeof fh + sizeof ih; fh.bfSize = fh.bfOffBits + w * h * 4;
+            if (FILE* f = std::fopen(path.c_str(), "wb"))
+            {
+                std::fwrite(&fh, sizeof fh, 1, f);
+                std::fwrite(&ih, sizeof ih, 1, f);
+                std::fwrite(bits, 4, size_t(w) * h, f);
+                std::fclose(f);
+            }
+        }
 
         void ensureOverlay(HDC screen, uint32_t w, uint32_t h)
         {
@@ -107,6 +126,7 @@ namespace nfsc::render::window
                         std::memcpy(gOverlayBits, gFrame.data(), gFrame.size() * 4);
                         videomenu::Draw(gOverlayDc, gOverlayBits, int(gWidth), int(gHeight));
                         GdiFlush();
+                        if (!gCapturePath.empty()) { saveBmp(gCapturePath, gOverlayBits, gWidth, gHeight); gCapturePath.clear(); }
                         StretchBlt(dc, dx, dy, dw, dh, gOverlayDc, 0, 0, int(gWidth), int(gHeight), SRCCOPY);
                     }
                     else
@@ -182,6 +202,12 @@ namespace nfsc::render::window
         if (gWindow) InvalidateRect(gWindow, nullptr, FALSE);
     }
 
+    void RequestCapture(const std::string& path)
+    {
+        std::lock_guard lock(gLock);
+        gCapturePath = path;
+    }
+
     void SettingsChanged()
     {
         if (gWindow) PostMessageW(gWindow, kApplySettings, 0, 0);
@@ -192,5 +218,6 @@ namespace nfsc::render::window
 {
     void Show(const uint32_t*, uint32_t, uint32_t, uint32_t) {}
     void SettingsChanged() {}
+    void RequestCapture(const std::string&) {}
 }
 #endif

@@ -1645,6 +1645,12 @@ namespace nfsc::render
                 std::filesystem::create_directories(shotDir, shotEc);
                 char name[32];
                 std::snprintf(name, sizeof name, "shot_%03d.bmp", int(t));
+                {
+                    // The picture as shown, with the VIDEO ADVANCED page drawn on it, when that has anything.
+                    char ui[48];
+                    std::snprintf(ui, sizeof ui, "ui_%03d.bmp", int(t));
+                    window::RequestCapture((shotDir / ui).string());
+                }
                 writeBmp(shotDir / name, rgba.data(), width, height, width);
             }
         }
