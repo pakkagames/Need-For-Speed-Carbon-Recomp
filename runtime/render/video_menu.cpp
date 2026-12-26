@@ -227,7 +227,7 @@ namespace nfsc::videomenu
         struct Fonts
         {
             int height = 0;
-            HFONT title = nullptr, row = nullptr, small = nullptr, glyph = nullptr;
+            HFONT title = nullptr, row = nullptr, small = nullptr, prompt = nullptr, glyph = nullptr;
         } gFonts;
 
         HFONT makeFont(int px, int weight, bool italic, const wchar_t* face)
@@ -239,14 +239,15 @@ namespace nfsc::videomenu
         void ensureFonts(int height)
         {
             if (gFonts.height == height) return;
-            for (HFONT f : { gFonts.title, gFonts.row, gFonts.small, gFonts.glyph })
+            for (HFONT f : { gFonts.title, gFonts.row, gFonts.small, gFonts.prompt, gFonts.glyph })
                 if (f) DeleteObject(f);
             double s = height / 720.0;
             // Bahnschrift's condensed cuts are close to Carbon's interface type (Windows 10 and later).
             gFonts.title = makeFont(int(31 * s), FW_BOLD, true, L"Bahnschrift SemiBold Condensed");
             gFonts.row = makeFont(int(22 * s), FW_SEMIBOLD, false, L"Bahnschrift SemiBold SemiConden");
-            gFonts.small = makeFont(int(17 * s), FW_NORMAL, false, L"Bahnschrift SemiCondensed");
-            gFonts.glyph = makeFont(int(15 * s), FW_BOLD, false, L"Bahnschrift SemiBold");
+            gFonts.small = makeFont(int(18 * s), FW_NORMAL, false, L"Bahnschrift SemiCondensed");
+            gFonts.prompt = makeFont(int(21 * s), FW_SEMIBOLD, false, L"Bahnschrift SemiBold SemiConden");
+            gFonts.glyph = makeFont(int(17 * s), FW_BOLD, false, L"Bahnschrift SemiBold");
             gFonts.height = height;
         }
 
@@ -296,7 +297,7 @@ namespace nfsc::videomenu
         // A button prompt like the game's: a white ring with the button's letter, then the action.
         int prompt(HDC dc, double s, int x, int y, const char* button, const char* action)
         {
-            int rad = int(11 * s);
+            int rad = int(12 * s);
             HPEN pen = CreatePen(PS_SOLID, std::max(1, int(2 * s)), RGB(235, 235, 235));
             HGDIOBJ oldPen = SelectObject(dc, pen);
             HGDIOBJ oldBrush = SelectObject(dc, GetStockObject(HOLLOW_BRUSH));
@@ -305,8 +306,8 @@ namespace nfsc::videomenu
             SelectObject(dc, oldPen);
             DeleteObject(pen);
             text(dc, gFonts.glyph, x, y, RGB(235, 235, 235), button, DT_CENTER);
-            text(dc, gFonts.small, x + rad + int(6 * s), y, RGB(235, 235, 235), action);
-            return x + rad + int(6 * s) + textWidth(dc, gFonts.small, action) + int(30 * s);
+            text(dc, gFonts.prompt, x + rad + int(6 * s), y, RGB(235, 235, 235), action);
+            return x + rad + int(6 * s) + textWidth(dc, gFonts.prompt, action) + int(30 * s);
         }
 
         void star(HDC dc, int cx, int cy, int r, COLORREF color)
@@ -368,9 +369,10 @@ namespace nfsc::videomenu
         settings::Graphics g = settings::Get();
         // Cover the game's page (its Brightness row) and dim the scene a little, as its pages do.
         c.blend(0, 0, width, height, 0x000000, 0.25f);
-        c.blend(X(262), Y(168), X(700), Y(612), 0x06080A, 0.88f);
-        c.blend(X(700), Y(168), X(990), Y(612), 0x06080A, 0.88f, 0.0f);
-        c.blend(0, Y(620), width, Y(662), 0x000000, 0.7f);
+        c.blend(X(200), Y(168), X(262), Y(612), 0x06080A, 0.0f, 0.96f);
+        c.blend(X(262), Y(168), X(700), Y(612), 0x06080A, 0.96f);
+        c.blend(X(700), Y(168), X(1000), Y(612), 0x06080A, 0.96f, 0.0f);
+        c.blend(0, Y(618), width, Y(664), 0x000000, 0.97f);
 
         // Title bar: dark band with dotted teal edges, the star, *VIDEO ADVANCED*.
         c.blend(X(300), Y(106), X(980), Y(150), 0x0A0E12, 0.75f, 0.2f);
