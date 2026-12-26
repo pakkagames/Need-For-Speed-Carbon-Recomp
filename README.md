@@ -95,7 +95,7 @@ Settings (environment variables, or lines in `run-env.txt` for test runs):
 - `NFSC_XNADDR=hex`: the network state the game sees (default none, so it doesn't try Xbox Live).
 
 Graphics settings: **Options > Video**, then **X (Advanced)** (or F10 anywhere) opens *VIDEO ADVANCED*:
-resolution (720p / 1440p / 2160p), texture filtering (anisotropic up to 16x), frame-rate cap (30/60),
+resolution (720p / 1440p / 2160p; 1440p holds 60 fps on an RTX 4060 Ti, 2160p about 38), texture filtering (anisotropic up to 16x), frame-rate cap (30/60),
 fullscreen or windowed (also Alt + Enter), and smooth or sharp scaling. They're saved in
 `nfsc-data/settings.ini`; resolution and texture filtering apply the next time the game starts.
 

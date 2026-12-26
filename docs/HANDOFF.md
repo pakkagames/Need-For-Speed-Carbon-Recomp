@@ -130,3 +130,16 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   1440p free roam: 30 fps before, 50 after, 58.7 with no display at all (NFSC_NO_DISPLAY=1), so the GPU is fine (RTX 4060 Ti)
   and the CPU display path (readback copy, conversion, GDI scaling) costs the rest. Next: present through a DXGI swap chain from
   the swap texture (no readback), keeping the GDI path for when the menu is drawn.
+
+### Direct presentation (2026-12-26)
+- Xenia now presents the swap texture itself through a DXGI flip-discard swap chain (d3d12_command_processor.cc
+  NfscRecordPresent / NfscPreparePresent, called from IssueSwap): texture -> default-heap buffer -> back buffer (the
+  buffer-to-texture copy reinterprets the bytes, so the front buffer's red/blue swap needs no shader; BGRA swap chain when
+  swapped), Present(0, 0) after EndSubmission. Swap chain at the texture's size, DXGI_SCALING_STRETCH, on a child window
+  of the main window kept at 16:9 (render/window.cpp, WS_CLIPCHILDREN on the parent; NFSC_DIRECT_PRESENT=0 turns it off).
+- Frames are still read back every NFSC_READBACK_INTERVAL frames (default 4) for menu detection, shots and photos. While
+  the VIDEO ADVANCED page or its prompt draws, present_suspended: every frame is read back and painted with GDI, the child
+  window hidden. If presented_frames stops for 500 ms the child hides too (fallback).
+- Results (RTX 4060 Ti, free roam): 1440p 59.9 fps median (was 50 with GDI, 30 before the present thread); 2160p about 38
+  fps whatever the readback interval (GPU-bound: 9x the pixels through Xenia's EDRAM emulation), 3.2 GB.
+- "Sharp" scaling only applies to the GDI path; DXGI's stretch is smooth.
