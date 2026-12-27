@@ -113,7 +113,10 @@ namespace nfsc::ea
         }
 
         // Hosted games (Theater CGAM), by game id.
-        struct Game { int gid = 0; SOCKET host = INVALID_SOCKET; std::string hostUser, name, maxPlayers = "8"; Fields request; };
+        struct Game { int gid = 0; SOCKET host = INVALID_SOCKET; std::string hostUser, name, maxPlayers = "8", hostXnaddr; Fields request; };
+        std::map<SOCKET, std::string> gTheaterUser;   // Theater connection -> user id
+        std::map<std::string, SOCKET> gTheaterSocket; // user id -> Theater connection
+        std::map<int, std::vector<std::pair<SOCKET, Fields>>> gPendingJoins;  // game id -> joiners waiting for EGRS
         std::mutex gGamesLock;
         std::map<int, Game> gGames;
         int gNextGid = 1;
@@ -199,6 +202,15 @@ namespace nfsc::ea
             }
             if (t == "USER")
             {
+                {
+                    // Which account this Theater connection is: the user id is inside the login key.
+                    std::string lkey = get(f, "LKEY");
+                    std::string uid;
+                    for (char ch : lkey) if (std::isdigit(uint8_t(ch))) uid += ch;
+                    std::lock_guard l(gGamesLock);
+                    gTheaterUser[c] = uid;
+                    gTheaterSocket[uid] = c;
+                }
                 std::string name = get(f, "NAME");
                 if (name.empty()) name = "Player";
                 sendPacket(c, "USER", 0, {{"TID", tid}, {"NAME", name}, {"CID", ""}});
@@ -221,6 +233,68 @@ namespace nfsc::ea
                     {"GID", std::to_string(g.gid)}, {"MAX-PLAYERS", max}, {"EKEY", "NFSCRecompEKey"},
                     {"UGID", get(f, "UGID")}, {"JOIN", get(f, "JOIN").empty() ? "O" : get(f, "JOIN")},
                     {"SECRET", "NFSCRecompSecret"}, {"J", get(f, "JOIN").empty() ? "O" : get(f, "JOIN")}});
+                return;
+            }
+            if (t == "EGAM")
+            {
+                // Enter a game. The host is asked (EGRQ) and answers (EGRS); then the joiner is told where the
+                // host is (EGEG). A host entering its own game is told at once.
+                int gid = std::atoi(get(f, "GID").c_str());
+                std::string lid = get(f, "LID").empty() ? "1" : get(f, "LID");
+                Game g;
+                std::string user;
+                SOCKET hostTheater = INVALID_SOCKET;
+                bool found = false;
+                {
+                    std::lock_guard l(gGamesLock);
+                    user = gTheaterUser[c];
+                    auto it = gGames.find(gid);
+                    if (it != gGames.end())
+                    {
+                        found = true;
+                        if (user == it->second.hostUser && it->second.hostXnaddr.empty())
+                            it->second.hostXnaddr = get(f, "R-XNADDR");
+                        g = it->second;
+                        auto h = gTheaterSocket.find(g.hostUser);
+                        if (h != gTheaterSocket.end()) hostTheater = h->second;
+                    }
+                }
+                sendPacket(c, "EGAM", 0, {{"TID", tid}, {"LID", lid}, {"GID", std::to_string(gid)}});
+                if (!found) return;
+                sockaddr_in peer{};
+                int len = sizeof peer;
+                ::getpeername(hostTheater != INVALID_SOCKET ? hostTheater : c, reinterpret_cast<sockaddr*>(&peer), &len);
+                char ip[32];
+                inet_ntop(AF_INET, &peer.sin_addr, ip, sizeof ip);
+                Fields egeg{{"PL", "xbox360"}, {"TICKET", "1"}, {"PID", "1"}, {"I", ip}, {"P", "1000"},
+                    {"HUID", g.hostUser}, {"INT-PORT", "1000"}, {"EKEY", "NFSCRecompEKey"}, {"INT-IP", ip},
+                    {"UGID", std::to_string(gid)}, {"LID", lid}, {"GID", std::to_string(gid)},
+                    {"XNADDR", g.hostXnaddr}, {"H-XNADDR", g.hostXnaddr}};
+                if (user == g.hostUser || hostTheater == INVALID_SOCKET)
+                {
+                    sendPacket(c, "EGEG", 0, egeg);
+                    return;
+                }
+                {
+                    std::lock_guard l(gGamesLock);
+                    gPendingJoins[gid].push_back({c, egeg});
+                }
+                sendPacket(hostTheater, "EGRQ", 0, {{"R-USER", "Player"}, {"R-UID", user}, {"R-U-accid", user},
+                    {"R-XNADDR", get(f, "R-XNADDR")}, {"PORT", get(f, "PORT")}, {"PTYPE", "P"}, {"TICKET", "1"},
+                    {"PID", "2"}, {"UID", user}, {"LID", lid}, {"GID", std::to_string(gid)}});
+                return;
+            }
+            if (t == "EGRS")
+            {
+                // The host let a player in: tell the waiting joiners where it is.
+                int gid = std::atoi(get(f, "GID").c_str());
+                std::vector<std::pair<SOCKET, Fields>> joins;
+                {
+                    std::lock_guard l(gGamesLock);
+                    joins.swap(gPendingJoins[gid]);
+                }
+                sendPacket(c, "EGRS", 0, {{"TID", tid}});
+                for (auto& [j, egeg] : joins) sendPacket(j, "EGEG", 0, egeg);
                 return;
             }
             if (t == "GDAT")
