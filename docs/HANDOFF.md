@@ -288,3 +288,13 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
     server waits for players, i.e. a second client doing PlayNow -> JOIN -> EGAM, and the server getting
     EGRQ. Next: run two copies (separate save/data folders, the second without NFSC_EA_BE_SERVER and with
     NFSC_EA_SERVICE pointing at the first copy's server) and see if the host gets EGRQ.
+
+## Planned: Underground 2-style tuning (user request 2026-12-27)
+- The user wants dyno-style tuning like NFS Underground 2 / Underground 2 Revived: engine, ECU, turbo,
+  transmission (per-gear ratios, final drive), suspension (ride height, springs, dampers, sway bars front/rear),
+  brakes (bias, pressure), tires (grip front/rear), nitrous, weight; separate setups per event type.
+- Chosen UI: an in-game tuning menu drawn by the runtime over the game (key in the garage/pause menu),
+  sliders apply at once. Online first, then this.
+- Carbon itself only has a 3-position setting per bought part (Performance menu). Plan: find where the
+  game reads the car's physics attributes (Attrib collections: engine, transmission, tires, suspension,
+  brakes, nos, chassis) and scale/replace the values from the menu; save per car in the game folder.
