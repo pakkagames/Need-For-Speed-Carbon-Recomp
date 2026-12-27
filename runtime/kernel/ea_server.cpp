@@ -255,19 +255,22 @@ namespace nfsc::ea
                 if (partition.empty()) partition = "/XBL2/NFS-2007";
                 std::string id = std::to_string(nextId++);
                 sendPacket(c, "pnow", flagsTxn, {{"TXN", "Start"}, {"id.id", id}, {"id.partition", partition}});
-                Fields st{{"TXN", "Status"}, {"id.id", id}, {"id.partition", partition}, {"sessionState", "COMPLETE"},
-                          {"props.{}.[]", "2"}};
+                Fields st{{"TXN", "Status"}, {"id.id", id}, {"id.partition", partition}, {"sessionState", "COMPLETE"}};
                 {
                     std::lock_guard l(gGamesLock);
                     if (gGames.empty())
                     {
+                        st.push_back({"props.{}", "3"});
                         st.push_back({"props.{resultType}", "CREATE"});
+                        st.push_back({"props.{availableServerCount}", "0"});
                         st.push_back({"props.{games}.[]", "0"});
                     }
                     else
                     {
                         auto& g = gGames.begin()->second;
+                        st.push_back({"props.{}", "3"});
                         st.push_back({"props.{resultType}", "JOIN"});
+                        st.push_back({"props.{avgFit}", "1000"});
                         st.push_back({"props.{games}.[]", "1"});
                         st.push_back({"props.{games}.0.lid", "1"});
                         st.push_back({"props.{games}.0.fit", "1000"});
