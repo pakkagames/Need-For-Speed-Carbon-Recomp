@@ -17,7 +17,6 @@ extern "C" PPC_FUNC(__imp__sub_82A2AED0);
 extern "C" PPC_FUNC(__imp__sub_829A9C78);
 extern "C" PPC_FUNC(__imp__sub_829A15D8);
 extern "C" PPC_FUNC(__imp__sub_82993428);
-extern "C" PPC_FUNC(__imp__sub_8298E5D8);
 
 namespace
 {
@@ -158,24 +157,14 @@ PPC_FUNC(sub_829A9C78)
 }
 
 // The same for the GameBrowser (Theater) connect, sub_82993428(this, flags): -602 unless its state (+148) is
-// 0. Logged in (3 and up): report success the way the error path reports (sub_8298E5D8(this + 68,
-// 0x82988878, code)); still logging in (1, 2): nothing, the connection under way reports when done.
+// 0. Already connecting or connected: do nothing (reporting success through sub_8298E5D8 crashed: its
+// callback is gone by then).
 PPC_FUNC(sub_82993428)
 {
     nfsc::guest::setBase(base);
     uint32_t self = ctx.r3.u32;
     int state = int(nfsc::guest::load32(self + 148));
     nfsc::log("fesl: GameBrowser connect, state %d, from %08X", state, uint32_t(ctx.lr));
-    if (state >= 3)
-    {
-        uint64_t lr = ctx.lr;
-        ctx.r3.u64 = self + 68;
-        ctx.r4.u64 = 0x82988878;
-        ctx.r5.u64 = 0;
-        __imp__sub_8298E5D8(ctx, base);
-        ctx.lr = lr;
-        return;
-    }
     if (state != 0) return;
     __imp__sub_82993428(ctx, base);
 }
