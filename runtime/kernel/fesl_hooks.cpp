@@ -17,6 +17,7 @@ extern "C" PPC_FUNC(__imp__sub_82A2AED0);
 extern "C" PPC_FUNC(__imp__sub_829A9C78);
 extern "C" PPC_FUNC(__imp__sub_829A15D8);
 extern "C" PPC_FUNC(__imp__sub_82993428);
+extern "C" PPC_FUNC(__imp__sub_8298E5D8);
 
 namespace
 {
@@ -171,8 +172,16 @@ PPC_FUNC(sub_82993428)
     {
         // Logged in already: back to "logged in" (3, as the USER answer leaves it, sub_8298CB28) with no
         // error pending at +1408, so ConnMgr sees a finished connection.
+        // Then tell its listeners the connect finished with no error, the way its own error path tells
+        // them about -602: sub_8298E5D8(this + 68, 0x8298D878, code).
         nfsc::guest::store32(self + 148, 3);
         nfsc::guest::store32(self + 1408, 0);
+        uint64_t lr = ctx.lr;
+        ctx.r3.u64 = self + 68;
+        ctx.r4.u64 = 0x8298D878;
+        ctx.r5.u64 = 0;
+        __imp__sub_8298E5D8(ctx, base);
+        ctx.lr = lr;
         ctx.r3.u64 = 0;
         return;
     }
