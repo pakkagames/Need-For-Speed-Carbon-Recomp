@@ -379,7 +379,8 @@ PPC_FUNC(sub_82A3E4B0)
         {
             lastReq = req;
             nfsc::log("xsession: game asks for session request %u", type);
-            if (type == 1 && nfsc::net::TheaterHost())
+            const char* conv = std::getenv("NFSC_JOIN_TO_CREATE");  // experiment; fails with 87 (see HANDOFF)
+            if (type == 1 && conv && *conv == '1' && nfsc::net::TheaterHost())
             {
                 nfsc::guest::store32(req + 28, 0);
                 nfsc::log("xsession: this client hosts, so the join becomes a create");
