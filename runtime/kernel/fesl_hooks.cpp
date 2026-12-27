@@ -441,3 +441,17 @@ PPC_FUNC(sub_8294F410)
     __imp__sub_8294F410(ctx, base);
 }
 PPC_FUNC(sub_829DBD30) { nfsc::log("fesl: Theater create game from %08X", uint32_t(ctx.lr)); __imp__sub_829DBD30(ctx, base); }
+
+// GameManager games: sub_82999810(GM, ...) makes one (2528-byte object, its player pool at +276 set up by
+// sub_82A017C0). It is reached from sub_8299AE98 (flag 0) and sub_82A0FFC8 (flag 1, port 28775), both only
+// through vtables. Trace which one each copy takes.
+extern "C" PPC_FUNC(__imp__sub_82999810);
+extern "C" PPC_FUNC(__imp__sub_8299AE98);
+extern "C" PPC_FUNC(__imp__sub_82A0FFC8);
+PPC_FUNC(sub_82999810)
+{
+    nfsc::log("fesl: GameManager makes a game (flag %u, %u) from %08X", ctx.r5.u32, ctx.r6.u32, uint32_t(ctx.lr));
+    __imp__sub_82999810(ctx, base);
+}
+PPC_FUNC(sub_8299AE98) { nfsc::log("fesl: GameManager game via 8299AE98 from %08X", uint32_t(ctx.lr)); __imp__sub_8299AE98(ctx, base); }
+PPC_FUNC(sub_82A0FFC8) { nfsc::log("fesl: GameManager game via 82A0FFC8 from %08X", uint32_t(ctx.lr)); __imp__sub_82A0FFC8(ctx, base); }
