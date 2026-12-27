@@ -408,6 +408,29 @@ PPC_FUNC(sub_829513A8)
         uint32_t(ctx.lr), unsigned(*nfsc::guest::ptr<uint8_t>(self + 292)), int32_t(nfsc::guest::load32(self + 1168)), obj, vt,
         vt ? nfsc::guest::load32(vt) : 0, vt ? nfsc::guest::load32(vt + 4) : 0, vt ? nfsc::guest::load32(vt + 8) : 0,
         vt ? nfsc::guest::load32(vt + 12) : 0, vt ? nfsc::guest::load32(vt + 16) : 0);
+    {
+        // Which objects can create a Theater game: find the code pointers to sub_829DA480 (it calls the CGAM
+        // builder, sub_829DBD30) in the image, and print the +8 object's vtable in full.
+        static bool once = false;
+        if (!once && vt)
+        {
+            once = true;
+            std::string t;
+            for (int i = 0; i < 40; i++)
+            {
+                char b[16];
+                std::snprintf(b, sizeof b, " %08X", nfsc::guest::load32(vt + i * 4));
+                t += b;
+            }
+            nfsc::log("fesl: +8 vtable %08X:%s", vt, t.c_str());
+            for (uint32_t a = 0x82000000; a < 0x82C00000; a += 4)
+            {
+                uint32_t v = nfsc::guest::load32(a);
+                if (v == 0x829DA480 || v == 0x829DBD30 || v == 0x829DC230)
+                    nfsc::log("fesl: code pointer %08X at %08X", v, a);
+            }
+        }
+    }
     __imp__sub_829513A8(ctx, base);
 }
 // The host setup's answer: sub_8294F410(this, port, result) keeps the address and tells the game object.
