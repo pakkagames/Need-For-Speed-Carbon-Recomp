@@ -260,7 +260,16 @@ namespace nfsc::ea
                 Fields st{{"TXN", "Status"}, {"id.id", id}, {"id.partition", partition}, {"sessionState", "COMPLETE"}};
                 {
                     std::lock_guard l(gGamesLock);
-                    if (gGames.empty())
+                    // sessionType findServer: look for a game; resetServer: this player hosts one.
+                    bool hosting = get(f, "players.0.props.{sessionType}") == "resetServer";
+                    if (hosting)
+                    {
+                        st.push_back({"props.{}", "3"});
+                        st.push_back({"props.{resultType}", "CREATE"});
+                        st.push_back({"props.{availableServerCount}", "1"});
+                        st.push_back({"props.{games}.[]", "0"});
+                    }
+                    else if (gGames.empty())
                     {
                         // No game to join: NOMATCH (the game's PlayNow listeners do nothing with CREATE; a
                         // console hosts its own game instead).
