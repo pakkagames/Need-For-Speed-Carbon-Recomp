@@ -159,14 +159,23 @@ PPC_FUNC(sub_829A9C78)
 }
 
 // The same for the GameBrowser (Theater) connect, sub_82993428(this, flags): -602 unless its state (+148) is
-// 0. Already connecting or connected: do nothing (reporting success through sub_8298E5D8 crashed: its
-// callback is gone by then).
+// 0. Already logged in: set it back to "logged in" (see below); still connecting: do nothing (reporting
+// success through sub_8298E5D8 crashed: its callback is gone by then).
 PPC_FUNC(sub_82993428)
 {
     nfsc::guest::setBase(base);
     uint32_t self = ctx.r3.u32;
     int state = int(nfsc::guest::load32(self + 148));
     nfsc::log("fesl: GameBrowser connect, state %d, from %08X", state, uint32_t(ctx.lr));
+    if (state >= 3)
+    {
+        // Logged in already: back to "logged in" (3, as the USER answer leaves it, sub_8298CB28) with no
+        // error pending at +1408, so ConnMgr sees a finished connection.
+        nfsc::guest::store32(self + 148, 3);
+        nfsc::guest::store32(self + 1408, 0);
+        ctx.r3.u64 = 0;
+        return;
+    }
     if (state != 0) return;
     __imp__sub_82993428(ctx, base);
 }
