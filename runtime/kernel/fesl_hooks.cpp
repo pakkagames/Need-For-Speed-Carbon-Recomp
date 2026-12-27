@@ -22,6 +22,7 @@ extern "C" PPC_FUNC(__imp__sub_82993428);
 extern "C" PPC_FUNC(__imp__sub_82991B18);
 extern "C" PPC_FUNC(__imp__sub_8298D8C8);
 extern "C" PPC_FUNC(__imp__sub_8298F6D0);
+extern "C" PPC_FUNC(__imp__sub_82991658);
 extern "C" PPC_FUNC(__imp__sub_82A2A1F8);
 extern "C" PPC_FUNC(__imp__sub_82A2AFB8);
 extern "C" PPC_FUNC(__imp__sub_82A2B038);
@@ -316,4 +317,11 @@ PPC_FUNC(sub_8298D8C8)
     for (int i = 0; vt && i < 24; i++) { std::snprintf(b, sizeof b, " %08X", nfsc::guest::load32(vt + i * 4)); slots += b; }
     nfsc::log("fesl: PlayNow create -> listener %08X, vtable %08X:%s", listener, vt, slots.c_str());
     __imp__sub_8298D8C8(ctx, base);
+}
+
+PPC_FUNC(sub_82991658)
+{
+    nfsc::guest::setBase(base);
+    nfsc::log("fesl: PlayNow join/list result");
+    __imp__sub_82991658(ctx, base);
 }

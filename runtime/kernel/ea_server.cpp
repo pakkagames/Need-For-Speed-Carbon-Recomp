@@ -264,9 +264,9 @@ namespace nfsc::ea
                     bool hosting = get(f, "players.0.props.{sessionType}") == "resetServer";
                     if (hosting)
                     {
-                        st.push_back({"props.{}", "3"});
-                        st.push_back({"props.{resultType}", "CREATE"});
-                        st.push_back({"props.{availableServerCount}", "1"});
+                        // The game's listeners ignore CREATE (base-class no-op); try LIST with no games.
+                        st.push_back({"props.{}", "2"});
+                        st.push_back({"props.{resultType}", "LIST"});
                         st.push_back({"props.{games}.[]", "0"});
                     }
                     else if (gGames.empty())
