@@ -7,6 +7,7 @@
 #include "objects.h"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 
@@ -87,6 +88,36 @@ PPC_FUNC(sub_829642C8)
 PPC_FUNC(sub_829641D8)
 {
     nfsc::guest::setBase(base);
+    {
+        // NFSC_DUMP_AT=addr:len,... (hex): log guest memory once (strings the SDK compares with, etc.).
+        static bool dumped = false;
+        if (!dumped)
+        {
+            dumped = true;
+            if (const char* e = std::getenv("NFSC_DUMP_AT"))
+            {
+                std::string v = e;
+                size_t pos = 0;
+                while (pos < v.size())
+                {
+                    size_t comma = v.find(',', pos);
+                    std::string item = v.substr(pos, comma == std::string::npos ? std::string::npos : comma - pos);
+                    uint32_t a = uint32_t(std::strtoul(item.c_str(), nullptr, 16));
+                    size_t colon = item.find(':');
+                    uint32_t len = colon == std::string::npos ? 32 : uint32_t(std::strtoul(item.c_str() + colon + 1, nullptr, 10));
+                    std::string t;
+                    for (uint32_t i = 0; i < len; i++)
+                    {
+                        char ch = *nfsc::guest::ptr<char>(a + i);
+                        t += ch == 0 ? '|' : (ch >= 32 && ch < 127 ? ch : '.');
+                    }
+                    nfsc::log("dump %08X: %s", a, t.c_str());
+                    if (comma == std::string::npos) break;
+                    pos = comma + 1;
+                }
+            }
+        }
+    }
     static int n = 0;
     if (n < 3000)
     {
