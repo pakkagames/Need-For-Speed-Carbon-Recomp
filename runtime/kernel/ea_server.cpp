@@ -18,6 +18,7 @@
 #include <cstring>
 #include <ctime>
 #include <map>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -109,6 +110,12 @@ namespace nfsc::ea
             return v.substr(0, v.find(':'));
         }
 
+        // Hosted games (Theater CGAM), by game id.
+        struct Game { int gid = 0; SOCKET host = INVALID_SOCKET; Fields request; };
+        std::mutex gGamesLock;
+        std::map<int, Game> gGames;
+        int gNextGid = 1;
+
         // Accounts: one per XUID, user id from the XUID's low bits, name as the game last gave it.
         std::map<std::string, std::string> gNames;
         uint32_t userIdFor(const std::string& xuid)
@@ -196,6 +203,24 @@ namespace nfsc::ea
                 return;
             }
             if (t == "PING") { sendPacket(c, "PING", 0, {{"TID", tid}}); return; }
+            if (t == "CGAM")
+            {
+                // A player hosts a game: keep it so PlayNow and game lists can offer it.
+                Game g;
+                {
+                    std::lock_guard l(gGamesLock);
+                    g.gid = gNextGid++;
+                    g.host = c;
+                    g.request = f;
+                    gGames[g.gid] = g;
+                }
+                std::string max = get(f, "MAX-PLAYERS").empty() ? "8" : get(f, "MAX-PLAYERS");
+                sendPacket(c, "CGAM", 0, {{"TID", tid}, {"LID", get(f, "LID").empty() ? "1" : get(f, "LID")},
+                    {"GID", std::to_string(g.gid)}, {"MAX-PLAYERS", max}, {"EKEY", "NFSCRecompEKey"},
+                    {"UGID", get(f, "UGID")}, {"JOIN", get(f, "JOIN").empty() ? "O" : get(f, "JOIN")},
+                    {"SECRET", "NFSCRecompSecret"}, {"J", get(f, "JOIN").empty() ? "O" : get(f, "JOIN")}});
+                return;
+            }
             if (t == "PCNT") { sendPacket(c, "PCNT", 0, {{"TID", tid}, {"LID", get(f, "LID")}, {"COUNT", "0"}}); return; }
             // ---- Messenger (friends and presence): ID numbers each request. Nobody has friends yet. ----
             std::string id = get(f, "ID");
@@ -219,6 +244,37 @@ namespace nfsc::ea
                 sendPacket(c, "GLST", 0, {{"TID", tid}, {"LID", get(f, "LID").empty() ? "1" : get(f, "LID")},
                     {"LOBBY-NUM-GAMES", "0"}, {"LOBBY-MAX-GAMES", "1000"}, {"FAVORITE-GAMES", "0"},
                     {"FAVORITE-PLAYERS", "0"}, {"NUM-GAMES", "0"}});
+                return;
+            }
+            // ---- PlayNow (Quick Match): Start, then a Status saying whether to join a hosted game or create
+            // one. ----
+            if (t == "pnow" && txn == "Start")
+            {
+                static int nextId = 1;
+                std::string partition = get(f, "partition.partition");
+                if (partition.empty()) partition = "/XBL2/NFS-2007";
+                std::string id = std::to_string(nextId++);
+                sendPacket(c, "pnow", flagsTxn, {{"TXN", "Start"}, {"id.id", id}, {"id.partition", partition}});
+                Fields st{{"TXN", "Status"}, {"id.id", id}, {"id.partition", partition}, {"sessionState", "COMPLETE"},
+                          {"props.{}.[]", "2"}};
+                {
+                    std::lock_guard l(gGamesLock);
+                    if (gGames.empty())
+                    {
+                        st.push_back({"props.{resultType}", "CREATE"});
+                        st.push_back({"props.{games}.[]", "0"});
+                    }
+                    else
+                    {
+                        auto& g = gGames.begin()->second;
+                        st.push_back({"props.{resultType}", "JOIN"});
+                        st.push_back({"props.{games}.[]", "1"});
+                        st.push_back({"props.{games}.0.lid", "1"});
+                        st.push_back({"props.{games}.0.fit", "1000"});
+                        st.push_back({"props.{games}.0.gid", std::to_string(g.gid)});
+                    }
+                }
+                sendPacket(c, "pnow", 0x80000000, st);
                 return;
             }
             if (t == "rank" || t == "mtrx")
@@ -281,14 +337,14 @@ namespace nfsc::ea
                     Fields f = parse(buf.data() + 12, len - 12);
                     if ((flagsTxn >> 24) == 0xB0 && !get(f, "data").empty())
                     {
-                        // A message too big for one packet: base64 pieces of the whole ("size" = total bytes).
+                        // A message too big for one packet: base64 pieces of the whole ("size" = length of the base64 text).
                         // The pieces are cut from one base64 text, so join them before decoding; '=' may come
                         // escaped as %3d.
                         std::string piece = get(f, "data");
                         for (size_t q; (q = piece.find("%3d")) != std::string::npos;) piece.replace(q, 3, "=");
                         big += piece;
                         size_t total = std::strtoul(get(f, "size").c_str(), nullptr, 10);
-                        if (big.size() * 3 / 4 < total) { buf.erase(buf.begin(), buf.begin() + len); continue; }
+                        if (big.size() < total) { buf.erase(buf.begin(), buf.begin() + len); continue; }
                         std::string whole = base64(big);
                         big.clear();
                         f = parse(whole.data(), whole.size());
@@ -308,6 +364,11 @@ namespace nfsc::ea
                 }
             }
             log("ea: client left");
+            {
+                std::lock_guard l(gGamesLock);
+                for (auto it = gGames.begin(); it != gGames.end();)
+                    if (it->second.host == c) it = gGames.erase(it); else ++it;
+            }
             ::closesocket(c);
         }
 
