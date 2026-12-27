@@ -289,6 +289,16 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
     EGRQ. Next: run two copies (separate save/data folders, the second without NFSC_EA_BE_SERVER and with
     NFSC_EA_SERVICE pointing at the first copy's server) and see if the host gets EGRQ.
 
+- (2026-12-27) Two copies on one PC (docs/run-env-online-two-copies.txt; the build script's
+  NFSC_SECOND_COPY, P2_ settings, NFSC_BIND_IP 127.0.0.1/127.0.0.2, NFSC_XUID, NFSC_GAMERTAG):
+  host (Custom Match, CREATE) waits on "Creating game session..."; the friend (Quick Match, findServer)
+  gets JOIN to the host's game, GDAT, EGAM -> server sends the host EGRQ -> host logs
+  "Game not found in GameManager!" (TID 0, LR=1, GR=1). So the host's GameManager has no game 1: it was
+  made by our server, not by a Theater CGAM from the host. The GameBrowser connect gets flags 0x1 from the
+  game itself (NFSC_EA_BE_SERVER changes nothing). Next: make the host send CGAM (Theater create:
+  sub_829DBD30, called from sub_829DA480, which is only reached through a vtable) or find how the
+  GameManager adds a game, and answer CGAM with the GID the server already made.
+
 ## Planned: Underground 2-style tuning (user request 2026-12-27)
 - The user wants dyno-style tuning like NFS Underground 2 / Underground 2 Revived: engine, ECU, turbo,
   transmission (per-gear ratios, final drive), suspension (ride height, springs, dampers, sway bars front/rear),
