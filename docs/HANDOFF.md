@@ -269,3 +269,12 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   - The real host path is Theater CGAM: built in sub_829DBD30, sent from sub_829DC230, called from
     sub_82950540. Next: find what calls sub_82950540 (the game deciding to host), then answer CGAM with a GID
     and make the host the one that creates the XSession, and give joiners the session id in GDAT/EGEG.
+  - GameBrowser connect sub_82993428(this, flags): flags bit 0 = "game server" (stored at +152; bit 2 at +154).
+    With it the connect calls sub_829513A8(this+128 object) = host setup: gets/creates the game object
+    (sub_82950540 -> +1448/+1464), then calls this+8's vtable (slot 1 with timeout 14300, or slot 4 with
+    +612/+676/+1168, picked by byte +292). ConnMgr passes flags 0, so the game never acts as a server.
+    NFSC_EA_BE_SERVER=1 sets bit 0 (hook); then "GM: GameManager listening on port 1000" at sign-in.
+  - Game server + PlayNow CREATE (NFSC_EA_HOST_RESULT=CREATE): the game no longer cancels; it stays on
+    "Creating game session..." and sends nothing more (no CGAM, no XSession calls). Running the host setup
+    again after PlayNow answers changes nothing. Next: find what CREATE + server mode waits for: hook this+8's
+    vtable slots 1/4 to see which object it is, and trace sub_8298F6D0 past the listener call.
