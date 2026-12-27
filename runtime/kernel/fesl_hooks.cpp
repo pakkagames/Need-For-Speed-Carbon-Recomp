@@ -6,10 +6,12 @@
 #include "../log.h"
 
 #include <cstdio>
+#include <cstring>
 #include <string>
 
 extern "C" PPC_FUNC(__imp__sub_82964390);
 extern "C" PPC_FUNC(__imp__sub_829642C8);
+extern "C" PPC_FUNC(__imp__sub_829641D8);
 
 namespace
 {
@@ -64,4 +66,42 @@ PPC_FUNC(sub_829642C8)
         nfsc::log("fesl: assert '%s' at %s:%d (r3 %08X)", text(ctx.r4.u32).c_str(), shortFile(text(ctx.r5.u32)).c_str(),
             int(ctx.r6.u32), ctx.r3.u32);
     __imp__sub_829642C8(ctx, base);
+}
+
+// The SDK logger's printf (vtable slot 3 of the object at *0x82B9BB44): (this, level, format, ...). Integer
+// and string arguments come in r6..r10, then on the stack from r1+0x54.
+PPC_FUNC(sub_829641D8)
+{
+    nfsc::guest::setBase(base);
+    static int n = 0;
+    if (n++ < 400)
+    {
+        uint32_t regs[5] = {ctx.r6.u32, ctx.r7.u32, ctx.r8.u32, ctx.r9.u32, ctx.r10.u32};
+        int next = 0;
+        auto arg = [&]() -> uint32_t {
+            uint32_t v = next < 5 ? regs[next] : nfsc::guest::load32(ctx.r1.u32 + 0x54 + uint32_t(next - 5) * 8 + 4);
+            next++;
+            return v;
+        };
+        std::string fmt = text(ctx.r5.u32), out;
+        for (size_t i = 0; i < fmt.size(); i++)
+        {
+            if (fmt[i] != '%') { out += fmt[i]; continue; }
+            size_t j = i + 1;
+            while (j < fmt.size() && std::strchr("0123456789.-+ #lhI64", fmt[j])) j++;
+            if (j >= fmt.size()) break;
+            char conv = fmt[j], b[64];
+            if (conv == '%') out += '%';
+            else if (conv == 's') out += text(arg());
+            else if (conv == 'd' || conv == 'i') { std::snprintf(b, sizeof b, "%d", int(arg())); out += b; }
+            else if (conv == 'u') { std::snprintf(b, sizeof b, "%u", arg()); out += b; }
+            else if (conv == 'x' || conv == 'X' || conv == 'p') { std::snprintf(b, sizeof b, "%x", arg()); out += b; }
+            else if (conv == 'c') out += char(arg());
+            else { arg(); out += '?'; }
+            i = j;
+        }
+        while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
+        nfsc::log("fesl log[%u]: %s", ctx.r4.u32, out.c_str());
+    }
+    __imp__sub_829641D8(ctx, base);
 }
