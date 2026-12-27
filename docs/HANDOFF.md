@@ -299,6 +299,15 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   sub_829DBD30, called from sub_829DA480, which is only reached through a vtable) or find how the
   GameManager adds a game, and answer CGAM with the GID the server already made.
 
+- (2026-12-27, later) Two copies, host gets JOIN (no CREATE, no NFSC_EA_BE_SERVER; NFSC_EA_PUSH_CGAM=0):
+  the host EGAMs its own game, gets EGEG (HOST=1), XSessionSearchByID + XSessionCreate (join) - then the
+  friend's EGAM makes the server send the host EGRQ and the host crashes: sub_829970C0 (EGRQ) ->
+  sub_82A01D58(GameManager, request) -> sub_829FF9B8(GM+276, -1, 0) returns 0 (no free player slot), and it
+  writes +36 of it. GM+276 is the host's player pool, which only the real create-as-host path sets up, so
+  joining one's own game is a dead end. A pushed CGAM (TID 0) is ignored. Games now hold 8 players
+  (poolMaxPlayers=1 is the PlayNow pool). Next: find what fills GM+276 (the GameManager's host create) and
+  what calls it; that is the path a host must take, and it is what sends CGAM.
+
 ## Planned: Underground 2-style tuning (user request 2026-12-27)
 - The user wants dyno-style tuning like NFS Underground 2 / Underground 2 Revived: engine, ECU, turbo,
   transmission (per-gear ratios, final drive), suspension (ride height, springs, dampers, sway bars front/rear),
