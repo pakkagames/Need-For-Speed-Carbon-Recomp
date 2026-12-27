@@ -210,7 +210,11 @@ PPC_FUNC(sub_82993428)
     nfsc::guest::setBase(base);
     uint32_t self = ctx.r3.u32;
     int state = int(nfsc::guest::load32(self + 148));
-    nfsc::log("fesl: GameBrowser connect, state %d, from %08X", state, uint32_t(ctx.lr));
+    nfsc::log("fesl: GameBrowser connect, state %d, flags 0x%X, from %08X", state, ctx.r4.u32, uint32_t(ctx.lr));
+    // Flag 1 makes this client a game server (it sets +152, and the connect then calls sub_829513A8, which
+    // sets up the game object and the host side). NFSC_EA_BE_SERVER=1 asks for it.
+    if (state == 0 && std::getenv("NFSC_EA_BE_SERVER") && *std::getenv("NFSC_EA_BE_SERVER") == '1')
+        ctx.r4.u64 = ctx.r4.u32 | 1;
     if (state >= 3)
     {
         // Logged in already: back to "logged in" (3, as the USER answer leaves it, sub_8298CB28) with no
@@ -372,3 +376,9 @@ extern "C" PPC_FUNC(__imp__sub_82A3DBB0);
 extern "C" PPC_FUNC(__imp__sub_82A3E278);
 PPC_FUNC(sub_82A3DBB0) { nfsc::log("xsession: game creates a session as host"); __imp__sub_82A3DBB0(ctx, base); }
 PPC_FUNC(sub_82A3E278) { nfsc::log("xsession: game looks up a session to join"); __imp__sub_82A3E278(ctx, base); }
+
+// The host side of the GameBrowser (sub_829513A8) and the Theater game create (sub_829DBD30): trace them.
+extern "C" PPC_FUNC(__imp__sub_829513A8);
+extern "C" PPC_FUNC(__imp__sub_829DBD30);
+PPC_FUNC(sub_829513A8) { nfsc::log("fesl: GameBrowser host setup from %08X", uint32_t(ctx.lr)); __imp__sub_829513A8(ctx, base); }
+PPC_FUNC(sub_829DBD30) { nfsc::log("fesl: Theater create game from %08X", uint32_t(ctx.lr)); __imp__sub_829DBD30(ctx, base); }
