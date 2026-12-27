@@ -233,3 +233,22 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   back to the menu: maybe it expects a game list or a PlayNow "pnow" reply).
 - Test route: start@60,75,120, down@165,170 (harmless; the first press after the menu appears is dropped),
   right x5 @178..210, a@218 (sign-in), a@245 (Quick Match again).
+
+### Online: Quick Match reaches the search (2026-12-27 night)
+- ConnMgr state machine (ChangeState sub_82A2A1F8): 9 = connecting services (StartConnections sub_82A2F380:
+  Communicator 0x100, Club 0x300, GameBrowser 0x400, Achievements 0x800), 0xB = connected; 0xB's Enter
+  (sub_82A30668) makes XLive request 1540 (sub_82916270, 1502-byte result) and went back to 9 when it failed.
+  Hooked to answer empty (fesl_hooks.cpp). Now: Quick Match -> "GAME TYPE: Unranked Match" -> A -> "Searching
+  for players...". GameBrowser listener notify on a second connect: sub_8298E5D8(this+68, 0x8298D878, 0).
+- PlayNow (FESL "pnow"): Start (multi-packet; "size" = base64 length) -> answer TXN=Start id.id id.partition;
+  then a server-initiated (0xC0) Status sent ~750 ms later (OnPlayNowStatus sub_82991B18 ignores ids other
+  than this+360). Status: id.id, id.partition, sessionState (NEW 0 / ACTIVE 1 / COMPLETE 2 / ERROR 3 /
+  CANCELLED 4 / DELETED 5), props.{} count, props.{resultType} (NOMATCH NOSERVER JOIN LIST CREATE),
+  props.{games}.[] and props.{games}.N.{lid,fit,gid}, props.{avgFit}, props.{reasonString}.
+  - findServer + NOMATCH -> the game sends a second Start with sessionType=resetServer (host; poolMaxPlayers
+    8, poolTimeout 40, hostSetupTimeout 60); answering that with NOMATCH -> "Player search has timed out".
+  - CREATE -> sub_8298F6D0 builds settings and calls listener slot 14 (sub_8298D8C8), but both game listeners
+    (vtables 820B6950 / 820B6720) leave slot 14 as the base no-op (82615360 = blr): CREATE does nothing.
+  - LIST (no games) -> sub_82991658 (join/list) runs; game still "Searching". Next: give resetServer a JOIN
+    or LIST that names a game, i.e. make the hosting player create one (Theater CGAM) first, or find what the
+    listeners' overridden slots (16, 20, 22, 23 / 9-12, 16, 17, 22, 23) expect.
