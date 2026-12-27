@@ -398,5 +398,22 @@ PPC_FUNC(sub_82A3E278) { nfsc::log("xsession: game looks up a session to join");
 // The host side of the GameBrowser (sub_829513A8) and the Theater game create (sub_829DBD30): trace them.
 extern "C" PPC_FUNC(__imp__sub_829513A8);
 extern "C" PPC_FUNC(__imp__sub_829DBD30);
-PPC_FUNC(sub_829513A8) { nfsc::log("fesl: GameBrowser host setup from %08X", uint32_t(ctx.lr)); __imp__sub_829513A8(ctx, base); }
+PPC_FUNC(sub_829513A8)
+{
+    nfsc::guest::setBase(base);
+    uint32_t self = ctx.r3.u32, obj = nfsc::guest::load32(self + 8);
+    uint32_t vt = obj ? nfsc::guest::load32(obj) : 0;
+    nfsc::log("fesl: GameBrowser host setup from %08X: +292=%u +1168=%d, +8 object %08X vtable %08X slots %08X %08X %08X %08X %08X",
+        uint32_t(ctx.lr), unsigned(*nfsc::guest::ptr<uint8_t>(self + 292)), int32_t(nfsc::guest::load32(self + 1168)), obj, vt,
+        vt ? nfsc::guest::load32(vt) : 0, vt ? nfsc::guest::load32(vt + 4) : 0, vt ? nfsc::guest::load32(vt + 8) : 0,
+        vt ? nfsc::guest::load32(vt + 12) : 0, vt ? nfsc::guest::load32(vt + 16) : 0);
+    __imp__sub_829513A8(ctx, base);
+}
+// The host setup's answer: sub_8294F410(this, port, result) keeps the address and tells the game object.
+extern "C" PPC_FUNC(__imp__sub_8294F410);
+PPC_FUNC(sub_8294F410)
+{
+    nfsc::log("fesl: host address answer: port %u, result %d", ctx.r4.u32 & 0xFFFF, int32_t(ctx.r5.u32));
+    __imp__sub_8294F410(ctx, base);
+}
 PPC_FUNC(sub_829DBD30) { nfsc::log("fesl: Theater create game from %08X", uint32_t(ctx.lr)); __imp__sub_829DBD30(ctx, base); }
