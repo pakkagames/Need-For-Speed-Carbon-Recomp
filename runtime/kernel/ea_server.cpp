@@ -373,6 +373,30 @@ namespace nfsc::ea
                         g.request = f;
                         gGames[g.gid] = g;
                         log("ea: game %d for host %s", g.gid, g.name.c_str());
+                        {
+                            // The host's GameManager only knows games it created through Theater (CGAM). Tell
+                            // it about this one with a CGAM of its own, as if it had asked (NFSC_EA_PUSH_CGAM=0
+                            // turns this off).
+                            const char* e = std::getenv("NFSC_EA_PUSH_CGAM");
+                            if (!(e && *e == '0'))
+                            {
+                                std::string user = g.hostUser, gid = std::to_string(g.gid), maxp = g.maxPlayers;
+                                std::thread([user, gid, maxp] {
+                                    std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+                                    SOCKET t = INVALID_SOCKET;
+                                    {
+                                        std::lock_guard l(gGamesLock);
+                                        auto it = gTheaterSocket.find(user);
+                                        if (it != gTheaterSocket.end()) t = it->second;
+                                    }
+                                    if (t == INVALID_SOCKET) { log("ea: no Theater connection for host %s", user.c_str()); return; }
+                                    sendPacket(t, "CGAM", 0, {{"TID", "0"}, {"LID", "1"}, {"GID", gid}, {"UGID", gid},
+                                        {"MAX-PLAYERS", maxp}, {"EKEY", "NFSCRecompEKey"}, {"SECRET", "NFSCRecompSecret"},
+                                        {"JOIN", "O"}, {"J", "O"}, {"HUID", user}});
+                                    log("ea: told host %s about game %s (CGAM)", user.c_str(), gid.c_str());
+                                }).detach();
+                            }
+                        }
                         st.push_back({"props.{}", "3"});
                         {
                             // NFSC_EA_HOST_RESULT: the result type a hosting player gets (JOIN by default).
