@@ -348,8 +348,8 @@ PPC_FUNC(sub_82A3E4B0)
                 nfsc::guest::load32(self + 240));
         }
     }
-    uint32_t req = (q >= 0x40000000 && q < 0xA0000000) ? nfsc::guest::load32(q) : 0;
-    if (req >= 0x40000000 && req < 0xA0000000)
+    uint32_t req = (q >= 0x40000000 && q < 0xC0000000) ? nfsc::guest::load32(q) : 0;
+    if (req >= 0x40000000 && req < 0xC0000000 && req != 0xAAAAAAAA)
     {
         uint32_t type = nfsc::guest::load32(req + 28);
         static uint32_t lastReq = 0;
