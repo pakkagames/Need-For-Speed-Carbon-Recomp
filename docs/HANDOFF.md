@@ -278,3 +278,13 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
     "Creating game session..." and sends nothing more (no CGAM, no XSession calls). Running the host setup
     again after PlayNow answers changes nothing. Next: find what CREATE + server mode waits for: hook this+8's
     vtable slots 1/4 to see which object it is, and trace sub_8298F6D0 past the listener call.
+  - Host setup at sign-in, game server on: +292=0, so it calls the +8 object (vtable 8203B66C, slots
+    829D3F00 829D3960 829D3A38 829D3C18 829D3C40: the Theater client) slot 1 with timeout 14300. That answers
+    through sub_8294F410(this, port, result) with 127.0.0.1 : 18225 (the Theater connection), which goes to
+    the +1444 object's slot 4 (+1452 = address). So the host knows its address; nothing else is missing there.
+  - Game server + JOIN: GDAT answered, the game reads its own XnAddr and shows "Could not join game"
+    without sending EGAM (a server does not join a game like a player).
+  - Game server + CREATE: waits on "Creating game session..." with nothing more to send. Best guess: a
+    server waits for players, i.e. a second client doing PlayNow -> JOIN -> EGAM, and the server getting
+    EGRQ. Next: run two copies (separate save/data folders, the second without NFSC_EA_BE_SERVER and with
+    NFSC_EA_SERVICE pointing at the first copy's server) and see if the host gets EGRQ.
