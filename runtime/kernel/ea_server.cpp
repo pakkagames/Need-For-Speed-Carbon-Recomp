@@ -113,7 +113,7 @@ namespace nfsc::ea
         }
 
         // Hosted games (Theater CGAM), by game id.
-        struct Game { int gid = 0; SOCKET host = INVALID_SOCKET; Fields request; };
+        struct Game { int gid = 0; SOCKET host = INVALID_SOCKET; std::string hostUser, name, maxPlayers = "8"; Fields request; };
         std::mutex gGamesLock;
         std::map<int, Game> gGames;
         int gNextGid = 1;
@@ -223,6 +223,28 @@ namespace nfsc::ea
                     {"SECRET", "NFSCRecompSecret"}, {"J", get(f, "JOIN").empty() ? "O" : get(f, "JOIN")}});
                 return;
             }
+            if (t == "GDAT")
+            {
+                // Game details for a game id.
+                int gid = std::atoi(get(f, "GID").c_str());
+                Game g;
+                bool found = false;
+                {
+                    std::lock_guard l(gGamesLock);
+                    auto it = gGames.find(gid);
+                    if (it != gGames.end()) { g = it->second; found = true; }
+                }
+                if (!found) { sendPacket(c, "GDAT", 0, {{"TID", tid}}); return; }
+                sockaddr_in peer{};
+                int len = sizeof peer;
+                ::getpeername(g.host, reinterpret_cast<sockaddr*>(&peer), &len);
+                char ip[32];
+                inet_ntop(AF_INET, &peer.sin_addr, ip, sizeof ip);
+                sendPacket(c, "GDAT", 0, {{"TID", tid}, {"LID", "1"}, {"GID", std::to_string(gid)}, {"HN", g.name},
+                    {"HU", g.hostUser}, {"N", g.name}, {"I", ip}, {"P", "1000"}, {"MP", g.maxPlayers}, {"AP", "0"},
+                    {"JP", "0"}, {"QP", "0"}, {"J", "O"}, {"TYPE", "G"}, {"PL", "XBOX360"}, {"PW", "0"}, {"V", "1.0"}});
+                return;
+            }
             if (t == "PCNT") { sendPacket(c, "PCNT", 0, {{"TID", tid}, {"LID", get(f, "LID")}, {"COUNT", "0"}}); return; }
             // ---- Messenger (friends and presence): ID numbers each request. Nobody has friends yet. ----
             std::string id = get(f, "ID");
@@ -264,10 +286,25 @@ namespace nfsc::ea
                     bool hosting = get(f, "players.0.props.{sessionType}") == "resetServer";
                     if (hosting)
                     {
-                        // The game's listeners ignore CREATE (base-class no-op); try LIST with no games.
-                        st.push_back({"props.{}", "2"});
-                        st.push_back({"props.{resultType}", "LIST"});
-                        st.push_back({"props.{games}.[]", "0"});
+                        // This player hosts: make its game here (as EA's server did for a console that
+                        // "resets" a server slot) and send it to it, as a JOIN, like any other match.
+                        Game g;
+                        g.gid = gNextGid++;
+                        g.host = c;
+                        g.hostUser = get(f, "players.0.ownerId");
+                        g.name = get(f, "players.0.props.{name}");
+                        g.maxPlayers = get(f, "players.0.props.{poolMaxPlayers}");
+                        if (g.maxPlayers.empty()) g.maxPlayers = "8";
+                        g.request = f;
+                        gGames[g.gid] = g;
+                        log("ea: game %d for host %s", g.gid, g.name.c_str());
+                        st.push_back({"props.{}", "3"});
+                        st.push_back({"props.{resultType}", "JOIN"});
+                        st.push_back({"props.{avgFit}", "1000"});
+                        st.push_back({"props.{games}.[]", "1"});
+                        st.push_back({"props.{games}.0.lid", "1"});
+                        st.push_back({"props.{games}.0.fit", "1000"});
+                        st.push_back({"props.{games}.0.gid", std::to_string(g.gid)});
                     }
                     else if (gGames.empty())
                     {
