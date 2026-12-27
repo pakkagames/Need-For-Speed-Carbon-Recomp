@@ -202,6 +202,9 @@ PPC_FUNC(sub_829A9C78)
     __imp__sub_829A9C78(ctx, base);
 }
 
+uint32_t gGameBrowser = 0;
+extern "C" PPC_FUNC(__imp__sub_829513A8);
+
 // The same for the GameBrowser (Theater) connect, sub_82993428(this, flags): -602 unless its state (+148) is
 // 0. Already logged in: set it back to "logged in" (see below); still connecting: do nothing (reporting
 // success through sub_8298E5D8 crashed: its callback is gone by then).
@@ -211,6 +214,7 @@ PPC_FUNC(sub_82993428)
     uint32_t self = ctx.r3.u32;
     int state = int(nfsc::guest::load32(self + 148));
     nfsc::log("fesl: GameBrowser connect, state %d, flags 0x%X, from %08X", state, ctx.r4.u32, uint32_t(ctx.lr));
+    gGameBrowser = self;
     // Flag 1 makes this client a game server (it sets +152, and the connect then calls sub_829513A8, which
     // sets up the game object and the host side). NFSC_EA_BE_SERVER=1 asks for it.
     if (state == 0 && std::getenv("NFSC_EA_BE_SERVER") && *std::getenv("NFSC_EA_BE_SERVER") == '1')
@@ -301,6 +305,20 @@ PPC_FUNC(sub_82991B18)
         nfsc::log("fesl: result types:%s", t.c_str());
     }
     __imp__sub_82991B18(ctx, base);
+    // As a game server, the host setup (sub_829513A8) first ran at sign-in, before the Theater connection was
+    // up. Run it again once PlayNow has answered, when Theater is connected (NFSC_EA_BE_SERVER=1).
+    static bool again = false;
+    const char* e = std::getenv("NFSC_EA_BE_SERVER");
+    if (!again && e && *e == '1' && gGameBrowser)
+    {
+        again = true;
+        uint64_t r3 = ctx.r3.u64, lr = ctx.lr;
+        ctx.r3.u64 = nfsc::guest::load32(gGameBrowser + 128);
+        nfsc::log("fesl: running the GameBrowser host setup again (%08X)", ctx.r3.u32);
+        __imp__sub_829513A8(ctx, base);
+        ctx.r3.u64 = r3;
+        ctx.lr = lr;
+    }
 }
 
 // PlayNow "create": sub_8298F6D0(this, message) builds the game settings and hands them to each listener
