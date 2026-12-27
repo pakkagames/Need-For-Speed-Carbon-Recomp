@@ -10,6 +10,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <mutex>
+#include <set>
 
 extern "C" PPC_FUNC(__imp__sub_82964390);
 extern "C" PPC_FUNC(__imp__sub_829642C8);
@@ -455,3 +457,119 @@ PPC_FUNC(sub_82999810)
 }
 PPC_FUNC(sub_8299AE98) { nfsc::log("fesl: GameManager game via 8299AE98 from %08X", uint32_t(ctx.lr)); __imp__sub_8299AE98(ctx, base); }
 PPC_FUNC(sub_82A0FFC8) { nfsc::log("fesl: GameManager game via 82A0FFC8 from %08X", uint32_t(ctx.lr)); __imp__sub_82A0FFC8(ctx, base); }
+
+// ---- Tuning discovery: which physics values each Attrib collection holds ----
+// Attrib::Instance::Change (sub_821914C8: instance+0 = collection, +4 = its layout). After it, look up a list
+// of known physics attribute names (keys: Jenkins lookup2 hash, init 0xABCDEF00, as the game's class keys)
+// with the game's own lookup, sub_8218D560(collection, key, index) -> pointer or 0, and log what each
+// collection has (NFSC_TUNING_SCAN=1; first 80 collections that have any).
+extern "C" PPC_FUNC(__imp__sub_821914C8);
+extern "C" PPC_FUNC(__imp__sub_8218D560);
+namespace
+{
+    struct AttrName { const char* name; uint32_t key; };
+    const AttrName kAttrNames[] = {
+        {"GEAR_RATIO", 0x17144A84u},
+        {"FINAL_GEAR", 0xDDB32B64u},
+        {"GEAR_EFFICIENCY", 0x5250EB92u},
+        {"CLUTCH_SLIP", 0xCF5DD4E9u},
+        {"SHIFT_SPEED", 0xDD806309u},
+        {"TORQUE_CONVERTER", 0x53C717ECu},
+        {"TORQUE_SPLIT", 0x7381EE38u},
+        {"DIFFERENTIAL", 0x30B5E627u},
+        {"OPTIMAL_SHIFT", 0x8DC16371u},
+        {"TORQUE", 0xAFCD67BCu},
+        {"RED_LINE", 0xE00B01BFu},
+        {"MAX_RPM", 0xC5561812u},
+        {"IDLE", 0x9319476Au},
+        {"FLYWHEEL_MASS", 0xCCBB0245u},
+        {"SPEED_LIMITER", 0xA2D9ECB4u},
+        {"ENGINE_BRAKING", 0x82C55940u},
+        {"PSI", 0xBA0A7D04u},
+        {"SPOOL", 0xCF11AF87u},
+        {"SPOOL_TIME_UP", 0xAC1C0D2Fu},
+        {"SPOOL_TIME_DOWN", 0x1F158097u},
+        {"HIGH_BOOST", 0x7168EF58u},
+        {"LOW_BOOST", 0x7A3181C0u},
+        {"VACUUM", 0xEE2C326Fu},
+        {"NOS_CAPACITY", 0xAA032196u},
+        {"NOS_DISENGAGE", 0xAC733DE3u},
+        {"TORQUE_BOOST", 0x8DE27C3Cu},
+        {"FLOW_RATE", 0x3F3B1976u},
+        {"RECHARGE_MIN", 0x0A03C0EBu},
+        {"RECHARGE_MAX", 0x12A14452u},
+        {"GRIP_SCALE", 0xF177BE1Bu},
+        {"DYNAMIC_GRIP", 0xAAFC01B3u},
+        {"STATIC_GRIP", 0xEC096166u},
+        {"ASPECT_RATIO", 0xDEFC0B82u},
+        {"RIM_SIZE", 0xB698BE9Fu},
+        {"SECTION_WIDTH", 0x5161D2EEu},
+        {"YAW_SPEED", 0xC2094707u},
+        {"YAW_CONTROL", 0x64C43C4Bu},
+        {"STEERING", 0xFEF5CC35u},
+        {"SPRING_STIFFNESS", 0x802E05DFu},
+        {"SPRING_PROGRESSION", 0xA0B49FC2u},
+        {"SHOCK_STIFFNESS", 0x4BC16211u},
+        {"SHOCK_EXT_STIFFNESS", 0x54680830u},
+        {"SHOCK_DIGRESSION", 0xAA13AE7Bu},
+        {"SHOCK_VALVING", 0x42C42B3Fu},
+        {"SWAYBAR_STIFFNESS", 0x61CA75F2u},
+        {"RIDE_HEIGHT", 0x46C189B0u},
+        {"TRAVEL", 0x7E01B96Du},
+        {"TOE", 0x3717272Eu},
+        {"CAMBER", 0xD20D447Bu},
+        {"BRAKES", 0x3A377301u},
+        {"EBRAKE", 0xDC965A0Cu},
+        {"BRAKE_LOCK", 0xF5BEC23Du},
+        {"MASS", 0x4A56503Du},
+        {"ROLL_CENTER", 0x6702CFF9u},
+        {"FRONT_WEIGHT_BIAS", 0xE56DEE24u},
+        {"AERO_CG", 0xA073DE78u},
+        {"AERO_COEFFICIENT", 0xC29B0F17u},
+        {"DRAG_COEFFICIENT", 0x3C860745u},
+        {"TRACK_WIDTH", 0xA738AEDFu},
+        {"WHEEL_BASE", 0x2D1375A1u},
+        {"INERTIA_SCALE", 0x56172F9Cu},
+        {"TRACTION_BOOST", 0xDC18BA2Au},
+    };
+}
+PPC_FUNC(sub_821914C8)
+{
+    uint32_t collection = ctx.r4.u32;
+    __imp__sub_821914C8(ctx, base);
+    static const bool scan = [] { const char* e = std::getenv("NFSC_TUNING_SCAN"); return e && *e == '1'; }();
+    if (!scan || !collection) return;
+    static std::mutex lock;
+    static std::set<uint32_t> seen;
+    static int logged = 0;
+    {
+        std::lock_guard l(lock);
+        if (logged >= 80 || !seen.insert(collection).second) return;
+    }
+    PPCContext saved = ctx;
+    std::string found;
+    for (const auto& a : kAttrNames)
+    {
+        ctx.r3.u64 = collection;
+        ctx.r4.u64 = a.key;
+        ctx.r5.u64 = 0;
+        __imp__sub_8218D560(ctx, base);
+        uint32_t p = ctx.r3.u32;
+        if (!p) continue;
+        char b[160];
+        uint32_t w0 = nfsc::guest::load32(p), w1 = nfsc::guest::load32(p + 4), w2 = nfsc::guest::load32(p + 8);
+        float f0, f1, f2;
+        std::memcpy(&f0, &w0, 4); std::memcpy(&f1, &w1, 4); std::memcpy(&f2, &w2, 4);
+        std::snprintf(b, sizeof b, " %s@%08X=%g,%g,%g", a.name, p, f0, f1, f2);
+        found += b;
+    }
+    ctx = saved;
+    if (found.empty()) return;
+    {
+        std::lock_guard l(lock);
+        logged++;
+    }
+    nfsc::log("tuning: collection %08X (layout %08X, words %08X %08X %08X):%s", collection,
+        nfsc::guest::load32(collection + 24), nfsc::guest::load32(collection), nfsc::guest::load32(collection + 4),
+        nfsc::guest::load32(collection + 8), found.c_str());
+}
