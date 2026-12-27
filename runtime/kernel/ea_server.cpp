@@ -277,7 +277,7 @@ namespace nfsc::ea
                         st.push_back({"props.{games}.0.gid", std::to_string(g.gid)});
                     }
                 }
-                sendPacket(c, "pnow", 0x80000000, st);
+                sendPacket(c, "pnow", 0xC0000000, st);  // server-initiated, like MemCheck
                 return;
             }
             if (t == "rank" || t == "mtrx")
