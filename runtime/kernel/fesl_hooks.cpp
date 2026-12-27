@@ -17,6 +17,7 @@ extern "C" PPC_FUNC(__imp__sub_82A2AED0);
 extern "C" PPC_FUNC(__imp__sub_829A9C78);
 extern "C" PPC_FUNC(__imp__sub_829A15D8);
 extern "C" PPC_FUNC(__imp__sub_82993428);
+extern "C" PPC_FUNC(__imp__sub_82A2A1F8);
 extern "C" PPC_FUNC(__imp__sub_82A2AFB8);
 extern "C" PPC_FUNC(__imp__sub_82A2B038);
 extern "C" PPC_FUNC(__imp__sub_82A2B190);
@@ -214,4 +215,13 @@ PPC_FUNC(sub_82A2F380)
     static int n = 0;
     if (n++ < 30) nfsc::log("fesl: ConnMgr StartConnections from %08X", uint32_t(ctx.lr));
     __imp__sub_82A2F380(ctx, base);
+}
+
+// ConnMgr's state machine: ChangeState(this, stateId, param).
+PPC_FUNC(sub_82A2A1F8)
+{
+    nfsc::guest::setBase(base);
+    static int n = 0;
+    if (n++ < 60) nfsc::log("fesl: ConnMgr state -> %08X (param %08X) from %08X", ctx.r4.u32, ctx.r5.u32, uint32_t(ctx.lr));
+    __imp__sub_82A2A1F8(ctx, base);
 }
