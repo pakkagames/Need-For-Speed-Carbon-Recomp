@@ -15,7 +15,7 @@ extern "C" PPC_FUNC(__imp__sub_829641D8);
 namespace nfsc::kernel { uint32_t CreateEmptyEnumerator(); }
 extern "C" PPC_FUNC(__imp__sub_82A2AED0);
 extern "C" PPC_FUNC(__imp__sub_829A9C78);
-extern "C" PPC_FUNC(sub_829A15D8);
+extern "C" PPC_FUNC(__imp__sub_829A15D8);
 
 namespace
 {
@@ -148,7 +148,7 @@ PPC_FUNC(sub_829A9C78)
         ctx.r3.u64 = self + 76;
         ctx.r4.u64 = 0x829A00E8;
         ctx.r5.u64 = 0;
-        sub_829A15D8(ctx, base);
+        __imp__sub_829A15D8(ctx, base);
         ctx.lr = lr;
         return;
     }
