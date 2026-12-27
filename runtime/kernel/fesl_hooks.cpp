@@ -19,6 +19,7 @@ extern "C" PPC_FUNC(__imp__sub_82A2AED0);
 extern "C" PPC_FUNC(__imp__sub_829A9C78);
 extern "C" PPC_FUNC(__imp__sub_829A15D8);
 extern "C" PPC_FUNC(__imp__sub_82993428);
+extern "C" PPC_FUNC(__imp__sub_82991B18);
 extern "C" PPC_FUNC(__imp__sub_82A2A1F8);
 extern "C" PPC_FUNC(__imp__sub_82A2AFB8);
 extern "C" PPC_FUNC(__imp__sub_82A2B038);
@@ -276,4 +277,15 @@ PPC_FUNC(sub_82916270)
     if (uint32_t event = nfsc::guest::load32(overlapped + 12))
         if (auto o = nfsc::kernel::ResolveHandle(event)) nfsc::kernel::Signal(*o, 1);
     ctx.r3.u64 = 997;  // ERROR_IO_PENDING (and already complete)
+}
+
+// GameBrowser OnPlayNowStatus(this, message): acts only if the message's id.id equals the session id at
+// this+360 (64-bit). Log what it holds.
+PPC_FUNC(sub_82991B18)
+{
+    nfsc::guest::setBase(base);
+    uint32_t self = ctx.r3.u32;
+    uint64_t id = (uint64_t(nfsc::guest::load32(self + 360)) << 32) | nfsc::guest::load32(self + 364);
+    nfsc::log("fesl: OnPlayNowStatus, session id here %lld", (long long)id);
+    __imp__sub_82991B18(ctx, base);
 }
