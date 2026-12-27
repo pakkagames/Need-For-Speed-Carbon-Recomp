@@ -374,7 +374,11 @@ namespace nfsc::ea
                         gGames[g.gid] = g;
                         log("ea: game %d for host %s", g.gid, g.name.c_str());
                         st.push_back({"props.{}", "3"});
-                        st.push_back({"props.{resultType}", "JOIN"});
+                        {
+                            // NFSC_EA_HOST_RESULT: the result type a hosting player gets (JOIN by default).
+                            const char* r = std::getenv("NFSC_EA_HOST_RESULT");
+                            st.push_back({"props.{resultType}", r && *r ? r : "JOIN"});
+                        }
                         st.push_back({"props.{avgFit}", "1000"});
                         st.push_back({"props.{games}.[]", "1"});
                         st.push_back({"props.{games}.0.lid", "1"});
