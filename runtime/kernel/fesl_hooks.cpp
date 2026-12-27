@@ -15,6 +15,7 @@ extern "C" PPC_FUNC(__imp__sub_829641D8);
 namespace nfsc::kernel { uint32_t CreateEmptyEnumerator(); }
 extern "C" PPC_FUNC(__imp__sub_82A2AED0);
 extern "C" PPC_FUNC(__imp__sub_829A9C78);
+extern "C" PPC_FUNC(sub_829A15D8);
 
 namespace
 {
@@ -132,9 +133,24 @@ PPC_FUNC(sub_82A2AED0)
     nfsc::log("fesl: ConnMgr communicator callback, error %d, from %08X", int(ctx.r4.u32), uint32_t(ctx.lr));
     __imp__sub_82A2AED0(ctx, base);
 }
+// When ConnMgr asks an already connected Communicator (state 2) to connect again, the SDK answers -403
+// and ConnMgr gives up on EA Nation. Answer "connected" instead, the way its -403 path reports a result
+// (sub_829A15D8(this + 76, 0x829A00E8, error)) but with no error.
 PPC_FUNC(sub_829A9C78)
 {
     nfsc::guest::setBase(base);
-    nfsc::log("fesl: Communicator connect, state %d, from %08X", int(nfsc::guest::load32(ctx.r3.u32 + 132)), uint32_t(ctx.lr));
+    uint32_t self = ctx.r3.u32;
+    int state = int(nfsc::guest::load32(self + 132));
+    nfsc::log("fesl: Communicator connect, state %d, from %08X", state, uint32_t(ctx.lr));
+    if (state == 2)
+    {
+        uint64_t lr = ctx.lr;
+        ctx.r3.u64 = self + 76;
+        ctx.r4.u64 = 0x829A00E8;
+        ctx.r5.u64 = 0;
+        sub_829A15D8(ctx, base);
+        ctx.lr = lr;
+        return;
+    }
     __imp__sub_829A9C78(ctx, base);
 }
