@@ -252,3 +252,20 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   - LIST (no games) -> sub_82991658 (join/list) runs; game still "Searching". Next: give resetServer a JOIN
     or LIST that names a game, i.e. make the hosting player create one (Theater CGAM) first, or find what the
     listeners' overridden slots (16, 20, 22, 23 / 9-12, 16, 17, 22, 23) expect.
+  - (2026-12-27) Tried CREATE again: the game sends pnow Cancel and drops back to Game Type. CREATE is not
+    the host path.
+  - resetServer + JOIN (our server makes game N for the host): GDAT -> EGAM -> (EGEG) -> the game's
+    Xb360Session::JoinSession: XSessionSearchByID (XGI 0xB001B; sub_82A843B8) -> XUserSetContext (0xB0006) ->
+    XSessionCreate flags 0x2E = join (0xB0010; sub_82A83A38) -> XSessionJoinLocal? (0xB0012) -> Demangler
+    UDP to the EGEG address (I/P, port 1000). With one instance that is itself, so it hangs on "Joining game
+    session...". Before XGI answers existed, JoinSession failed -> ECNL -> "Could not join game".
+  - XGI now: XamSessionCreateHandle/RefObjByHandle give fake handles; XSessionCreate (host flag 1) makes a
+    session id (0x80...) + key + nonce; SearchByID returns one result for the id asked. The id the joiner
+    asks for is 000000000000007F: GDAT/EGEG carry no session id yet (field name unknown).
+  - Xb360Session (this ~B5E1D480): request queue at +188 (front slot pointer at +196), current request at
+    +240, request type at +28: 0 = create as host (sub_82A3DBB0), 1 = join (sub_82A3E278). Turning a join
+    into a create (EGEG HOST=1 -> net::TheaterHost(), hook on sub_82A3E4B0) fails with 87 (the join request
+    has no host parameters), so that hook only logs unless HOST=1; leave it or remove it.
+  - The real host path is Theater CGAM: built in sub_829DBD30, sent from sub_829DC230, called from
+    sub_82950540. Next: find what calls sub_82950540 (the game deciding to host), then answer CGAM with a GID
+    and make the host the one that creates the XSession, and give joiners the session id in GDAT/EGEG.
