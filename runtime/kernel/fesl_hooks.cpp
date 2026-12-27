@@ -13,6 +13,8 @@ extern "C" PPC_FUNC(__imp__sub_82964390);
 extern "C" PPC_FUNC(__imp__sub_829642C8);
 extern "C" PPC_FUNC(__imp__sub_829641D8);
 namespace nfsc::kernel { uint32_t CreateEmptyEnumerator(); }
+extern "C" PPC_FUNC(__imp__sub_82A2AED0);
+extern "C" PPC_FUNC(__imp__sub_829A9C78);
 
 namespace
 {
@@ -120,4 +122,19 @@ PPC_FUNC(sub_82914AF0)
     static int n = 0;
     if (n++ < 5) nfsc::log("xlive: friends list for user %u: empty", ctx.r3.u32);
     ctx.r3.u64 = 0;
+}
+
+// Tracing the Communicator connection (online work): ConnMgr's "communicator connected" callback
+// (this, error) and the Communicator's Connect (this, ...; -403 when its state at +132 isn't idle).
+PPC_FUNC(sub_82A2AED0)
+{
+    nfsc::guest::setBase(base);
+    nfsc::log("fesl: ConnMgr communicator callback, error %d, from %08X", int(ctx.r4.u32), uint32_t(ctx.lr));
+    __imp__sub_82A2AED0(ctx, base);
+}
+PPC_FUNC(sub_829A9C78)
+{
+    nfsc::guest::setBase(base);
+    nfsc::log("fesl: Communicator connect, state %d, from %08X", int(nfsc::guest::load32(ctx.r3.u32 + 132)), uint32_t(ctx.lr));
+    __imp__sub_829A9C78(ctx, base);
 }
