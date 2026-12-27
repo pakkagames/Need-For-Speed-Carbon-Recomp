@@ -308,6 +308,14 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   (poolMaxPlayers=1 is the PlayNow pool). Next: find what fills GM+276 (the GameManager's host create) and
   what calls it; that is the path a host must take, and it is what sends CGAM.
 
+- GameManager game objects: sub_82999810(GM, ...) allocates one (2528 bytes, list at GM+500) and
+  sub_82A017C0 sets it up (player pool at +276 via sub_829FF760). Its callers sub_8299AE98 (flag 0) and
+  sub_82A0FFC8 (flag 1, 28775) are reached only through vtables. In the two-copy run neither copy called
+  sub_82999810 at all, yet the host's EGRQ handler (sub_829970C0) found a game (sub_82997020) and crashed on
+  its empty pool. So the game it finds is not a GameManager-made host game. Next: hook sub_82997020 to log
+  what it returns and from which list, and find who calls sub_82A0FFC8 at runtime (log the vtable that holds
+  it: scan the image for 0x82A0FFC8 like the CGAM scan in sub_829513A8's hook).
+
 ## Planned: Underground 2-style tuning (user request 2026-12-27)
 - The user wants dyno-style tuning like NFS Underground 2 / Underground 2 Revived: engine, ECU, turbo,
   transmission (per-gear ratios, final drive), suspension (ride height, springs, dampers, sway bars front/rear),
