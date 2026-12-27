@@ -399,3 +399,14 @@ PPC_FUNC(__imp__XamGetPrivateEnumStructureFromHandle)
     if (out) guest::store32(out, extra);
     ctx.r3.u64 = extra ? kSuccess : 0x6;  // ERROR_INVALID_HANDLE
 }
+
+namespace nfsc::kernel
+{
+    // An enumerator handle that lists nothing (for Xbox Live lists: friends and the like).
+    uint32_t CreateEmptyEnumerator()
+    {
+        Enumerator e;
+        e.itemSize = 1;
+        return newEnumerator(std::move(e));
+    }
+}

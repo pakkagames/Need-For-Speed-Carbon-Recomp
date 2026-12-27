@@ -12,6 +12,7 @@
 extern "C" PPC_FUNC(__imp__sub_82964390);
 extern "C" PPC_FUNC(__imp__sub_829642C8);
 extern "C" PPC_FUNC(__imp__sub_829641D8);
+namespace nfsc::kernel { uint32_t CreateEmptyEnumerator(); }
 
 namespace
 {
@@ -104,4 +105,19 @@ PPC_FUNC(sub_829641D8)
         nfsc::log("fesl log[%u]: %s", ctx.r4.u32, out.c_str());
     }
     __imp__sub_829641D8(ctx, base);
+}
+
+// XFriendsCreateEnumerator(user, start, count, DWORD* bufferSize, HANDLE* enumerator) in the game's Xbox Live
+// library: on the console it asks Xbox Live through XLiveBase's marshalled calls. There is no Xbox Live, so
+// the friends list is empty: an enumerator that lists nothing. (Failing it left EA's Communicator, which
+// reads the Xbox friends list, never connected: "ConnMgr: Unable to connect to Communicator (-403)".)
+PPC_FUNC(sub_82914AF0)
+{
+    nfsc::guest::setBase(base);
+    uint32_t sizePtr = ctx.r6.u32, out = ctx.r7.u32;
+    if (sizePtr) nfsc::guest::store32(sizePtr, 0);
+    if (out) nfsc::guest::store32(out, nfsc::kernel::CreateEmptyEnumerator());
+    static int n = 0;
+    if (n++ < 5) nfsc::log("xlive: friends list for user %u: empty", ctx.r3.u32);
+    ctx.r3.u64 = 0;
 }
