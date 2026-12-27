@@ -287,5 +287,11 @@ PPC_FUNC(sub_82991B18)
     uint32_t self = ctx.r3.u32;
     uint64_t id = (uint64_t(nfsc::guest::load32(self + 360)) << 32) | nfsc::guest::load32(self + 364);
     nfsc::log("fesl: OnPlayNowStatus, session id here %lld", (long long)id);
+    {
+        // The result-type table it compares props.{resultType} with (pointers at 0x82B657B0..0x82B657C4).
+        std::string t;
+        for (uint32_t a = 0x82B657B0; a <= 0x82B657CC; a += 4) t += " " + text(nfsc::guest::load32(a));
+        nfsc::log("fesl: result types:%s", t.c_str());
+    }
     __imp__sub_82991B18(ctx, base);
 }
