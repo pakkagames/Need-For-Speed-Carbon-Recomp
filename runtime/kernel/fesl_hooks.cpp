@@ -311,6 +311,6 @@ PPC_FUNC(sub_8298D8C8)
 {
     nfsc::guest::setBase(base);
     uint32_t listener = ctx.r3.u32, vt = listener ? nfsc::guest::load32(listener) : 0;
-    nfsc::log("fesl: PlayNow create -> listener %08X (vtable %08X)", listener, vt);
+    nfsc::log("fesl: PlayNow create -> listener %08X (vtable %08X, method %08X)", listener, vt, vt ? nfsc::guest::load32(vt + 56) : 0);
     __imp__sub_8298D8C8(ctx, base);
 }
