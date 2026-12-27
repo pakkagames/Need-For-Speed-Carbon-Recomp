@@ -36,6 +36,23 @@
 #define NOMINMAX
 #include <winsock2.h>
 #include <ws2tcpip.h>
+
+namespace nfsc::net
+{
+    // Whether the EA Theater server last told this client it hosts the game it entered (EGEG with HOST=1).
+    // Theater data is plain text; a game-entry body is the one that carries EKEY.
+    std::atomic<bool> gTheaterHost{false};
+    bool TheaterHost() { return gTheaterHost.load(); }
+    void NoteTheaterData(const uint8_t* data, int n)
+    {
+        std::string_view v(reinterpret_cast<const char*>(data), size_t(n));
+        if (v.find("EKEY=") == std::string_view::npos) return;
+        bool host = v.find("HOST=1") != std::string_view::npos;
+        gTheaterHost = host;
+        nfsc::log("net: theater says this client is %s", host ? "the host" : "joining");
+    }
+}
+
 #pragma comment(lib, "ws2_32.lib")
 #endif
 
@@ -353,22 +370,6 @@ namespace
 
 #define NET_ENTRY(name) NFSC_IMPORT_CALL(name); guest::setBase(base)
 
-
-namespace nfsc::net
-{
-    // Whether the EA Theater server last told this client it hosts the game it entered (EGEG with HOST=1).
-    // Theater data is plain text; a game-entry body is the one that carries EKEY.
-    std::atomic<bool> gTheaterHost{false};
-    bool TheaterHost() { return gTheaterHost.load(); }
-    void NoteTheaterData(const uint8_t* data, int n)
-    {
-        std::string_view v(reinterpret_cast<const char*>(data), size_t(n));
-        if (v.find("EKEY=") == std::string_view::npos) return;
-        bool host = v.find("HOST=1") != std::string_view::npos;
-        gTheaterHost = host;
-        nfsc::log("net: theater says this client is %s", host ? "the host" : "joining");
-    }
-}
 
 PPC_FUNC(__imp__NetDll_socket)
 {
