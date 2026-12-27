@@ -262,9 +262,10 @@ namespace nfsc::ea
                     std::lock_guard l(gGamesLock);
                     if (gGames.empty())
                     {
-                        st.push_back({"props.{}", "3"});
-                        st.push_back({"props.{resultType}", "CREATE"});
-                        st.push_back({"props.{availableServerCount}", "0"});
+                        // No game to join: NOMATCH (the game's PlayNow listeners do nothing with CREATE; a
+                        // console hosts its own game instead).
+                        st.push_back({"props.{}", "2"});
+                        st.push_back({"props.{resultType}", "NOMATCH"});
                         st.push_back({"props.{games}.[]", "0"});
                     }
                     else
