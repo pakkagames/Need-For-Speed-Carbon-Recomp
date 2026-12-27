@@ -209,3 +209,16 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   0x1E28-byte buffer and the same 0x82B9A070 pointer, then cancels an overlapped (XMsgCancelIORequest from
   sub_82A9CAD8, callers sub_829CFE70 / sub_82A305D8 / sub_82A30BE0 / sub_82A3E958) and closes all EA connections.
   Next: answer 0x58020/0x58037 properly (empty lists that complete) and find which overlapped it gave up on.
+- (later) runtime/kernel/fesl_hooks.cpp prints the FESL SDK's own log (its logger at *0x82B9BB44, printf =
+  vtable slot 3 = sub_829641D8; error = sub_82964390; assert = sub_829642C8). That showed the real failure:
+  "ConnMgr: Unable to connect to Communicator/Msgconn service (-403)" then "... Gamebrowser/Theater service (-602)".
+  So the messenger answers are wrong, not the Theater. The SDK logs messenger packets ID=1 (our AUTH answer),
+  then requests with LIST=B (ID=2) and LIST=I (ID=3) and ID=4, but only ID=3 (RGET LIST=I) ever reached the
+  socket. Next: work out what the Communicator expects after AUTH (keys it knows: TIID TITL USER SIZE RSRC DOMN
+  RICH ATTR EXTR SESS PROD STAT XUID CHNG GROUP UID GSTR TYPE HOST ERRS NOREPLY SUBJ ENAB ADDR SECS DUPL;
+  types RRSP BRDC EPGT RADM RGET GRSP USER PING GRVK GNOT RADD TCKL PSET USCH EPST ADMN PDEL RDEL RNOT PADD GINV
+  ROST RDEM DISC RECV MLST AUTH SEND PGET), e.g. AUTH answered with TIID/DOMN/SESS, RGET with ROST lines.
+- XLiveBase calls other than 0x58004/0x58007/0x58046 now return E_FAIL (Xenia does the same); that removed a
+  friends-list assert (bufSize <= sizeof(XONLINE_FRIEND) * arraySize).
+- Online free roam (friends' cars in Palmont City) is the goal after online races work; career events together
+  are off the table for now (the user's call).
