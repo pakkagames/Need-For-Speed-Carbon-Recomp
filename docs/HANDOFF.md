@@ -222,3 +222,14 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   friends-list assert (bufSize <= sizeof(XONLINE_FRIEND) * arraySize).
 - Online free roam (friends' cars in Palmont City) is the goal after online races work; career events together
   are off the table for now (the user's call).
+- (later still) Fixed so far: XFriendsCreateEnumerator (sub_82914AF0) returns an empty friends list; a
+  second Communicator connect while connected (state 2) reports success (sub_829A15D8(this+76, 0x829A00E8, 0));
+  a second GameBrowser connect (sub_82993428) while logged in sets state 3 and +1408 = 0. Values with spaces
+  are quoted. The first Quick Match press now signs in fully (FESL, Theater CONN/USER/LLST/GLST/PCNT,
+  messenger) with no errors and returns to the main menu; the second press sits on "Connecting to EA
+  Nation..." with no new traffic (ConnMgr waits on something after GameBrowser connect state 5 -> 3).
+  GameBrowser states: 1 connecting, 2 logging in (CONN/USER), 3 logged in (USER answer, sub_8298CB28),
+  4/5 lobby list (sub_82990728 needs 3). Next: find what ConnMgr polls to finish (and why the first press goes
+  back to the menu: maybe it expects a game list or a PlayNow "pnow" reply).
+- Test route: start@60,75,120, down@165,170 (harmless; the first press after the menu appears is dropped),
+  right x5 @178..210, a@218 (sign-in), a@245 (Quick Match again).
