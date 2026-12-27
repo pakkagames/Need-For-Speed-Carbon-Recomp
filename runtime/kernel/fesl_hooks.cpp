@@ -17,6 +17,12 @@ extern "C" PPC_FUNC(__imp__sub_82A2AED0);
 extern "C" PPC_FUNC(__imp__sub_829A9C78);
 extern "C" PPC_FUNC(__imp__sub_829A15D8);
 extern "C" PPC_FUNC(__imp__sub_82993428);
+extern "C" PPC_FUNC(__imp__sub_82A2AFB8);
+extern "C" PPC_FUNC(__imp__sub_82A2B038);
+extern "C" PPC_FUNC(__imp__sub_82A2B190);
+extern "C" PPC_FUNC(__imp__sub_82A2B218);
+extern "C" PPC_FUNC(__imp__sub_82A2F380);
+
 extern "C" PPC_FUNC(__imp__sub_8298E5D8);
 
 namespace
@@ -187,4 +193,25 @@ PPC_FUNC(sub_82993428)
     }
     if (state != 0) return;
     __imp__sub_82993428(ctx, base);
+}
+
+// Tracing ConnMgr (online work): its service callbacks (this, error) and StartConnections.
+#define NFSC_TRACE_HOOK(addr, what)                                                                 \
+    PPC_FUNC(sub_##addr)                                                                            \
+    {                                                                                               \
+        nfsc::guest::setBase(base);                                                                 \
+        static int n = 0;                                                                           \
+        if (n++ < 30) nfsc::log("fesl: %s (r4 %d) from %08X", what, int(ctx.r4.u32), uint32_t(ctx.lr)); \
+        __imp__sub_##addr(ctx, base);                                                               \
+    }
+NFSC_TRACE_HOOK(82A2AFB8, "ConnMgr callback AFB8")
+NFSC_TRACE_HOOK(82A2B038, "ConnMgr gamebrowser callback")
+NFSC_TRACE_HOOK(82A2B190, "ConnMgr callback B190")
+NFSC_TRACE_HOOK(82A2B218, "ConnMgr callback B218")
+PPC_FUNC(sub_82A2F380)
+{
+    nfsc::guest::setBase(base);
+    static int n = 0;
+    if (n++ < 30) nfsc::log("fesl: ConnMgr StartConnections from %08X", uint32_t(ctx.lr));
+    __imp__sub_82A2F380(ctx, base);
 }
