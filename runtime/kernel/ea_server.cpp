@@ -368,8 +368,9 @@ namespace nfsc::ea
                         g.host = c;
                         g.hostUser = get(f, "players.0.ownerId");
                         g.name = get(f, "players.0.props.{name}");
-                        g.maxPlayers = get(f, "players.0.props.{poolMaxPlayers}");
-                        if (g.maxPlayers.empty()) g.maxPlayers = "8";
+                        // poolMaxPlayers is how many players PlayNow matches at once (1), not the game's size;
+                        // a game of 1 leaves the host's GameManager no slot for a joiner (it crashed on EGRQ).
+                        g.maxPlayers = "8";
                         g.request = f;
                         gGames[g.gid] = g;
                         log("ea: game %d for host %s", g.gid, g.name.c_str());
