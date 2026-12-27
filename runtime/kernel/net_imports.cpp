@@ -8,6 +8,7 @@
 #include <ppc_context.h>
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <thread>
@@ -34,11 +35,21 @@ namespace
     void fillXnAddr(uint32_t address)
     {
         if (!address) return;
-        guest::store32(address + 0, 0x7F000001);  // 127.0.0.1
+        // NFSC_BIND_IP (default 127.0.0.1): the address this copy's sockets use, so two copies on one PC
+        // (127.0.0.1 and 127.0.0.2) or friends' PCs each have their own XNADDR.
+        uint32_t ip = 0x7F000001;
+        if (const char* e = std::getenv("NFSC_BIND_IP"); e && *e)
+        {
+            unsigned b[4];
+            if (std::sscanf(e, "%u.%u.%u.%u", &b[0], &b[1], &b[2], &b[3]) == 4)
+                ip = (b[0] << 24) | (b[1] << 16) | (b[2] << 8) | b[3];
+        }
+        guest::store32(address + 0, ip);
         guest::store32(address + 4, 0);
         uint8_t* p = guest::base() + address + 8;
         p[0] = p[1] = 0;
         std::memset(p + 2, 0xCC, 6);
+        p[7] = uint8_t(ip);  // abEnet ends with the address's last byte
         std::memset(p + 8, 0xCC, 20);
     }
 }

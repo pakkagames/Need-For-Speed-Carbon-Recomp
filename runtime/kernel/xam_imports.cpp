@@ -368,7 +368,21 @@ PPC_FUNC(__imp__XamInputGetKeystroke)
 // ---- The profile: one local (offline) profile signed in on port 0, as Xenia presents by default. ----
 namespace
 {
-    constexpr uint64_t kXuid = 0xE000000000000001ull;  // an offline XUID
+    // The signed-in profile: NFSC_XUID (hex, default an offline XUID) and NFSC_GAMERTAG (default "Player"),
+    // so two copies of the game, or friends, can be told apart online.
+    uint64_t profileXuid()
+    {
+        static uint64_t x = [] {
+            const char* e = std::getenv("NFSC_XUID");
+            return e && *e ? std::strtoull(e, nullptr, 16) : 0xE000000000000001ull;
+        }();
+        return x;
+    }
+    const char* profileName()
+    {
+        const char* e = std::getenv("NFSC_GAMERTAG");
+        return e && *e ? e : "Player";
+    }
     constexpr uint32_t kErrorInsufficientBuffer = 0x7A;
     constexpr uint32_t kErrorIoPending = 997;
     constexpr uint32_t kErrorNoSuchUser = 0x525;
@@ -421,7 +435,7 @@ PPC_FUNC(__imp__XamUserGetXUID)
 {
     NFSC_IMPORT_CALL(XamUserGetXUID);
     if (ctx.r3.u32 != 0) { ctx.r3.u64 = kErrorNoSuchUser; return; }
-    if (ctx.r5.u32) guest::store64(ctx.r5.u32, kXuid);
+    if (ctx.r5.u32) guest::store64(ctx.r5.u32, profileXuid());
     ctx.r3.u64 = kErrorSuccess;
 }
 
@@ -430,11 +444,11 @@ PPC_FUNC(__imp__XamUserGetName)
 {
     NFSC_IMPORT_CALL(XamUserGetName);
     if (ctx.r3.u32 != 0) { ctx.r3.u64 = kErrorNoSuchUser; return; }
-    const char name[] = "Player";
+    const char* name = profileName();
     uint32_t size = ctx.r5.u32;
     if (ctx.r4.u32 && size)
     {
-        uint32_t n = std::min<uint32_t>(size - 1, sizeof(name) - 1);
+        uint32_t n = std::min<uint32_t>(size - 1, uint32_t(std::strlen(name)));
         std::memcpy(guest::ptr<char>(ctx.r4.u32), name, n);
         *guest::ptr<char>(ctx.r4.u32 + n) = 0;
     }
@@ -486,7 +500,7 @@ PPC_FUNC(__imp__XamUserReadProfileSettings)
         {
             uint32_t setting = results + 8 + (p * count + i) * 40;
             guest::store32(setting + 0, 0);  // XSOURCE_NO_VALUE
-            if (xuidCount) guest::store64(setting + 8, xuids ? __builtin_bswap64(*guest::ptr<uint64_t>(xuids + p * 8)) : kXuid);
+            if (xuidCount) guest::store64(setting + 8, xuids ? __builtin_bswap64(*guest::ptr<uint64_t>(xuids + p * 8)) : profileXuid());
             else guest::store32(setting + 8, user);
             guest::store32(setting + 16, ids ? guest::load32(ids + i * 4) : 0);
         }
@@ -605,7 +619,7 @@ PPC_FUNC(__imp__XamShowKeyboardUI)
 {
     NFSC_IMPORT_CALL(XamShowKeyboardUI);
     const char* text = std::getenv("NFSC_ALIAS");
-    std::string name = text && *text ? text : "Player";
+    std::string name = text && *text ? text : profileName();
     uint32_t buffer = ctx.r8.u32, length = ctx.r9.u32, overlapped = ctx.r10.u32;
     if (buffer && length)
     {
@@ -829,3 +843,5 @@ PPC_FUNC(__imp__XMsgCancelIORequest)
     log("xmsg: cancel request 0x%08X (lr %08X)", ctx.r3.u32, uint32_t(ctx.lr));
     ctx.r3.u64 = 0;
 }
+
+namespace nfsc::kernel { uint64_t ProfileXuid() { return profileXuid(); } }

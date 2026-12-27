@@ -23,6 +23,8 @@
 #include <string>
 #include <vector>
 
+namespace nfsc::kernel { uint64_t ProfileXuid(); }
+
 using namespace nfsc;
 namespace fs = std::filesystem;
 
@@ -38,7 +40,7 @@ namespace
     constexpr uint32_t kContentDataSize = 0x134;
     constexpr uint32_t kDeviceDataSize = 0x50;
     constexpr uint32_t kHardDrive = 1;
-    constexpr uint64_t kXuid = 0xE000000000000001ull;
+
 
     // XOVERLAPPED: result at +0, length at +4, event handle at +12, extended error at +24.
     uint32_t complete(uint32_t overlapped, uint32_t result, uint32_t length = 0)
@@ -224,7 +226,7 @@ PPC_FUNC(__imp__XamContentGetCreator)
 {
     NFSC_IMPORT_CALL(XamContentGetCreator);
     if (ctx.r5.u32) guest::store32(ctx.r5.u32, 1);
-    if (ctx.r6.u32) guest::store64(ctx.r6.u32, kXuid);
+    if (ctx.r6.u32) guest::store64(ctx.r6.u32, nfsc::kernel::ProfileXuid());
     ctx.r3.u64 = complete(ctx.r7.u32, kSuccess);
 }
 

@@ -457,6 +457,9 @@ PPC_FUNC(__imp__NetDll_bind)
     NET_ENTRY(NetDll_bind);
     SOCKET s = hostSock(ctx.r4.u32);
     sockaddr_in a = toHost(ctx.r5.u32);
+    // NFSC_BIND_IP: bind to this copy's own address instead of all addresses (see fillXnAddr).
+    if (a.sin_addr.s_addr == INADDR_ANY)
+        if (const char* e = std::getenv("NFSC_BIND_IP"); e && *e) inet_pton(AF_INET, e, &a.sin_addr);
     int r = ::bind(s, reinterpret_cast<sockaddr*>(&a), sizeof a);
     log("net: bind 0x%X to %s -> %d", ctx.r4.u32, addrText(a).c_str(), r == 0 ? 0 : WSAGetLastError());
     ctx.r3.u64 = r == 0 ? 0 : fail(WSAGetLastError());
