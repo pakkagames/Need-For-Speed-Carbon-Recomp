@@ -336,6 +336,18 @@ PPC_FUNC(sub_82A3E4B0)
     nfsc::guest::setBase(base);
     uint32_t self = ctx.r3.u32;
     uint32_t q = nfsc::guest::load32(self + 196);
+    {
+        static int n = 0;
+        static uint32_t lastQ = 1;
+        if (q != lastQ && n++ < 30)
+        {
+            lastQ = q;
+            uint32_t r = (q >= 0x10000000 && q < 0xC0000000) ? nfsc::guest::load32(q) : 0;
+            nfsc::log("xsession: update this %08X queue front %08X request %08X type %u current %08X", self, q, r,
+                (r >= 0x10000000 && r < 0xC0000000) ? nfsc::guest::load32(r + 28) : 0xFFFFFFFFu,
+                nfsc::guest::load32(self + 240));
+        }
+    }
     uint32_t req = (q >= 0x40000000 && q < 0xA0000000) ? nfsc::guest::load32(q) : 0;
     if (req >= 0x40000000 && req < 0xA0000000)
     {
@@ -354,3 +366,9 @@ PPC_FUNC(sub_82A3E4B0)
     }
     __imp__sub_82A3E4B0(ctx, base);
 }
+
+// Which Xb360Session step runs: 82A3DBB0 creates a session as host, 82A3E278 looks one up to join it.
+extern "C" PPC_FUNC(__imp__sub_82A3DBB0);
+extern "C" PPC_FUNC(__imp__sub_82A3E278);
+PPC_FUNC(sub_82A3DBB0) { nfsc::log("xsession: game creates a session as host"); __imp__sub_82A3DBB0(ctx, base); }
+PPC_FUNC(sub_82A3E278) { nfsc::log("xsession: game looks up a session to join"); __imp__sub_82A3E278(ctx, base); }
