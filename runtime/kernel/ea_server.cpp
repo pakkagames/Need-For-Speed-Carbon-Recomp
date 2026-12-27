@@ -83,6 +83,8 @@ namespace nfsc::ea
             for (int i = 0; i < 4; i++) out[4 + i] = char(flagsTxn >> (24 - 8 * i));
             for (int i = 0; i < 4; i++) out[8 + i] = char(len >> (24 - 8 * i));
             out.insert(out.end(), body.begin(), body.end());
+            static std::mutex sendLock;  // whole packets, also from the delayed-send threads
+            std::lock_guard l(sendLock);
             ::send(c, out.data(), int(out.size()), 0);
             log("ea: -> %.4s %08X %s", type, flagsTxn, text(f).c_str());
         }
@@ -277,7 +279,12 @@ namespace nfsc::ea
                         st.push_back({"props.{games}.0.gid", std::to_string(g.gid)});
                     }
                 }
-                sendPacket(c, "pnow", 0xC0000000, st);  // server-initiated, like MemCheck
+                // Server-initiated (0xC0, like MemCheck), and a little later: the client ignores a Status whose
+                // id doesn't match the session it learned from the Start answer, which it may not have read yet.
+                std::thread([c, st] {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(750));
+                    sendPacket(c, "pnow", 0xC0000000, st);
+                }).detach();
                 return;
             }
             if (t == "rank" || t == "mtrx")
