@@ -69,7 +69,12 @@ namespace nfsc::ea
         void sendPacket(SOCKET c, const char type[4], uint32_t flagsTxn, const Fields& f)
         {
             std::string body;
-            for (auto& [k, v] : f) body += k + "=" + v + "\n";
+            for (auto& [k, v] : f)
+            {
+                // Values with spaces go in quotes (the client cuts an unquoted value at the first space).
+                bool quote = v.find(' ') != std::string::npos && v.front() != '"';
+                body += k + "=" + (quote ? "\"" + v + "\"" : v) + "\n";
+            }
             body += '\0';
             uint32_t len = uint32_t(12 + body.size());
             std::vector<char> out(12);
