@@ -4,6 +4,7 @@
 //   sub_829642C8(this, expr, file, line):      "assert '%s' at %s:%ld failed"
 #include "guest.h"
 #include "../log.h"
+#include "objects.h"
 
 #include <cstdio>
 #include <cstring>
@@ -224,4 +225,24 @@ PPC_FUNC(sub_82A2A1F8)
     static int n = 0;
     if (n++ < 60) nfsc::log("fesl: ConnMgr state -> %08X (param %08X) from %08X", ctx.r4.u32, ctx.r5.u32, uint32_t(ctx.lr));
     __imp__sub_82A2A1F8(ctx, base);
+}
+
+// An Xbox Live request (XLive protocol 1540) that ConnMgr's "connected" state (sub_82A30668) makes with a
+// 1502-byte result buffer and an XOVERLAPPED: sub_82916270(user, size, buffer, overlapped). With no Xbox
+// Live it failed (1627) and ConnMgr went back to connecting, over and over. Answer it: an empty result,
+// completed at once.
+PPC_FUNC(sub_82916270)
+{
+    nfsc::guest::setBase(base);
+    uint32_t size = ctx.r4.u32, buffer = ctx.r5.u32, overlapped = ctx.r6.u32;
+    if (buffer && size && size < 0x100000) std::memset(nfsc::guest::ptr<uint8_t>(buffer), 0, size);
+    static int n = 0;
+    if (n++ < 5) nfsc::log("xlive: request 1540 (%u-byte result) answered empty", size);
+    if (!overlapped) { ctx.r3.u64 = 0; return; }
+    nfsc::guest::store32(overlapped + 0, 0);
+    nfsc::guest::store32(overlapped + 4, 0);
+    nfsc::guest::store32(overlapped + 24, 0);
+    if (uint32_t event = nfsc::guest::load32(overlapped + 12))
+        if (auto o = nfsc::kernel::ResolveHandle(event)) nfsc::kernel::Signal(*o, 1);
+    ctx.r3.u64 = 997;  // ERROR_IO_PENDING (and already complete)
 }
