@@ -20,6 +20,8 @@ extern "C" PPC_FUNC(__imp__sub_829A9C78);
 extern "C" PPC_FUNC(__imp__sub_829A15D8);
 extern "C" PPC_FUNC(__imp__sub_82993428);
 extern "C" PPC_FUNC(__imp__sub_82991B18);
+extern "C" PPC_FUNC(__imp__sub_8298D8C8);
+extern "C" PPC_FUNC(__imp__sub_8298F6D0);
 extern "C" PPC_FUNC(__imp__sub_82A2A1F8);
 extern "C" PPC_FUNC(__imp__sub_82A2AFB8);
 extern "C" PPC_FUNC(__imp__sub_82A2B038);
@@ -294,4 +296,21 @@ PPC_FUNC(sub_82991B18)
         nfsc::log("fesl: result types:%s", t.c_str());
     }
     __imp__sub_82991B18(ctx, base);
+}
+
+// PlayNow "create": sub_8298F6D0(this, message) builds the game settings and hands them to each listener
+// (this+16..20) through sub_8298D8C8(listener, settings, props).
+PPC_FUNC(sub_8298F6D0)
+{
+    nfsc::guest::setBase(base);
+    uint32_t self = ctx.r3.u32;
+    nfsc::log("fesl: PlayNow create, %u listeners", (nfsc::guest::load32(self + 20) - nfsc::guest::load32(self + 16)) / 4);
+    __imp__sub_8298F6D0(ctx, base);
+}
+PPC_FUNC(sub_8298D8C8)
+{
+    nfsc::guest::setBase(base);
+    uint32_t listener = ctx.r3.u32, vt = listener ? nfsc::guest::load32(listener) : 0;
+    nfsc::log("fesl: PlayNow create -> listener %08X (vtable %08X)", listener, vt);
+    __imp__sub_8298D8C8(ctx, base);
 }
