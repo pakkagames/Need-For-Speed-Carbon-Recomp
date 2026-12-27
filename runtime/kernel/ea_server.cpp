@@ -196,6 +196,7 @@ namespace nfsc::ea
                 return;
             }
             if (t == "PING") { sendPacket(c, "PING", 0, {{"TID", tid}}); return; }
+            if (t == "PCNT") { sendPacket(c, "PCNT", 0, {{"TID", tid}, {"LID", get(f, "LID")}, {"COUNT", "0"}}); return; }
             // ---- Messenger (friends and presence): ID numbers each request. Nobody has friends yet. ----
             std::string id = get(f, "ID");
             if (t == "AUTH")

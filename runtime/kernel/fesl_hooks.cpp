@@ -79,7 +79,7 @@ PPC_FUNC(sub_829641D8)
 {
     nfsc::guest::setBase(base);
     static int n = 0;
-    if (n++ < 400)
+    if (n < 3000)
     {
         uint32_t regs[5] = {ctx.r6.u32, ctx.r7.u32, ctx.r8.u32, ctx.r9.u32, ctx.r10.u32};
         int next = 0;
@@ -106,7 +106,9 @@ PPC_FUNC(sub_829641D8)
             i = j;
         }
         while (!out.empty() && (out.back() == '\n' || out.back() == '\r')) out.pop_back();
-        nfsc::log("fesl log[%u]: %s", ctx.r4.u32, out.c_str());
+        // Skip the base64 pieces of big messages (metrics, stats): long runs with no '=' or space.
+        bool blob = out.size() > 40 && out.find(' ') == std::string::npos && out.find('=') == std::string::npos;
+        if (!blob) { n++; nfsc::log("fesl log[%u]: %s", ctx.r4.u32, out.c_str()); }
     }
     __imp__sub_829641D8(ctx, base);
 }
