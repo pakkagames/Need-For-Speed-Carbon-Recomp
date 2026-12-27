@@ -314,6 +314,8 @@ namespace
     // WSARecv/WSARecvFrom/WSASend/WSASendTo: done now, or queued with WSA_IO_PENDING.
     uint32_t overlappedIo(uint32_t id, Pending p, uint32_t countPtr)
     {
+        static int calls = 0;
+        if (calls++ < 100) log("net: overlapped %s on 0x%X (%zu buffers, overlapped %08X)", p.recv ? "receive" : "send", id, p.bufs.size(), p.overlapped);
         startPoll();
         std::lock_guard l(gLock);
         Sock* s = find(id);
@@ -338,6 +340,8 @@ namespace
             if (countPtr) guest::store32(countPtr, guest::load32(p.overlapped + 4));
             return 0;
         }
+        static int queued = 0;
+        if (queued++ < 100) log("net: %s on 0x%X queued (overlapped %08X)", p.recv ? "receive" : "send", id, p.overlapped);
         s->pending.push_back(std::move(p));
         return fail(int(kIoPending));
     }
