@@ -43,6 +43,8 @@ namespace
     }
 }
 
+namespace nfsc::kernel { void FillXnAddr(uint32_t address) { fillXnAddr(address); } }
+
 // DWORD XNetGetTitleXnAddr(DWORD Caller, XNADDR* Address)
 PPC_FUNC(__imp__NetDll_XNetGetTitleXnAddr)
 {

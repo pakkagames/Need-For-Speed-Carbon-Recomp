@@ -27,6 +27,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -172,6 +173,7 @@ namespace
                     if (done >= uint32_t(n)) break;
                 }
                 hexLog("recv", id, reinterpret_cast<uint8_t*>(tmp.data()), n);
+                nfsc::net::NoteTheaterData(reinterpret_cast<uint8_t*>(tmp.data()), n);
                 if (p.from) toGuest(from, p.addr, p.addrLenPtr);
             }
         }
@@ -351,6 +353,23 @@ namespace
 
 #define NET_ENTRY(name) NFSC_IMPORT_CALL(name); guest::setBase(base)
 
+
+namespace nfsc::net
+{
+    // Whether the EA Theater server last told this client it hosts the game it entered (EGEG with HOST=1).
+    // Theater data is plain text; a game-entry body is the one that carries EKEY.
+    std::atomic<bool> gTheaterHost{false};
+    bool TheaterHost() { return gTheaterHost.load(); }
+    void NoteTheaterData(const uint8_t* data, int n)
+    {
+        std::string_view v(reinterpret_cast<const char*>(data), size_t(n));
+        if (v.find("EKEY=") == std::string_view::npos) return;
+        bool host = v.find("HOST=1") != std::string_view::npos;
+        gTheaterHost = host;
+        nfsc::log("net: theater says this client is %s", host ? "the host" : "joining");
+    }
+}
+
 PPC_FUNC(__imp__NetDll_socket)
 {
     NET_ENTRY(NetDll_socket);
@@ -524,6 +543,7 @@ PPC_FUNC(__imp__NetDll_recv)
     NET_ENTRY(NetDll_recv);
     int n = ::recv(hostSock(ctx.r4.u32), guest::ptr<char>(ctx.r5.u32), int(ctx.r6.u32), int(ctx.r7.u32));
     if (n > 0) hexLog("recv", ctx.r4.u32, guest::ptr<uint8_t>(ctx.r5.u32), n);
+    if (n > 0) nfsc::net::NoteTheaterData(guest::ptr<uint8_t>(ctx.r5.u32), n);
     if (n == 0 || (n < 0 && WSAGetLastError() != WSAEWOULDBLOCK)) log("net: recv 0x%X: %d (error %d)", ctx.r4.u32, n, WSAGetLastError());
     ctx.r3.u64 = n == SOCKET_ERROR ? fail(WSAGetLastError()) : uint32_t(n);
 }

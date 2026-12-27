@@ -325,3 +325,32 @@ PPC_FUNC(sub_82991658)
     nfsc::log("fesl: PlayNow join/list result");
     __imp__sub_82991658(ctx, base);
 }
+
+// Xb360Session::UpdateState: runs the session request at the front of its queue (+196 -> request, whose
+// +28 is 0 = create as host, 1 = join by id, ...). A client that the Theater server names as the host of the
+// game it entered (EGEG HOST=1) is sent down the join path by the game; make that a create as host instead.
+namespace nfsc::net { bool TheaterHost(); }
+extern "C" PPC_FUNC(__imp__sub_82A3E4B0);
+PPC_FUNC(sub_82A3E4B0)
+{
+    nfsc::guest::setBase(base);
+    uint32_t self = ctx.r3.u32;
+    uint32_t q = nfsc::guest::load32(self + 196);
+    uint32_t req = (q >= 0x40000000 && q < 0xA0000000) ? nfsc::guest::load32(q) : 0;
+    if (req >= 0x40000000 && req < 0xA0000000)
+    {
+        uint32_t type = nfsc::guest::load32(req + 28);
+        static uint32_t lastReq = 0;
+        if (req != lastReq)
+        {
+            lastReq = req;
+            nfsc::log("xsession: game asks for session request %u", type);
+            if (type == 1 && nfsc::net::TheaterHost())
+            {
+                nfsc::guest::store32(req + 28, 0);
+                nfsc::log("xsession: this client hosts, so the join becomes a create");
+            }
+        }
+    }
+    __imp__sub_82A3E4B0(ctx, base);
+}

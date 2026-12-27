@@ -633,6 +633,89 @@ PPC_FUNC(__imp__XamShowMessageBoxUI)
     postNotification(kNotifySystemUi, 0);
 }
 
+
+// ---- XSession (XGI, app 0xFB) ----
+// Sessions live only in our EA stand-in's game list, so XAM's side is bookkeeping: a handle per session,
+// a host session gets a made-up id and key, and a search by id finds the one session it names.
+namespace nfsc::kernel { void FillXnAddr(uint32_t address); }
+namespace
+{
+    std::atomic<uint32_t> gNextSession{1};
+    void randomBytes(uint8_t* p, size_t n)
+    {
+        static std::atomic<uint64_t> x{0x9E3779B97F4A7C15ull ^ uint64_t(GetTickCount64())};
+        for (size_t i = 0; i < n; i++)
+        {
+            uint64_t v = x.fetch_add(0x9E3779B97F4A7C15ull);
+            v ^= v >> 31; v *= 0xBF58476D1CE4E5B9ull; v ^= v >> 29;
+            p[i] = uint8_t(v);
+        }
+    }
+    // XSESSION_INFO: XNKID sessionID[8], XNADDR hostAddress[36], XNKEY keyExchangeKey[16].
+    void fillSessionInfo(uint32_t info, const uint8_t* id)
+    {
+        uint8_t* p = guest::ptr<uint8_t>(info);
+        if (id) std::memcpy(p, id, 8);
+        else { randomBytes(p, 8); p[0] = (p[0] & 0x0F) | 0x80; }  // an online peer session id
+        nfsc::kernel::FillXnAddr(info + 8);
+        std::memset(p + 44, 0x5A, 16);
+    }
+
+    // Requests to XGI that need an answer filled in; true if handled.
+    bool xgiRequest(uint32_t message, uint32_t buffer)
+    {
+        if (!buffer) return false;
+        if (message == 0x000B0010)  // XSessionCreate { obj, flags, user, public, private, XSESSION_INFO*, nonce* }
+        {
+            uint32_t flags = guest::load32(buffer + 4), info = guest::load32(buffer + 20), nonce = guest::load32(buffer + 24);
+            bool host = flags & 1;  // XSESSION_CREATE_HOST
+            if (host && info) fillSessionInfo(info, nullptr);
+            if (nonce) randomBytes(guest::ptr<uint8_t>(nonce), 8);
+            uint8_t* id = info ? guest::ptr<uint8_t>(info) : nullptr;
+            log("xsession: create flags 0x%X (%s), %u public slots, id %02X%02X%02X%02X%02X%02X%02X%02X", flags,
+                host ? "host" : "join", guest::load32(buffer + 12), id ? id[0] : 0, id ? id[1] : 0, id ? id[2] : 0,
+                id ? id[3] : 0, id ? id[4] : 0, id ? id[5] : 0, id ? id[6] : 0, id ? id[7] : 0);
+            return true;
+        }
+        if (message == 0x000B001B)  // XSessionSearchByID { user, XNKID, cbResults, XSESSION_SEARCHRESULT_HEADER* }
+        {
+            uint32_t results = guest::load32(buffer + 16);
+            uint8_t id[8];
+            std::memcpy(id, guest::ptr<uint8_t>(buffer + 4), 8);
+            log("xsession: search for id %02X%02X%02X%02X%02X%02X%02X%02X", id[0], id[1], id[2], id[3], id[4], id[5],
+                id[6], id[7]);
+            if (!results) return true;
+            // Header { results, pResults } then one XSESSION_SEARCHRESULT (info, 4 slot counts, 2 counts, 2 pointers).
+            uint32_t r = results + 8;
+            std::memset(guest::ptr<uint8_t>(r), 0, 92);
+            fillSessionInfo(r, id);
+            guest::store32(r + 60, 7);  // open public slots
+            guest::store32(r + 68, 1);  // filled public slots
+            guest::store32(results + 0, 1);
+            guest::store32(results + 4, r);
+            return true;
+        }
+        return false;
+    }
+}
+
+// XamSessionCreateHandle(HANDLE* out) / XamSessionRefObjByHandle(HANDLE, void** object): any distinct
+// non-zero values do; XGI requests carry the object only to name the session.
+PPC_FUNC(__imp__XamSessionCreateHandle)
+{
+    NFSC_IMPORT_CALL(XamSessionCreateHandle);
+    guest::setBase(base);
+    if (ctx.r3.u32) guest::store32(ctx.r3.u32, 0xF5000000 | gNextSession++);
+    ctx.r3.u64 = 0;
+}
+PPC_FUNC(__imp__XamSessionRefObjByHandle)
+{
+    NFSC_IMPORT_CALL(XamSessionRefObjByHandle);
+    guest::setBase(base);
+    if (ctx.r4.u32) guest::store32(ctx.r4.u32, ctx.r3.u32);
+    ctx.r3.u64 = 0;
+}
+
 // ---- XMsg: requests to XAM's built-in apps (profile, achievements, storage and so on) ----
 // None are implemented; each is logged, and asynchronous ones complete at once with success, so a
 // title waiting on the overlapped result goes on.
@@ -647,6 +730,7 @@ PPC_FUNC(__imp__XMsgStartIORequestEx)
     if (ctx.r3.u32 != 0xFA && logged++ < 200)
         log("xmsg: async request to app 0x%08X, message 0x%08X, buffer 0x%08X (%u bytes)", ctx.r3.u32, ctx.r4.u32,
             ctx.r6.u32, ctx.r7.u32);
+    if (ctx.r3.u32 == 0xFB) xgiRequest(ctx.r4.u32, ctx.r6.u32);
     ctx.r3.u64 = completeOverlapped(ctx.r5.u32, kErrorSuccess);
 }
 
@@ -660,6 +744,7 @@ PPC_FUNC(__imp__XMsgStartIORequest)
     if (ctx.r3.u32 != 0xFA && logged++ < 200)
         log("xmsg: async request to app 0x%08X, message 0x%08X, buffer 0x%08X (%u bytes)", ctx.r3.u32, ctx.r4.u32,
             ctx.r6.u32, ctx.r7.u32);
+    if (ctx.r3.u32 == 0xFB) xgiRequest(ctx.r4.u32, ctx.r6.u32);
     ctx.r3.u64 = completeOverlapped(ctx.r5.u32, kErrorSuccess);
 }
 

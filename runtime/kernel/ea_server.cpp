@@ -272,6 +272,7 @@ namespace nfsc::ea
                     {"XNADDR", g.hostXnaddr}, {"H-XNADDR", g.hostXnaddr}};
                 if (user == g.hostUser || hostTheater == INVALID_SOCKET)
                 {
+                    egeg.push_back({"HOST", "1"});
                     sendPacket(c, "EGEG", 0, egeg);
                     return;
                 }
