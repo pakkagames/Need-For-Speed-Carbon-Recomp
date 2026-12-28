@@ -432,8 +432,17 @@ PPC_FUNC(sub_829513A8)
             for (uint32_t a = 0x82000000; a < 0x82C00000; a += 4)
             {
                 uint32_t v = nfsc::guest::load32(a);
-                if (v == 0x829DA480 || v == 0x829DBD30 || v == 0x829DC230)
-                    nfsc::log("fesl: code pointer %08X at %08X", v, a);
+                if (v == 0x829DA480 || v == 0x829DBD30 || v == 0x829DC230 || v == 0x82A0FFC8 || v == 0x8299AE98)
+                {
+                    std::string w;
+                    for (int i = -24; i <= 4; i++)
+                    {
+                        char b[16];
+                        std::snprintf(b, sizeof b, " %08X", nfsc::guest::load32(a + i * 4));
+                        w += b;
+                    }
+                    nfsc::log("fesl: code pointer %08X at %08X; words from %08X:%s", v, a, a - 96, w.c_str());
+                }
             }
         }
     }
@@ -446,6 +455,8 @@ PPC_FUNC(sub_8294F410)
     nfsc::log("fesl: host address answer: port %u, result %d", ctx.r4.u32 & 0xFFFF, int32_t(ctx.r5.u32));
     __imp__sub_8294F410(ctx, base);
 }
+extern "C" PPC_FUNC(__imp__sub_829DA480);
+PPC_FUNC(sub_829DA480) { nfsc::log("fesl: 829DA480 (makes the Theater game) this %08X from %08X", ctx.r3.u32, uint32_t(ctx.lr)); __imp__sub_829DA480(ctx, base); }
 PPC_FUNC(sub_829DBD30) { nfsc::log("fesl: Theater create game from %08X", uint32_t(ctx.lr)); __imp__sub_829DBD30(ctx, base); }
 
 // GameManager games: sub_82999810(GM, ...) makes one (2528-byte object, its player pool at +276 set up by
