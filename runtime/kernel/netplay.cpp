@@ -18,6 +18,7 @@
 #include <atomic>
 #include <mutex>
 #include <set>
+#include <map>
 
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -225,6 +226,7 @@ namespace nfsc::netplay
 {
     std::atomic<uint32_t> gPlayerBody{ 0 };
     extern std::atomic<uint32_t> gPuppetBody;
+    void noteTraffic(uint32_t body);
 
     namespace
     {
@@ -322,7 +324,7 @@ PPC_FUNC(sub_82253440)
             if (next <= f || next >= 0x7E000000) break;
             if (nfsc::guest::load32(next - 8) == 0x82118128)
             {
-                if (!gPuppetBody.load()) gPuppetBody = body;
+                noteTraffic(body);
                 break;
             }
             f = next;
@@ -344,7 +346,15 @@ PPC_FUNC(sub_82253440)
 namespace nfsc::netplay
 {
     std::atomic<uint32_t> gPuppetBody{ 0 };
-    std::vector<uint32_t> gTrafficBodies;
+    // Traffic bodies and when the game last updated each (sub_82266A80). The other player's car takes over
+    // one of them; if the game stops updating it (the car was taken away), another one is used.
+    std::map<uint32_t, std::chrono::steady_clock::time_point> gTraffic;
+    std::mutex gTrafficLock;
+    void noteTraffic(uint32_t body)
+    {
+        std::lock_guard l(gTrafficLock);
+        gTraffic[body] = std::chrono::steady_clock::time_point{};
+    }
     std::mutex gStateLock;
 
     namespace
@@ -461,11 +471,45 @@ PPC_FUNC(sub_82266A80)
         send(body);
         return;
     }
-    if (!body || body != gPuppetBody.load()) return;
+    if (!body) return;
+    auto now = std::chrono::steady_clock::now();
+    {
+        std::lock_guard l(gTrafficLock);
+        auto it = gTraffic.find(body);
+        if (it == gTraffic.end()) return;
+        it->second = now;
+        uint32_t puppet = gPuppetBody.load();
+        auto cur = puppet ? gTraffic.find(puppet) : gTraffic.end();
+        if (cur == gTraffic.end() || now - cur->second > std::chrono::seconds(1))
+        {
+            gPuppetBody = body;
+            nfsc::log("netplay: the other player's car now uses traffic body %08X", body);
+        }
+    }
+    if (body != gPuppetBody.load()) return;
     std::lock_guard l(gStateLock);
-    if (!gHaveRemote || std::chrono::steady_clock::now() - gRemoteAt > std::chrono::seconds(2)) return;
+    if (!gHaveRemote || now - gRemoteAt > std::chrono::seconds(2)) return;
     uint8_t matrix[64];
     std::memcpy(matrix, gRemote.matrix, 64);
+    // Between updates, carry the car on along its velocity (up to half a second).
+    {
+        float dt = std::min(0.5f, std::chrono::duration<float>(now - gRemoteAt).count());
+        for (int k = 0; k < 3; k++)
+        {
+            uint32_t raw, vraw;
+            std::memcpy(&raw, matrix + 48 + k * 4, 4);
+            std::memcpy(&vraw, gRemote.velocity + k * 4, 4);
+            raw = __builtin_bswap32(raw);
+            vraw = __builtin_bswap32(vraw);
+            float p, v;
+            std::memcpy(&p, &raw, 4);
+            std::memcpy(&v, &vraw, 4);
+            p += v * dt;
+            std::memcpy(&raw, &p, 4);
+            raw = __builtin_bswap32(raw);
+            std::memcpy(matrix + 48 + k * 4, &raw, 4);
+        }
+    }
     // NFSC_NET_TEST_AHEAD=<metres>: test the display by putting the other car that far ahead of our own
     // (rotation row 0 is the car's forward direction), facing the same way.
     static const float ahead = [] { const char* e = std::getenv("NFSC_NET_TEST_AHEAD"); return e ? float(std::atof(e)) : 0.0f; }();
