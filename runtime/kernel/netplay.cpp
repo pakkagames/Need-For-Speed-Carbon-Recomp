@@ -294,8 +294,8 @@ PPC_FUNC(sub_82253440)
     if (fresh) seen.clear();
     last = now;
     std::vector<uint32_t> chain = carChain(sp);
-    // The player's car is loaded through 825330C0 in a race and 8211D028 in free roam (opponents through
-    // 823BCEA4, traffic through 82118128/82124D9C).
+    // The player's car is loaded through 825330C0, in races and free roam (opponents through 823BCEA4, the
+    // free roam crew wingman through 8211D028, traffic through 82118128 / 82124D9C).
     bool player = false;
     {
         uint32_t f = sp;
@@ -304,7 +304,7 @@ PPC_FUNC(sub_82253440)
             uint32_t next = nfsc::guest::load32(f);
             if (next <= f || next >= 0x7E000000) break;
             uint32_t ra = nfsc::guest::load32(next - 8);
-            if (ra == 0x825330C0 || ra == 0x8211D028) { player = true; break; }
+            if (ra == 0x825330C0) { player = true; break; }
             f = next;
         }
     }
@@ -466,4 +466,6 @@ PPC_FUNC(sub_82266A80)
     std::memcpy(nfsc::guest::base() + body + 0x50, gRemote.velocity, 16);
     uint32_t sim = nfsc::guest::load32(self + 40);
     if (sim) std::memcpy(nfsc::guest::base() + sim, gRemote.matrix, 64);
+    static int shown = 0;
+    if (++shown % 300 == 1) nfsc::log("netplay: showing the other car on traffic body %08X (%d frames)", body, shown);
 }
