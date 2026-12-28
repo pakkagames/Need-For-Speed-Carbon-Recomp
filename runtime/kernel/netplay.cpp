@@ -124,6 +124,47 @@ namespace
                 }
             }
         nfsc::log("pos-scan: %d moving positions, %zu bodies", found, bodies.size());
+        // NFSC_POS_DUMP=<hex address>: dump the words around that body, and every word in memory that points
+        // near it (the objects that hold the body).
+        if (const char* e = std::getenv("NFSC_POS_DUMP"))
+        {
+            uint32_t body = uint32_t(std::strtoul(e, nullptr, 16));
+            for (int row = -32; row < 32; row++)
+            {
+                uint32_t a = body + row * 16;
+                char buf[160];
+                int n = std::snprintf(buf, sizeof buf, "pos-dump: %08X", a);
+                for (int q = 0; q < 4; q++)
+                {
+                    uint32_t raw = nfsc::guest::load32(a + q * 4);
+                    float f;
+                    std::memcpy(&f, &raw, 4);
+                    n += std::snprintf(buf + n, sizeof buf - n, "  %08X %11.4g", raw, f);
+                }
+                nfsc::log("%s", buf);
+            }
+            int refs = 0;
+            for (auto& r : regions)
+                for (size_t i = 0; i + 4 <= r.b.size() && refs < 120; i += 4)
+                {
+                    uint32_t v = _byteswap_ulong(*reinterpret_cast<const uint32_t*>(&r.b[i]));
+                    if (v >= body - 0x800 && v <= body + 0x100)
+                    {
+                        ++refs;
+                        nfsc::log("pos-ref: %08X holds %08X (body %+d)", uint32_t(r.at + i), v, int(v - body));
+                    }
+                }
+            // The image's data (globals) too.
+            for (uint32_t a = 0x82000000; a < 0x82200000 && refs < 160; a += 4)
+            {
+                uint32_t v = nfsc::guest::load32(a);
+                if (v >= body - 0x800 && v <= body + 0x100)
+                {
+                    ++refs;
+                    nfsc::log("pos-ref: global %08X holds %08X (body %+d)", a, v, int(v - body));
+                }
+            }
+        }
         // NFSC_POS_LIFT=<seconds>: from then on, every 2 seconds lift the next body 3 m (the screenshot half a
         // second later shows which one is the player's car).
         // NFSC_POS_LIFT=<seconds>: from then on, every 2 seconds, log each car's speed in mph (to match against the
