@@ -480,7 +480,11 @@ PPC_FUNC(sub_821914C8)
         Cls cls = it != classes.end() ? it->second : (classes[collection] = classify(look));
         if (cls != Cls::None)
         {
-            if (taken.insert(cls).second)
+            // NFSC_TUNING_ALL=1 (tests): every car gets the tuning, once per part.
+            static const bool all = [] { const char* e = std::getenv("NFSC_TUNING_ALL"); return e && *e == '1'; }();
+            bool first = taken.insert(cls).second;
+            if (all && !first && !gPlayerParts.count(collection)) first = true;
+            if (first)
             {
                 size_t before = gSaved.size();
                 if (cls == Cls::Transmission)
