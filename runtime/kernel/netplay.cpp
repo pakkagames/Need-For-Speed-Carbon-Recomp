@@ -15,6 +15,9 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <atomic>
+#include <mutex>
+#include <set>
 
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -210,4 +213,84 @@ namespace
             std::thread(scan, at).detach();
         }
     } gStart;
+}
+
+// The player's car body. Rigid bodies are made by sub_82253440 (r3 = the body) while the cars are made; as
+// with the tuning (tuning.cpp), the first one made through each car-making call chain after a load is the
+// player's: through 82480034 in a race, 8211D028 for the car you drive in free roam.
+namespace nfsc::netplay
+{
+    std::atomic<uint32_t> gPlayerBody{ 0 };
+
+    namespace
+    {
+        std::vector<uint32_t> carChain(uint32_t sp)
+        {
+            std::vector<uint32_t> chain;
+            bool past = false;
+            for (int i = 0; i < 20; i++)
+            {
+                if (sp < 0x70000000 || sp >= 0x7E000000) break;
+                uint32_t next = guest::load32(sp);
+                if (next <= sp || next >= 0x7E000000) break;
+                uint32_t ra = guest::load32(next - 8);
+                chain.push_back(ra);
+                if (past) return chain;
+                if (ra == 0x82480034 || ra == 0x8211D028) past = true;
+                sp = next;
+            }
+            if (past) return chain;
+            chain.clear();
+            return chain;
+        }
+
+        float f32(uint32_t a)
+        {
+            uint32_t raw = guest::load32(a);
+            float f;
+            std::memcpy(&f, &raw, 4);
+            return f;
+        }
+
+        // NFSC_NET_TRACE=1: log the player's body every 2 seconds.
+        void trace()
+        {
+            for (;;)
+            {
+                std::this_thread::sleep_for(std::chrono::seconds(2));
+                uint32_t b = gPlayerBody.load();
+                if (!b) continue;
+                float vx = f32(b + 0x50), vy = f32(b + 0x54), vz = f32(b + 0x58);
+                nfsc::log("netplay: player body %08X at (%.1f %.1f %.1f), %.0f mph", b, f32(b + 0x40), f32(b + 0x44), f32(b + 0x48),
+                    std::sqrt(vx * vx + vy * vy + vz * vz) * 2.23694f);
+            }
+        }
+    }
+}
+
+extern "C" PPC_FUNC(__imp__sub_82253440);
+PPC_FUNC(sub_82253440)
+{
+    using namespace nfsc::netplay;
+    uint32_t body = ctx.r3.u32, sp = ctx.r1.u32, lr = uint32_t(ctx.lr);
+    __imp__sub_82253440(ctx, base);
+    nfsc::guest::setBase(base);
+    static std::mutex lock;
+    static std::set<std::vector<uint32_t>> seen;
+    static auto last = std::chrono::steady_clock::now() - std::chrono::hours(1);
+    static const bool traced = [] {
+        const char* e = std::getenv("NFSC_NET_TRACE");
+        bool on = e && *e == '1';
+        if (on) std::thread(trace).detach();
+        return on;
+    }();
+    std::lock_guard l(lock);
+    auto now = std::chrono::steady_clock::now();
+    if (now - last > std::chrono::seconds(10)) seen.clear();
+    last = now;
+    std::vector<uint32_t> chain = carChain(sp);
+    bool player = !chain.empty() && seen.insert(chain).second;
+    if (player) gPlayerBody = body;
+    if (traced)
+        nfsc::log("netplay: body %08X made from %08X%s%s", body, lr, chain.empty() ? "" : " (car)", player ? ", the player's" : "");
 }
