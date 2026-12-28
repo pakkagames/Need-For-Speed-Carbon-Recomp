@@ -569,11 +569,12 @@ PPC_FUNC(sub_821914C8)
                 // NFSC_TUNING_TEST_AT=seconds: the first engine set up after NFSC_TUNING_LOG_AFTER (the player's
                 // car, if it is built first) loses all its torque at that time; if the car slows down while the
                 // gas is held, edits to the values apply while driving, and the first car is the player's.
-                static bool armed = false;
+                // (All engines now: the first one was not the player's, or values are read only once.)
+                static int armed = 0;
                 const char* e = std::getenv("NFSC_TUNING_TEST_AT");
-                if (!armed && e)
+                if (armed < 16 && e)
                 {
-                    armed = true;
+                    armed++;
                     std::vector<uint32_t> points;
                     for (uint32_t i = 0; i < 32; i++)
                     {
