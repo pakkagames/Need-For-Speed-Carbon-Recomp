@@ -322,6 +322,9 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   rebound/anti-roll bars/ride height front+rear, brakes front/rear/handbrake, grip front/rear, nitrous power/
   capacity, downforce, drag, weight bias), saved to nfsc-data/tuning.ini. NFSC_TUNING_TEST="i=v,..." sets
   test values (and stops saving). The test frames don't show the overlay (it is drawn on the window).
+  Also opens with Y on the game's Customization > Performance page (found from its *PERFORMANCE* title;
+  a "Y Tuning" prompt shows after the game's own). Route: start x3, down x2, right, A (My Cars), A, A, A
+  (Customization), A (Performance).
 - Attrib: keys = lookup2(name, 0xABCDEF00) (class keys match: transmission 07A7A3E5 ...).
   sub_8218D560(collection, key, index) -> pointer (arrays by index: GEAR_RATIO = reverse, neutral, 1st..;
   TORQUE = 9 points). Instance: +0 collection, +4 layout (= collection+24). sub_821914C8 = Instance::Change.
