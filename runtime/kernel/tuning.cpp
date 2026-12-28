@@ -35,6 +35,7 @@
 
 extern "C" PPC_FUNC(__imp__sub_821914C8);
 extern "C" PPC_FUNC(__imp__sub_8218D560);
+extern "C" PPC_FUNC(__imp__sub_82192B60);  // FindCollection(classKey, collectionKey)
 
 namespace nfsc::tuning
 {
@@ -457,6 +458,61 @@ using namespace nfsc;
 PPC_FUNC(sub_821914C8)
 {
     uint32_t instance = ctx.r3.u32, collection = ctx.r4.u32, lr = uint32_t(ctx.lr);
+    // NFSC_TUNING_PROBE="name,...": look up the transmission and engine collections named after cars (as PC mods
+    // name them) and log them; NFSC_TUNING_PROBE_EDIT=name triples that car's final drive (tests).
+    if (const char* probe = std::getenv("NFSC_TUNING_PROBE"))
+    {
+        static bool done = false;
+        if (!done)
+        {
+            done = true;
+            using namespace tuning;
+            guest::setBase(base);
+            PPCContext saved = ctx;
+            const char* edit = std::getenv("NFSC_TUNING_PROBE_EDIT");
+            std::string list = probe;
+            size_t at = 0;
+            while (at < list.size())
+            {
+                size_t end = list.find(',', at);
+                if (end == std::string::npos) end = list.size();
+                std::string name = list.substr(at, end - at);
+                at = end + 1;
+                uint32_t found[2] = {};
+                const uint32_t classes[2] = { attribKey("transmission"), attribKey("engine") };
+                for (int c = 0; c < 2; c++)
+                {
+                    ctx.r3.u64 = classes[c];
+                    ctx.r4.u64 = attribKey(name.c_str());
+                    __imp__sub_82192B60(ctx, base);
+                    found[c] = ctx.r3.u32;
+                }
+                ctx = saved;
+                float fin = 0, torque = 0;
+                uint32_t finAt = 0;
+                if (found[0])
+                {
+                    Lookup l{ ctx, base, found[0] };
+                    finAt = l.at(keys().final, 0);
+                    if (finAt) fin = getf(finAt);
+                }
+                if (found[1])
+                {
+                    Lookup l{ ctx, base, found[1] };
+                    uint32_t t = l.at(keys().torque, 0);
+                    if (t) torque = getf(t);
+                }
+                log("tuning probe: %s: transmission %08X (final drive %g at %08X), engine %08X (torque[0] %g)", name.c_str(),
+                    found[0], fin, finAt, found[1], torque);
+                if (edit && name == edit && finAt)
+                {
+                    setf(finAt, fin * 3);
+                    log("tuning probe: %s's final drive is now %g", name.c_str(), fin * 3);
+                }
+            }
+            ctx = saved;
+        }
+    }
     if (instance && collection && lr >= 0x824883D0 && lr < 0x82489278)
     {
         using namespace tuning;
