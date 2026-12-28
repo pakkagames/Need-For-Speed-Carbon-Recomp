@@ -467,8 +467,9 @@ PPC_FUNC(sub_821914C8)
     {
         // Tests: every car record's chain of keys (first 60).
         static int n = 0;
+        static std::string lastChain;
         guest::setBase(base);
-        if (n++ < 60)
+        if (n < 200)
         {
             std::string chain;
             for (uint32_t c = collection, d = 0; c && d < 6; c = guest::load32(c + 12), d++)
@@ -477,7 +478,12 @@ PPC_FUNC(sub_821914C8)
                 std::snprintf(b, sizeof b, " %08X(%08X)", guest::load32(c + 16), c);
                 chain += b;
             }
-            log("tuning record: instance %08X:%s", ctx.r3.u32, chain.c_str());
+            if (chain != lastChain)
+            {
+                lastChain = chain;
+                n++;
+                log("tuning record: instance %08X:%s", ctx.r3.u32, chain.c_str());
+            }
         }
     }
     if (collection && lr == 0x82478634)
