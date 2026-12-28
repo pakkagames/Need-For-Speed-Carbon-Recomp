@@ -432,7 +432,7 @@ PPC_FUNC(sub_829513A8)
             for (uint32_t a = 0x82000000; a < 0x82C00000; a += 4)
             {
                 uint32_t v = nfsc::guest::load32(a);
-                if (v == 0x829DA480 || v == 0x829DBD30 || v == 0x829DC230 || v == 0x82A0FFC8 || v == 0x8299AE98)
+                if (v == 0x829DA480 || v == 0x829DBD30 || v == 0x829DC230 || v == 0x82A0FFC8 || v == 0x8299AE98 || v == 0x82A0EC38)
                 {
                     std::string w;
                     for (int i = -24; i <= 4; i++)
@@ -471,6 +471,8 @@ PPC_FUNC(sub_82999810)
     __imp__sub_82999810(ctx, base);
 }
 PPC_FUNC(sub_8299AE98) { nfsc::log("fesl: GameManager game via 8299AE98 from %08X", uint32_t(ctx.lr)); __imp__sub_8299AE98(ctx, base); }
+extern "C" PPC_FUNC(__imp__sub_82A0EC38);
+PPC_FUNC(sub_82A0EC38) { nfsc::log("fesl: 82A0EC38 (makes the 82A0FFC8-class object) this %08X from %08X", ctx.r3.u32, uint32_t(ctx.lr)); __imp__sub_82A0EC38(ctx, base); }
 PPC_FUNC(sub_82A0FFC8) { nfsc::log("fesl: GameManager game via 82A0FFC8 from %08X", uint32_t(ctx.lr)); __imp__sub_82A0FFC8(ctx, base); }
 
 // (The physics-attribute scan and tests moved to tuning.cpp.)
