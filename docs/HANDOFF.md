@@ -334,6 +334,20 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   runs, whichever answer PlayNow gets. Next idea: find what the real EA server sent to a host. With no
   captures, the GameBrowser connect's "game server" flag and the PlayNow CREATE path are the leads.
 
+## Online free roam, own netcode (started 2026-12-28)
+- Plan (like NFS Underground 2 Revived, which runs its own server, not EA's): read the player's car state each
+  frame, send it to the other copies (relay server or direct), show remote players as cars driven by those
+  updates; later names, races from free roam.
+- runtime/kernel/netplay.cpp: NFSC_POS_SCAN=<s> snapshots committed guest memory twice a second apart and logs
+  car bodies (a moving position with its velocity stored near it); NFSC_POS_LIFT=<s> then logs each body's
+  speed in mph every 2 s, to match against the speedometer in the screenshots.
+- Found (Quick Race, Chevelle): the player's body is at A0B5F4C0 = position (x, y, z; z up, metres), with the
+  velocity right after it at A0B5F4D0 (m/s). Its speed matched the HUD over 6 screenshots (90/74/64/73/45/33
+  vs 87/72/62/74/48/35 mph). A second copy is at A0B57EE0 (velocity at A0B580B0). The opponents' bodies look
+  the same (e.g. A0B0BE80 / A0B28310). Addresses are from one run: next, find the body from the player's
+  vehicle object (a stable pointer path), and the orientation (quaternion or matrix) and angular velocity
+  near the position.
+
 ## Tuning (works, only the player's car, 2026-12-28)
 - runtime/kernel/tuning.cpp/.h + the TUNING page in render/video_menu.cpp (F9, Back + X, or Y on the game's
   Customization > Performance page): 35 settings saved to nfsc-data/tuning.ini. NFSC_TUNING_TEST="i=v,..."
