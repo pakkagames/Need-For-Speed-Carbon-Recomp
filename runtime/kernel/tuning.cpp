@@ -538,7 +538,7 @@ PPC_FUNC(sub_82192B60)
     uint32_t found = ctx.r3.u32;
     using namespace nfsc;
     using namespace nfsc::tuning;
-    static const bool verbose = [] { const char* e = std::getenv("NFSC_TUNING_LOOKUPS"); return e && *e == '1'; }();
+    static const bool verbose = [] { const char* e = std::getenv("NFSC_TUNING_LOOKUPS"); return e && (*e == '1' || *e == '2'); }();
     static const uint32_t pvehicle = attribKey("pvehicle");
     static const struct { uint32_t key; Cls kind; } kinds[] = {
         { attribKey("engine"), Cls::Engine }, { attribKey("induction"), Cls::Induction },
@@ -546,6 +546,15 @@ PPC_FUNC(sub_82192B60)
         { attribKey("brakes"), Cls::Brakes }, { attribKey("tires"), Cls::Tires }, { attribKey("nos"), Cls::Nos } };
     bool part = lr >= 0x8249C000 && lr < 0x8249E000;
     bool record = cls == pvehicle && lr == 0x82114D10;
+    // NFSC_TUNING_LOOKUPS=2: every other lookup of a key the player's parts used, with who asks.
+    static const bool all = [] { const char* e = std::getenv("NFSC_TUNING_LOOKUPS"); return e && *e == '2'; }();
+    static std::set<uint32_t> playerKeys;
+    static int allLogged = 0;
+    if (all && !part && !record && found && playerKeys.count(key) && allLogged < 400)
+    {
+        ++allLogged;
+        log("tuning other lookup: class %08X key %08X -> %08X from %08X (r1 %08X)", cls, key, found, lr, ctx.r1.u32);
+    }
     if (!found || !key || (!part && !record)) return;
     Cls kind = Cls::None;
     for (auto& k : kinds) if (k.key == cls) kind = k.kind;
@@ -584,6 +593,7 @@ PPC_FUNC(sub_82192B60)
     }
     if (verbose) log("tuning lookup: class %08X key %08X -> %08X from %08X%s", cls, key, found, lr, collecting ? " (player)" : "");
     if (!collecting) return;
+    if (all) playerKeys.insert(key);
     // The player's part: hand it a private copy with the tuning, made once per lookup of this race.
     auto it = tuned.find(found);
     if (it != tuned.end()) { ctx.r3.u64 = it->second; return; }
