@@ -526,13 +526,15 @@ namespace nfsc::tuning
     // The player's parts this race: original collection -> private copy.
     std::map<uint32_t, uint32_t> gTuned;
 
-    // The guest call chain of a lookup, as return addresses, up to and including the caller of the code that
-    // makes the cars (82480034) and one frame past it; empty if it isn't on that path.
-    std::vector<uint32_t> makingChain(uint32_t sp)
+    // The guest call chain of a part lookup, as return addresses, up to one frame past the frame that says whose
+    // car it is: 82480034 (making the cars that drive in a race, player first) or 8211D028 (loading the car you
+    // drive in free roam). Empty for the other loads (the cars of a race before they are made, traffic, cops,
+    // the car in the menus).
+    std::vector<uint32_t> carChain(uint32_t sp)
     {
         std::vector<uint32_t> chain;
         bool past = false;
-        for (int i = 0; i < 14; i++)
+        for (int i = 0; i < 16; i++)
         {
             if (sp < 0x70000000 || sp >= 0x7E000000) break;
             uint32_t next = guest::load32(sp);
@@ -540,7 +542,7 @@ namespace nfsc::tuning
             uint32_t ra = guest::load32(next - 8);
             chain.push_back(ra);
             if (past) return chain;
-            if (ra == 0x82480034) past = true;
+            if (ra == 0x82480034 || ra == 0x8211D028) past = true;
             sp = next;
         }
         if (past) return chain;
@@ -576,26 +578,30 @@ PPC_FUNC(sub_82192B60)
 
     guest::setBase(base);
     std::lock_guard l(gLock);
-    std::vector<uint32_t> chain = makingChain(ctx.r1.u32);
+    std::vector<uint32_t> chain = carChain(ctx.r1.u32);
     // The call chains seen since the last load, and whether the last lookup was part of a load.
     static std::set<std::vector<uint32_t>> seen;
     static bool loading = false;
     static size_t done = 0, skipped = 0;
     static int logged = 0;
+    static auto last = std::chrono::steady_clock::now();
+    auto now = std::chrono::steady_clock::now();
+    bool quiet = now - last > std::chrono::seconds(10);
+    last = now;
+    if (quiet || (chain.empty() && !loading))
+    {
+        // A new load (after a quiet spell, or loading after making cars): start over.
+        if (!gTuned.empty())
+            log("tuning: tuned the player's car (%zu parts, %zu values, %zu left alone)", gTuned.size(), done, skipped);
+        seen.clear();
+        gTuned.clear();
+        gCarKey = 0;
+        done = skipped = 0;
+        loadLocked();
+        testValuesLocked();
+    }
     if (chain.empty())
     {
-        if (!loading && !gTuned.empty())
-            log("tuning: tuned the player's car (%zu parts, %zu values, %zu left alone)", gTuned.size(), done, skipped);
-        if (!loading)
-        {
-            // A new load: start over.
-            seen.clear();
-            gTuned.clear();
-            gCarKey = 0;
-            done = skipped = 0;
-            loadLocked();
-            testValuesLocked();
-        }
         loading = true;
         if (verbose && logged++ < 600) log("tuning lookup: class %08X key %08X -> %08X (loading); stack %s", cls, key, found,
             guest::Backtrace(ctx.r1.u32, 12).c_str());
@@ -604,8 +610,8 @@ PPC_FUNC(sub_82192B60)
     loading = false;
     bool player = seen.insert(chain).second;
     if (verbose && logged++ < 600)
-        log("tuning lookup: class %08X key %08X -> %08X from %08X %08X %08X (making%s)", cls, key, found,
-            chain.size() > 1 ? chain[1] : 0, chain.size() > 2 ? chain[2] : 0, chain.back(), player ? ", player" : "");
+        log("tuning lookup: class %08X key %08X -> %08X from %08X %08X %08X (%s%s)", cls, key, found,
+            chain.size() > 1 ? chain[1] : 0, chain.size() > 2 ? chain[2] : 0, chain.back(), chain[chain.size() - 2] == 0x8211D028 ? "free roam car" : "making", player ? ", player" : "");
     if (!player) return;
     auto it = gTuned.find(found);
     if (it != gTuned.end()) { ctx.r3.u64 = it->second; return; }
