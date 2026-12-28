@@ -463,6 +463,23 @@ using namespace nfsc;
 PPC_FUNC(sub_821914C8)
 {
     uint32_t collection = ctx.r4.u32, lr = uint32_t(ctx.lr);
+    if (collection && lr == 0x82478634 && std::getenv("NFSC_TUNING_RECORDS"))
+    {
+        // Tests: every car record's chain of keys (first 60).
+        static int n = 0;
+        guest::setBase(base);
+        if (n++ < 60)
+        {
+            std::string chain;
+            for (uint32_t c = collection, d = 0; c && d < 6; c = guest::load32(c + 12), d++)
+            {
+                char b[24];
+                std::snprintf(b, sizeof b, " %08X(%08X)", guest::load32(c + 16), c);
+                chain += b;
+            }
+            log("tuning record: instance %08X:%s", ctx.r3.u32, chain.c_str());
+        }
+    }
     if (collection && lr == 0x82478634)
     {
         using namespace tuning;
