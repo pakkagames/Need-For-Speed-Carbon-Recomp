@@ -344,9 +344,20 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
 - Found (Quick Race, Chevelle): the player's body is at A0B5F4C0 = position (x, y, z; z up, metres), with the
   velocity right after it at A0B5F4D0 (m/s). Its speed matched the HUD over 6 screenshots (90/74/64/73/45/33
   vs 87/72/62/74/48/35 mph). A second copy is at A0B57EE0 (velocity at A0B580B0). The opponents' bodies look
-  the same (e.g. A0B0BE80 / A0B28310). Addresses are from one run: next, find the body from the player's
-  vehicle object (a stable pointer path), and the orientation (quaternion or matrix) and angular velocity
-  near the position.
+  the same (e.g. A0B0BE80 / A0B28310).
+- Body block (rigid body, made by sub_82253440 with r3 = the block; per frame the position is written by
+  sub_8216DB60 from 82267660): +0x00 four constants, +0x10/+0x20/+0x30 rotation rows (x, y, z, 0; z up),
+  +0x40 position (x, y, z, 1), +0x50 velocity, +0x70 another velocity copy, +0x90 maybe angular velocity;
+  later in the same object, Attrib instances of the car's pvehicle record. Physics readers: sub_822780E8,
+  sub_8229A068.
+- netplay.cpp hooks sub_82253440: a body made through the player-car loaders (825330C0 in races and free
+  roam; 8211D028 also used for the free roam car) is the player's (nfsc::netplay::gPlayerBody). Opponents
+  load through 823BCEA4, traffic through 82118128 / 82124D9C. NFSC_NET_TRACE=1 logs the bodies made and the
+  player's position and speed every 2 s. Verified in a race (first body, speed matches) and free roam (the
+  body follows the drive; replaced when the player's car is rebuilt).
+- Next: send the player's body state to the other copy (UDP, ~30 Hz), then show it there: make or borrow a
+  car (a traffic or opponent car) and drive its body from the received state.
+
 
 ## Tuning (works, only the player's car, 2026-12-28)
 - runtime/kernel/tuning.cpp/.h + the TUNING page in render/video_menu.cpp (F9, Back + X, or Y on the game's
