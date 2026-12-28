@@ -161,7 +161,18 @@ namespace nfsc
                 return EXCEPTION_CONTINUE_SEARCH;
             // (The handler reads the page itself below, so let it through first.)
             protectTrapPage(false);
-            if (target + 4 > gTrapAddress && target < gTrapAddress + 4 && gTrapReports++ < 60)
+            // Reads are logged once per guest caller (lr), so a word read every frame shows all its readers.
+            bool fresh = true;
+            if (gTrapReads)
+            {
+                static uint32_t seenLr[64];
+                static int seenCount = 0;
+                PPCContext* c = kernel::CurrentContext();
+                uint32_t lr = c ? uint32_t(c->lr) : 0;
+                for (int i = 0; i < seenCount; i++) fresh &= seenLr[i] != lr;
+                if (fresh && seenCount < 64) seenLr[seenCount++] = lr;
+            }
+            if (fresh && target + 4 > gTrapAddress && target < gTrapAddress + 4 && gTrapReports++ < 60)
             {
                 tTrapLogged = true;
                 HANDLE process = GetCurrentProcess();
@@ -180,7 +191,7 @@ namespace nfsc
                     (unsigned long long)(target - uintptr_t(gGuestBase)), name,
                     (unsigned long long)displacement, ctx ? uint32_t(ctx->lr) : 0,
                     _byteswap_ulong(*reinterpret_cast<uint32_t*>(gTrapAddress)));
-                if (ctx && gTrapReports.load() <= 12) log("%s-trap:   guest stack %s", gTrapReads ? "read" : "write", guest::Backtrace(ctx->r1.u32, 10).c_str());
+                if (ctx && (gTrapReads || gTrapReports.load() <= 12)) log("%s-trap:   guest stack %s", gTrapReads ? "read" : "write", guest::Backtrace(ctx->r1.u32, 10).c_str());
             }
             protectTrapPage(false);
             tTrapRearm = true;
