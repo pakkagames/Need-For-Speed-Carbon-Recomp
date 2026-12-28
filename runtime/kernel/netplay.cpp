@@ -5,6 +5,7 @@
 // little vertical change). Run it while driving straight; the car's position is among them.
 #include "guest.h"
 #include "../log.h"
+#include "files.h"
 
 #include <algorithm>
 #include <chrono>
@@ -374,6 +375,7 @@ namespace nfsc::netplay
         sockaddr_in gPeer{};
 #endif
         bool gNetOn = false;
+        bool gLearnPeer = false;
 
         void receive()
         {
@@ -382,9 +384,19 @@ namespace nfsc::netplay
             for (;;)
             {
                 Packet p;
-                int n = recv(gSocket, reinterpret_cast<char*>(&p), sizeof p, 0);
+                sockaddr_in from{};
+                int fromLen = sizeof from;
+                int n = recvfrom(gSocket, reinterpret_cast<char*>(&p), sizeof p, 0, reinterpret_cast<sockaddr*>(&from), &fromLen);
                 if (n != int(sizeof p) || std::memcmp(p.magic, "NFSN", 4)) continue;
                 std::lock_guard l(gStateLock);
+                // Hosting (no peer set): answer whoever sends to us.
+                if (gLearnPeer && (gPeer.sin_addr.s_addr != from.sin_addr.s_addr || gPeer.sin_port != from.sin_port))
+                {
+                    gPeer = from;
+                    char ip[64];
+                    inet_ntop(AF_INET, &from.sin_addr, ip, sizeof ip);
+                    nfsc::log("netplay: a friend joined from %s:%u", ip, unsigned(ntohs(from.sin_port)));
+                }
                 if (!gHaveRemote) nfsc::log("netplay: first car state from the other copy");
                 gRemote = p;
                 gHaveRemote = true;
@@ -408,28 +420,64 @@ namespace nfsc::netplay
         bool startNet()
         {
 #if defined(_WIN32)
-            const char* port = std::getenv("NFSC_NET_PORT");
-            const char* peer = std::getenv("NFSC_NET_PEER");
-            if (!port || !*port || !peer || !*peer) return false;
+            // Settings: NFSC_NET_PORT / NFSC_NET_PEER, or nfsc-data/netplay.ini with "port=40001" and
+            // "peer=friend.example.com:40001". With a port and no peer this copy hosts: it waits for a friend
+            // and answers whoever connects (only the host needs the UDP port forwarded).
+            std::string port, peer;
+            if (const char* e = std::getenv("NFSC_NET_PORT")) port = e;
+            if (const char* e = std::getenv("NFSC_NET_PEER")) peer = e;
+            if (port.empty())
+            {
+                std::FILE* f = _wfopen((files::DataDir() / "netplay.ini").c_str(), L"r");
+                if (f)
+                {
+                    char line[256];
+                    while (std::fgets(line, sizeof line, f))
+                    {
+                        std::string l = line;
+                        while (!l.empty() && (l.back() == '\n' || l.back() == '\r' || l.back() == ' ')) l.pop_back();
+                        if (l.rfind("port=", 0) == 0) port = l.substr(5);
+                        if (l.rfind("peer=", 0) == 0) peer = l.substr(5);
+                    }
+                    std::fclose(f);
+                }
+            }
+            if (port.empty()) return false;
             WSADATA wsa;
             WSAStartup(MAKEWORD(2, 2), &wsa);
             gSocket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
             sockaddr_in me{};
             me.sin_family = AF_INET;
-            me.sin_port = htons(uint16_t(std::atoi(port)));
+            me.sin_port = htons(uint16_t(std::atoi(port.c_str())));
             me.sin_addr.s_addr = htonl(INADDR_ANY);
             if (bind(gSocket, reinterpret_cast<sockaddr*>(&me), sizeof me) != 0)
             {
-                nfsc::log("netplay: can't listen on UDP port %s", port);
+                nfsc::log("netplay: can't listen on UDP port %s", port.c_str());
                 return false;
             }
-            std::string p = peer;
-            size_t colon = p.rfind(':');
-            gPeer.sin_family = AF_INET;
-            gPeer.sin_port = htons(uint16_t(std::atoi(p.substr(colon + 1).c_str())));
-            inet_pton(AF_INET, p.substr(0, colon).c_str(), &gPeer.sin_addr);
+            if (peer.empty())
+            {
+                gLearnPeer = true;
+                nfsc::log("netplay: hosting on UDP port %s, waiting for a friend", port.c_str());
+            }
+            else
+            {
+                size_t colon = peer.rfind(':');
+                std::string host = colon == std::string::npos ? peer : peer.substr(0, colon);
+                std::string service = colon == std::string::npos ? port : peer.substr(colon + 1);
+                addrinfo hints{}, *res = nullptr;
+                hints.ai_family = AF_INET;
+                hints.ai_socktype = SOCK_DGRAM;
+                if (getaddrinfo(host.c_str(), service.c_str(), &hints, &res) != 0 || !res)
+                {
+                    nfsc::log("netplay: can't find %s", peer.c_str());
+                    return false;
+                }
+                std::memcpy(&gPeer, res->ai_addr, sizeof gPeer);
+                freeaddrinfo(res);
+                nfsc::log("netplay: listening on UDP %s, sending to %s", port.c_str(), peer.c_str());
+            }
             std::thread(receive).detach();
-            nfsc::log("netplay: listening on UDP %s, sending to %s", port, peer);
             return true;
 #else
             return false;
@@ -439,6 +487,7 @@ namespace nfsc::netplay
         void send(uint32_t body)
         {
 #if defined(_WIN32)
+            if (gLearnPeer && !gPeer.sin_port) return;  // hosting, nobody joined yet
             static uint32_t seq = 0;
             static auto last = std::chrono::steady_clock::now();
             auto now = std::chrono::steady_clock::now();
