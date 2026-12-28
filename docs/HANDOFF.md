@@ -316,12 +316,24 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   what it returns and from which list, and find who calls sub_82A0FFC8 at runtime (log the vtable that holds
   it: scan the image for 0x82A0FFC8 like the CGAM scan in sub_829513A8's hook).
 
-## Planned: Underground 2-style tuning (user request 2026-12-27)
-- The user wants dyno-style tuning like NFS Underground 2 / Underground 2 Revived: engine, ECU, turbo,
-  transmission (per-gear ratios, final drive), suspension (ride height, springs, dampers, sway bars front/rear),
-  brakes (bias, pressure), tires (grip front/rear), nitrous, weight; separate setups per event type.
-- Chosen UI: an in-game tuning menu drawn by the runtime over the game (key in the garage/pause menu),
-  sliders apply at once. Online first, then this.
-- Carbon itself only has a 3-position setting per bought part (Performance menu). Plan: find where the
-  game reads the car's physics attributes (Attrib collections: engine, transmission, tires, suspension,
-  brakes, nos, chassis) and scale/replace the values from the menu; save per car in the game folder.
+## Tuning (in progress, 2026-12-27)
+- runtime/kernel/tuning.cpp/.h + the TUNING page in render/video_menu.cpp (F9, or Back + X): 35 settings
+  (power, ECU low/mid/high, rev limit, boost, spool, gears 1-6, final drive, shift time, springs/compression/
+  rebound/anti-roll bars/ride height front+rear, brakes front/rear/handbrake, grip front/rear, nitrous power/
+  capacity, downforce, drag, weight bias), saved to nfsc-data/tuning.ini. NFSC_TUNING_TEST="i=v,..." sets
+  test values (and stops saving). The test frames don't show the overlay (it is drawn on the window).
+- Attrib: keys = lookup2(name, 0xABCDEF00) (class keys match: transmission 07A7A3E5 ...).
+  sub_8218D560(collection, key, index) -> pointer (arrays by index: GEAR_RATIO = reverse, neutral, 1st..;
+  TORQUE = 9 points). Instance: +0 collection, +4 layout (= collection+24). sub_821914C8 = Instance::Change.
+  sub_82192B60(classKey) = the class. Race builds: sub_82489278 -> sub_824883D0(instance, refA, refB, level)
+  -> Change (returns to 0x82488420), the player's car first (each class), then the others.
+- What works: finding the player's part collections at race load (engine, transmission, induction, nos,
+  tires, brakes, chassis) and their stock values.
+- What does not (yet): making the car use changed values. Tried: a private layout copy (instance+4), a
+  private collection copy (passed to Change), and editing the shared values in place for the whole race
+  (power 10%, final drive 300%): the car drives as stock every time. (Zeroing the torque in place once
+  left the car at 0 mph and the HUD gone, which may have been a broken race rather than the engine.)
+  So the physics reads other data: likely Gen instances built without Change (sub_821908A8 and the like)
+  from other collections, or values blended per upgrade level. Next: hook the Instance constructors
+  (sub_821908A8 ...) and log which collections hold FINAL_GEAR when the race starts; or find the code that
+  reads transmission FINAL_GEAR (layout + 0x80 in the Chevelle's transmission).
