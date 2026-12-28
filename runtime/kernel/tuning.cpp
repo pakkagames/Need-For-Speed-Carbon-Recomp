@@ -526,10 +526,10 @@ namespace nfsc::tuning
     // The player's parts this race: original collection -> private copy.
     std::map<uint32_t, uint32_t> gTuned;
 
-    // The guest call chain of a part lookup, as return addresses, up to one frame past the frame that says whose
-    // car it is: 82480034 (making the cars that drive in a race, player first) or 825330C0 (loading the
-    // player's car, which is what drives in free roam). Empty for the other loads (opponents before they are
-    // made, the free roam crew wingman (8211D028), traffic, cops).
+    // The guest call chain of a part lookup, as return addresses, up to one frame past 82480034 (making the
+    // cars that drive in a race, player first). Empty for the other loads. Not yet in free roam: the player's
+    // car loads there through 825330C0 (8211D028 is the crew wingman), and handing it copies there made the
+    // traffic code crash (sub_82125900 -> sub_821615A0 with a null object), so free roam stays stock for now.
     std::vector<uint32_t> carChain(uint32_t sp)
     {
         std::vector<uint32_t> chain;
@@ -542,7 +542,7 @@ namespace nfsc::tuning
             uint32_t ra = guest::load32(next - 8);
             chain.push_back(ra);
             if (past) return chain;
-            if (ra == 0x82480034 || ra == 0x825330C0) past = true;
+            if (ra == 0x82480034) past = true;
             sp = next;
         }
         if (past) return chain;
@@ -613,7 +613,7 @@ PPC_FUNC(sub_82192B60)
     bool player = seen.insert(chain).second;
     if (verbose && logged++ < 600)
         log("tuning lookup: class %08X key %08X -> %08X from %08X %08X %08X (%s%s)", cls, key, found,
-            chain.size() > 1 ? chain[1] : 0, chain.size() > 2 ? chain[2] : 0, chain.back(), chain[chain.size() - 2] == 0x825330C0 ? "player car load" : "making", player ? ", player" : "");
+            chain.size() > 1 ? chain[1] : 0, chain.size() > 2 ? chain[2] : 0, chain.back(), "making", player ? ", player" : "");
     if (!player) return;
     auto it = gTuned.find(found);
     if (it != gTuned.end()) { ctx.r3.u64 = it->second; return; }

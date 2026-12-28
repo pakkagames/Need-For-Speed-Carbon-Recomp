@@ -355,8 +355,19 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   load through 823BCEA4, traffic through 82118128 / 82124D9C. NFSC_NET_TRACE=1 logs the bodies made and the
   player's position and speed every 2 s. Verified in a race (first body, speed matches) and free roam (the
   body follows the drive; replaced when the player's car is rebuilt).
-- Next: send the player's body state to the other copy (UDP, ~30 Hz), then show it there: make or borrow a
-  car (a traffic or opponent car) and drive its body from the received state.
+- Correction: in free roam the player's car loads through 825330C0 too; 8211D028 is the crew wingman (so the
+  earlier "free roam tuning works" was the wingman). Tuning in free roam is off again: giving the player's
+  car copies there crashed the traffic code (sub_82125900 -> sub_821615A0, null object), reproducibly.
+- Sending and showing (netplay.cpp): NFSC_NET_PORT / NFSC_NET_PEER (UDP). The player's body (rotation rows +
+  position, velocity; guest bytes) goes out ~30 times a second from the hook on sub_82266A80 (per frame and
+  car: copies the simulation's matrix at *(this+40) into the body at this+32 +0x10). The receiver takes over
+  the first traffic body (loaded through 82118128) and, after that copy, writes the received matrix and
+  velocity into both the body and the simulation's matrix. NFSC_NET_TEST_AHEAD=<m> instead puts it that far
+  ahead of the local car. Verified with two copies in free roam: both receive each other's state, and with
+  the test offset a car sits 12 m ahead of the friend copy's car in every screenshot.
+- Next: show the real remote position (the test drive's route gets stuck at the start, so make one copy
+  drive somewhere visible); choose a puppet car that's sure to stay loaded (or make one), smooth between
+  updates, stop it from being driven by its AI; names over cars.
 
 
 ## Tuning (works, only the player's car, 2026-12-28)
