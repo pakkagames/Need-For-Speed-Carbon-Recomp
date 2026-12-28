@@ -2,12 +2,13 @@
 #include <cstdint>
 
 // The *VIDEO ADVANCED* page: graphics settings drawn over the game in the style of its own option pages
-// (EA TRAX and friends), opened with X (or F10) on the game's Options > Video page.
+// (EA TRAX and friends), opened with X (or F10) on the game's Options > Video page. Also the TUNING page
+// (F9, or Back + X on a controller): the player's car setup from kernel/tuning.h.
 namespace nfsc::videomenu
 {
     // Called by the pad reader (kernel/xam_imports.cpp) with the buttons (XINPUT bits) and left stick
     // of each poll. Returns true if the page is open: the game must then see no input at all.
-    bool FilterPad(uint16_t& buttons, int16_t lx, int16_t ly, bool f10Down);
+    bool FilterPad(uint16_t& buttons, int16_t lx, int16_t ly, bool f10Down, bool f9Down = false);
 
     bool Visible();
     // Whether the game's own Options > Video page is on screen (then the "Advanced" prompt shows).

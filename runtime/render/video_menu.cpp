@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "settings.h"
+#include "../kernel/tuning.h"
 #include "window.h"
 #include "../log.h"
 
@@ -31,6 +32,11 @@ namespace nfsc::videomenu
         uint16_t gPrev = 0;        // buttons (with the stick as d-pad) at the last poll
         uint16_t gSwallow = 0;     // buttons held when the page closed: kept from the game until released
         bool gPrevF10 = false;
+        bool gPrevF9 = false;
+        // The TUNING page.
+        bool gTuning = false;
+        int gTSel = 0, gTTop = 0;
+        constexpr int kTuneRows = 9;
         std::chrono::steady_clock::time_point gRepeatAt;
 
         struct Row
@@ -100,7 +106,7 @@ namespace nfsc::videomenu
         }
     }
 
-    bool Visible() { std::lock_guard l(gLock); return gVisible; }
+    bool Visible() { std::lock_guard l(gLock); return gVisible || gTuning; }
 
     namespace
     {
@@ -162,9 +168,13 @@ namespace nfsc::videomenu
     bool OnVideoPage() { return gOnVideoPage; }
     bool WantsDraw() { return Visible() || gOnVideoPage; }
 
-    bool FilterPad(uint16_t& buttons, int16_t lx, int16_t ly, bool f10Down)
+    namespace { void drawTuning(HDC dc, uint32_t* bits, int width, int height); }
+
+    bool FilterPad(uint16_t& buttons, int16_t lx, int16_t ly, bool f10Down, bool f9Down)
     {
         std::lock_guard l(gLock);
+        bool f9 = f9Down && !gPrevF9;
+        gPrevF9 = f9Down;
         uint16_t now = buttons;
         // The left stick works as the d-pad.
         if (ly > 16000) now |= kUp;
@@ -181,6 +191,37 @@ namespace nfsc::videomenu
         else if (dirs && t >= gRepeatAt) { pressed |= dirs; gRepeatAt = t + std::chrono::milliseconds(110); }
         gPrev = now;
 
+        if (gTuning)
+        {
+            int n = tuning::Count();
+            if (pressed & kUp) gTSel = (gTSel + n - 1) % n;
+            if (pressed & kDown) gTSel = (gTSel + 1) % n;
+            if (gTSel < gTTop) gTTop = gTSel;
+            if (gTSel >= gTTop + kTuneRows) gTTop = gTSel - kTuneRows + 1;
+            if (pressed & (kLeft | kRight))
+            {
+                const auto& sl = tuning::Get(gTSel);
+                tuning::SetValue(gTSel, tuning::Value(gTSel) + ((pressed & kRight) ? sl.step : -sl.step));
+            }
+            if (pressed & kX) tuning::SetValue(gTSel, tuning::Get(gTSel).def);
+            if (pressed & kY) tuning::ResetAll();
+            if ((pressed & (kB | kStart)) || f9)
+            {
+                gTuning = false;
+                gSwallow = buttons;
+                tuning::Save();
+                log("tuning page: closed");
+            }
+            buttons = 0;
+            return true;
+        }
+        if (!gVisible && (f9 || ((now & kBack) && (pressed & kX))))
+        {
+            gTuning = true;
+            buttons = 0;
+            log("tuning page: opened");
+            return true;
+        }
         if (!gVisible)
         {
             gSwallow &= buttons;  // released buttons go back to the game
@@ -360,10 +401,17 @@ namespace nfsc::videomenu
     {
         bool visible;
         int sel;
+        bool tuningPage;
         {
             std::lock_guard l(gLock);
             visible = gVisible;
             sel = gSel;
+            tuningPage = gTuning;
+        }
+        if (tuningPage)
+        {
+            drawTuning(dc, bits, width, height);
+            return;
         }
         // Laid out like the game's Options > Video page, in 1280x720 units (centred if not 16:9).
         double s = height / 720.0;
@@ -434,6 +482,95 @@ namespace nfsc::videomenu
 
         int px = prompt(dc, c, s, X(256), Y(641), "B", "Done");
         prompt(dc, c, s, px, Y(641), "Y", "Defaults");
+    }
+
+    namespace
+    {
+        // The TUNING page: groups down the left, a row per setting, the value and a bar on the right, and
+        // the help and the car's stock value underneath.
+        void drawTuning(HDC dc, uint32_t* bits, int width, int height)
+        {
+            int sel, top;
+            {
+                std::lock_guard l(gLock);
+                sel = gTSel;
+                top = gTTop;
+            }
+            double s = height / 720.0;
+            int ox = int((width - 1280 * s) / 2);
+            auto X = [&](double v) { return ox + int(v * s); };
+            auto Y = [&](double v) { return int(v * s); };
+            ensureFonts(height);
+            SetBkMode(dc, TRANSPARENT);
+            Canvas c{ bits, width, height };
+            const COLORREF yellow = RGB(236, 224, 24), white = RGB(240, 240, 240), grey = RGB(178, 178, 184),
+                           teal = RGB(88, 196, 186);
+
+            c.blend(0, 0, width, height, 0x000000, 0.35f);
+            c.blend(X(150), Y(168), X(212), Y(640), 0x06080A, 0.0f, 0.96f);
+            c.blend(X(212), Y(168), X(1010), Y(640), 0x06080A, 0.96f);
+            c.blend(X(1010), Y(168), X(1110), Y(640), 0x06080A, 0.96f, 0.0f);
+            c.blend(0, Y(646), width, Y(692), 0x000000, 0.97f);
+
+            c.blend(X(300), Y(106), X(980), Y(150), 0x0A0E12, 0.75f, 0.2f);
+            for (int x = 300; x < 980; x += 7)
+            {
+                float a = 0.9f * (1.0f - float(x - 300) / 700.0f);
+                c.blend(X(x), Y(104), X(x + 3), Y(106), 0x58C4BA, a);
+                c.blend(X(x), Y(151), X(x + 3), Y(153), 0x58C4BA, a);
+            }
+            star(dc, X(286), Y(124), int(30 * s), RGB(82, 190, 178));
+            star(dc, X(386), Y(126), int(6 * s), white);
+            text(dc, gFonts.title, X(396), Y(127), white, "TUNING");
+            star(dc, X(404) + textWidth(dc, gFonts.title, "TUNING") + int(4 * s), Y(126), int(6 * s), white);
+
+            const int rowTop = 200, step = 40;
+            int n = tuning::Count();
+            const char* lastGroup = nullptr;
+            for (int r = 0; r < kTuneRows && top + r < n; r++)
+            {
+                int i = top + r;
+                const auto& sl = tuning::Get(i);
+                int cy = rowTop + r * step;
+                bool on = i == sel;
+                if (!lastGroup || std::strcmp(lastGroup, sl.group) != 0 || r == 0)
+                    text(dc, gFonts.small, X(232), Y(cy), teal, sl.group);
+                lastGroup = sl.group;
+                text(dc, gFonts.row, X(360), Y(cy), on ? yellow : grey, sl.label);
+                text(dc, gFonts.row, X(760), Y(cy), on ? white : grey, tuning::ValueText(i), DT_RIGHT);
+                // The bar: where the value sits between the slider's limits, with a tick at stock.
+                float v = tuning::Value(i);
+                float t = (v - sl.min) / (sl.max - sl.min), d = (sl.def - sl.min) / (sl.max - sl.min);
+                c.blend(X(800), Y(cy - 3), X(980), Y(cy + 3), 0x3A3E44, 0.9f);
+                c.blend(X(800), Y(cy - 3), X(800 + 180 * t), Y(cy + 3), on ? 0xECE018 : 0x58C4BA, 0.95f);
+                c.blend(X(800 + 180 * d) - 1, Y(cy - 8), X(800 + 180 * d) + 1, Y(cy + 8), 0xF0F0F0, 0.8f);
+                if (on)
+                {
+                    c.blend(X(360), Y(cy + 15), X(760), Y(cy + 18), 0x58C4BA, 0.85f);
+                    arrow(dc, X(336), Y(cy), int(9 * s), false, yellow, std::max(2, int(3 * s)));
+                    arrow(dc, X(786), Y(cy), int(9 * s), true, yellow, std::max(2, int(3 * s)));
+                }
+            }
+            // Scroll marks.
+            if (top > 0) text(dc, gFonts.small, X(990), Y(rowTop - 22), grey, "more above", DT_RIGHT);
+            if (top + kTuneRows < n) text(dc, gFonts.small, X(990), Y(rowTop + kTuneRows * step - 18), grey, "more below", DT_RIGHT);
+
+            int hy = rowTop + kTuneRows * step + 2;
+            SelectObject(dc, gFonts.small);
+            SetTextColor(dc, RGB(205, 205, 210));
+            std::string help = tuning::Get(sel).help;
+            std::wstring wh(help.begin(), help.end());
+            RECT hr{ X(360), Y(hy), X(990), Y(hy + 26) };
+            DrawTextW(dc, wh.c_str(), int(wh.size()), &hr, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
+            std::string stock = tuning::StockText(sel);
+            if (stock.empty()) stock = "Your car's stock values show here after its first race.";
+            text(dc, gFonts.small, X(360), Y(hy + 38), teal, stock);
+            text(dc, gFonts.small, X(360), Y(hy + 62), yellow, "Changes apply to your car when the next race loads.");
+
+            int px = prompt(dc, c, s, X(256), Y(669), "B", "Done");
+            px = prompt(dc, c, s, px, Y(669), "X", "Stock");
+            prompt(dc, c, s, px, Y(669), "Y", "All Stock");
+        }
     }
 #endif
 }

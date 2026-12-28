@@ -194,7 +194,7 @@ namespace
             wasDown = isDown;
         }
         // Options > Video > Advanced (render/video_menu.cpp): while it's open the game gets no input.
-        if (nfsc::videomenu::FilterPad(pad.buttons, pad.lx, pad.ly, down(VK_F10)))
+        if (nfsc::videomenu::FilterPad(pad.buttons, pad.lx, pad.ly, down(VK_F10), down(VK_F9)))
         {
             pad.buttons = 0;
             pad.lx = pad.ly = pad.rx = pad.ry = 0;
