@@ -8,6 +8,7 @@
 #include <ppc_config.h>
 #include "log.h"
 #include "kernel/threads.h"
+#include "kernel/guest.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -179,6 +180,7 @@ namespace nfsc
                     (unsigned long long)(target - uintptr_t(gGuestBase)), name,
                     (unsigned long long)displacement, ctx ? uint32_t(ctx->lr) : 0,
                     _byteswap_ulong(*reinterpret_cast<uint32_t*>(gTrapAddress)));
+                if (ctx && gTrapReports.load() <= 12) log("%s-trap:   guest stack %s", gTrapReads ? "read" : "write", guest::Backtrace(ctx->r1.u32, 10).c_str());
             }
             protectTrapPage(false);
             tTrapRearm = true;
@@ -194,6 +196,22 @@ namespace nfsc
             std::fflush(stderr);
             _exit(128 + signal);
         }
+#endif
+    }
+
+    void ArmReadTrap(uint32_t guestAddress)
+    {
+#if defined(_WIN32)
+        static bool added = false;
+        if (gTrapAddress) return;  // one trap per run
+        gTrapReads = true;
+        gTrapAddress = uintptr_t(gGuestBase) + guestAddress;
+        gTrapPage = gTrapAddress & ~uintptr_t(0xFFF);
+        if (!added) { added = true; AddVectoredExceptionHandler(1, onTrap); }
+        protectTrapPage(true);
+        log("read-trap: armed on guest 0x%08X", guestAddress);
+#else
+        (void)guestAddress;
 #endif
     }
 

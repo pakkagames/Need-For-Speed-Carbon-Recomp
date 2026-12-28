@@ -16,6 +16,7 @@
 #include "objects.h"
 #include "files.h"
 #include "../log.h"
+#include "../crash.h"
 
 #include <ppc_context.h>
 #include <algorithm>
@@ -594,6 +595,7 @@ PPC_FUNC(sub_82192B60)
     static bool collecting = false, sawPart = false;
     auto& tuned = gTuned;
     static size_t gDone = 0, gSkipped = 0;
+    static uint32_t gTrapAt = 0;
     auto now = std::chrono::steady_clock::now();
     // A race (or a car preview) loading after a quiet spell: put the last car back and start over. The values
     // are read once the race starts, so they must stay changed through the whole load (which pauses between
@@ -615,6 +617,7 @@ PPC_FUNC(sub_82192B60)
         {
             collecting = false;
             gRefWindow = true;
+            if (gTrapAt) ArmReadTrap(gTrapAt);
             log("tuning: tuned the player's own car (%zu parts, %zu values, %zu shared values left alone)",
                 tuned.size(), gDone, gSkipped);
         }
@@ -644,6 +647,14 @@ PPC_FUNC(sub_82192B60)
         gDone += e.done;
         gSkipped += e.skipped;
         if (cls == kinds[2].key && !gCarKey) gCarKey = key;
+        // NFSC_TUNING_TRAP=1: find what reads the shared original's final drive once the player's car is set up.
+        static const bool trap = [] { const char* e = std::getenv("NFSC_TUNING_TRAP"); return e && *e == '1'; }();
+        if (trap && kind == Cls::Transmission && !gTrapAt)
+        {
+            Lookup orig{ ctx, base, found };
+            gTrapAt = orig.at(keys().final, 0);
+            log("tuning: original final drive at %08X, copy's at %08X", gTrapAt, look.at(keys().final, 0));
+        }
     }
     ctx = saved;
     ctx.r3.u64 = copy;
