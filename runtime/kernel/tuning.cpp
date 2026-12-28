@@ -564,6 +564,8 @@ PPC_FUNC(sub_82192B60)
     __imp__sub_82192B60(ctx, base);
     uint32_t found = ctx.r3.u32;
     if (!found || !key || lr < 0x8249C000 || lr >= 0x8249E000) return;
+    static const bool off = [] { const char* e = std::getenv("NFSC_TUNING_OFF"); return e && *e == '1'; }();
+    if (off) return;
     using namespace nfsc;
     using namespace nfsc::tuning;
     static const bool verbose = [] { const char* e = std::getenv("NFSC_TUNING_LOOKUPS"); return e && *e == '1'; }();
