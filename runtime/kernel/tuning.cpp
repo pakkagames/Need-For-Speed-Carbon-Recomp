@@ -31,6 +31,7 @@
 #include <set>
 #include <string>
 #include <vector>
+#include <thread>
 
 extern "C" PPC_FUNC(__imp__sub_821914C8);
 extern "C" PPC_FUNC(__imp__sub_8218D560);
@@ -239,25 +240,24 @@ namespace nfsc::tuning
             return Cls::None;
         }
 
-        constexpr uint32_t kLayoutCopy = 0x800;
 
-        // Edits one value: `p` is its address in the shared layout; the copy gets the new value.
+        // Edits values in place, keeping the originals so they can be put back once the player's car is built.
         struct Editor
         {
-            uint32_t layout, copy;
-            uint32_t mapped(uint32_t p) const { return p >= layout && p + 4 <= layout + kLayoutCopy ? copy + (p - layout) : 0; }
+            std::vector<std::pair<uint32_t, uint32_t>>& saved;
+            void keep(uint32_t p) { saved.push_back({ p, guest::load32(p) }); }
             bool mul(uint32_t p, float f)
             {
-                uint32_t q = p ? mapped(p) : 0;
-                if (!q) return false;
-                setf(q, getf(q) * f);
+                if (!p) return false;
+                keep(p);
+                setf(p, getf(p) * f);
                 return true;
             }
             bool add(uint32_t p, float v)
             {
-                uint32_t q = p ? mapped(p) : 0;
-                if (!q) return false;
-                setf(q, getf(q) + v);
+                if (!p) return false;
+                keep(p);
+                setf(p, getf(p) + v);
                 return true;
             }
         };
@@ -389,8 +389,20 @@ namespace nfsc::tuning
             }
         }
 
-        // One private layout per class for the player's car, reused race after race.
-        std::map<Cls, uint32_t> gCopies;
+        // The originals of the values changed for the player's car, per class, until they are put back.
+        std::map<Cls, std::vector<std::pair<uint32_t, uint32_t>>> gPending;
+        void restoreLocked(Cls cls)
+        {
+            auto it = gPending.find(cls);
+            if (it == gPending.end()) return;
+            // Back to front, so a value changed twice ends up as it was.
+            for (auto r = it->second.rbegin(); r != it->second.rend(); ++r) guest::store32(r->first, r->second);
+            gPending.erase(it);
+        }
+        void restoreAllLocked()
+        {
+            while (!gPending.empty()) restoreLocked(gPending.begin()->first);
+        }
     }
 
     int Count() { return kCount; }
@@ -447,32 +459,47 @@ using namespace nfsc;
 PPC_FUNC(sub_821914C8)
 {
     uint32_t instance = ctx.r3.u32, collection = ctx.r4.u32, lr = uint32_t(ctx.lr);
-    __imp__sub_821914C8(ctx, base);
     // Only the race-car builds (sub_824883D0 .. sub_82489278).
-    if (!instance || !collection || lr < 0x824883D0 || lr >= 0x82489278) return;
-    guest::setBase(base);
+    bool build = instance && collection && lr >= 0x824883D0 && lr < 0x82489278;
     using namespace tuning;
     static std::chrono::steady_clock::time_point last;
     static std::set<Cls> taken;
     static std::map<uint32_t, Cls> classes;
-    auto now = std::chrono::steady_clock::now();
-    std::lock_guard l(gLock);
-    loadLocked();
-    testValuesLocked();
-    if (now - last > std::chrono::seconds(3)) taken.clear();  // a new race: the first car is the player's
-    last = now;
-    Lookup look{ ctx, base, collection };
-    auto it = classes.find(collection);
-    Cls cls = it != classes.end() ? it->second : (classes[collection] = classify(look));
-    if (cls == Cls::None || !taken.insert(cls).second) return;
-    uint32_t layout = guest::load32(instance + 4);
-    if (!layout) return;
-    uint32_t& copy = gCopies[cls];
-    if (!copy) copy = kernel::AllocateObject(kLayoutCopy);
-    if (!copy) return;
-    std::memcpy(guest::ptr<uint8_t>(copy), guest::ptr<uint8_t>(layout), kLayoutCopy);
-    Editor e{ layout, copy };
-    applyLocked(cls, look, e);
-    guest::store32(instance + 4, copy);
-    log("tuning: the player's %s (collection %08X) uses tuned values", clsName(cls), collection);
+    Cls cls = Cls::None;
+    if (build)
+    {
+        guest::setBase(base);
+        std::lock_guard l(gLock);
+        loadLocked();
+        testValuesLocked();
+        auto now = std::chrono::steady_clock::now();
+        if (now - last > std::chrono::seconds(3))
+        {
+            // A new burst of builds (a race loading): the first car is the player's.
+            restoreAllLocked();
+            taken.clear();
+        }
+        last = now;
+        Lookup look{ ctx, base, collection };
+        auto it = classes.find(collection);
+        cls = it != classes.end() ? it->second : (classes[collection] = classify(look));
+        // The player's values stay changed until the next car's part of the same kind is set up.
+        if (cls != Cls::None && taken.count(cls)) restoreLocked(cls);
+        if (cls != Cls::None && taken.insert(cls).second)
+        {
+            auto& saved = gPending[cls];
+            Editor e{ saved };
+            applyLocked(cls, look, e);
+            log("tuning: the player's %s (collection %08X): %zu values tuned", clsName(cls), collection, saved.size());
+            // In case no other car follows (a lone run): put them back a little later.
+            static std::atomic<int> generation{0};
+            int g = ++generation;
+            std::thread([g] {
+                std::this_thread::sleep_for(std::chrono::seconds(8));
+                std::lock_guard l(gLock);
+                if (g == generation.load()) restoreAllLocked();
+            }).detach();
+        }
+    }
+    __imp__sub_821914C8(ctx, base);
 }
