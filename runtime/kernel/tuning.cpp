@@ -454,119 +454,6 @@ namespace nfsc::tuning
 
 using namespace nfsc;
 
-// Instance::Change(instance, collection). When a race loads, the game makes a record for each car
-// (sub_82478610, returning to 0x82478634), the player's first. A collection keeps its parent at +12 and its own
-// key at +16; the record's ancestors lead to the car model, whose key also names its parts (engine/<car>,
-// transmission/<car>, ...: the collections the physics reads, as PC mods edit them). The tuning is applied to
-// those parts in place before the car is built, and put back when the next race loads. (Other cars of the
-// same model in that race share it.)
-PPC_FUNC(sub_821914C8)
-{
-    uint32_t collection = ctx.r4.u32, lr = uint32_t(ctx.lr);
-    if (collection && lr == 0x82478634 && std::getenv("NFSC_TUNING_RECORDS"))
-    {
-        // Tests: every car record's chain of keys (first 60).
-        static int n = 0;
-        static std::string lastChain;
-        guest::setBase(base);
-        if (n < 200)
-        {
-            std::string chain;
-            for (uint32_t c = collection, d = 0; c && d < 6; c = guest::load32(c + 12), d++)
-            {
-                char b[24];
-                std::snprintf(b, sizeof b, " %08X(%08X)", guest::load32(c + 16), c);
-                chain += b;
-            }
-            if (chain != lastChain)
-            {
-                lastChain = chain;
-                n++;
-                log("tuning record: instance %08X:%s", ctx.r3.u32, chain.c_str());
-            }
-        }
-    }
-    if (collection && lr == 0x82478634)
-    {
-        using namespace tuning;
-        static std::chrono::steady_clock::time_point last;
-        guest::setBase(base);
-        std::lock_guard l(gLock);
-        loadLocked();
-        testValuesLocked();
-        auto now = std::chrono::steady_clock::now();
-        bool newRace = now - last > std::chrono::seconds(3);
-        last = now;
-        // NFSC_TUNING_EVERY=1 (test): every record, never put back, each part tuned once.
-        static const bool every = [] { const char* e = std::getenv("NFSC_TUNING_EVERY"); return e && *e == '1'; }();
-        if (every) newRace = true;
-        if (newRace)
-        {
-            if (!every) restoreLocked();
-            static const uint32_t transmission = attribKey("transmission");
-            PPCContext saved = ctx;
-            auto find = [&](uint32_t cls, uint32_t key) {
-                ctx.r3.u64 = cls;
-                ctx.r4.u64 = key;
-                __imp__sub_82192B60(ctx, base);
-                uint32_t r = ctx.r3.u32;
-                ctx = saved;
-                return r;
-            };
-            // The record (and its first ancestors) list the parts the car uses as references: the part's class
-            // key followed by its collection key, in the layout. Tune each referenced part and what it inherits
-            // from, up to the shared "default".
-            static const uint32_t defaultKey = attribKey("default");
-            struct Part { const char* cls; Cls kind; uint32_t key; };
-            Part parts[] = {
-                { "engine", Cls::Engine, attribKey("engine") }, { "induction", Cls::Induction, attribKey("induction") },
-                { "transmission", Cls::Transmission, attribKey("transmission") }, { "chassis", Cls::Chassis, attribKey("chassis") },
-                { "brakes", Cls::Brakes, attribKey("brakes") }, { "tires", Cls::Tires, attribKey("tires") },
-                { "nos", Cls::Nos, attribKey("nos") } };
-            std::map<int, uint32_t> refs;  // part -> referenced collection key
-            for (uint32_t c = collection, d = 0; c && d < 3; c = guest::load32(c + 12), d++)
-            {
-                uint32_t layout = guest::load32(c + 24);
-                if (!layout) continue;
-                for (uint32_t o = 0; o + 8 <= 0x400; o += 4)
-                {
-                    uint32_t w = guest::load32(layout + o);
-                    for (int i = 0; i < 7; i++)
-                        if (w == parts[i].key && !refs.count(i))
-                        {
-                            uint32_t k = guest::load32(layout + o + 4);
-                            if (k && find(parts[i].key, k)) refs[i] = k;
-                        }
-                }
-            }
-            std::string done;
-            for (auto& [i, key] : refs)
-            {
-                size_t before = gSaved.size();
-                int levels = 0;
-                for (uint32_t c = find(parts[i].key, key), d = 0; c && d < 4; c = guest::load32(c + 12), d++)
-                {
-                    if (guest::load32(c + 16) == defaultKey) break;
-                    static std::set<uint32_t> tunedOnce;
-                    if (every && !tunedOnce.insert(c).second) continue;
-                    Lookup look{ ctx, base, c };
-                    if (classify(look) != parts[i].kind) break;
-                    Editor e{ gSaved };
-                    applyLocked(parts[i].kind, look, e);
-                    levels++;
-                }
-                char b[64];
-                std::snprintf(b, sizeof b, " %s=%08X(%zu in %d)", parts[i].cls, key, gSaved.size() - before, levels);
-                done += b;
-            }
-            gCarKey = guest::load32(collection + 16);
-            log("tuning: race loading, the player's car record %08X uses:%s", collection, done.empty() ? " (no parts found)" : done.c_str());
-            ctx = saved;
-        }
-    }
-    __imp__sub_821914C8(ctx, base);
-}
-
 // NFSC_POKE="hexaddr=float@seconds,...": write a float into guest memory at a time (tests).
 namespace
 {
@@ -606,25 +493,69 @@ namespace
 
 
 
-// NFSC_TUNING_LOOKUPS=1 (tests): log FindCollection(classKey, collectionKey) calls for the physics classes,
-// with the caller, to see how the physics finds a car's parts (e.g. transmission/chevelle).
+// FindCollection(classKey, collectionKey). When a race loads, each car's part objects (sub_8249C000..E000:
+// engine 8249D498, transmission 8249D5D8, tires 8249CD28, chassis 8249D138, brakes 8249D370, ...) look up the
+// parts by the car's key: first the player's car (its stock model, e.g. engine/chevelle, then its upgrade
+// level's parts), then the first car record (pvehicle, from 82114D10), then the other cars. So the parts looked
+// up before that first record are the player's: they get the tuning in place, right after the lookup and
+// before the part object reads them, and are put back when the next race loads. NFSC_TUNING_LOOKUPS=1 logs it.
 PPC_FUNC(sub_82192B60)
 {
-    static const bool on = [] { const char* e = std::getenv("NFSC_TUNING_LOOKUPS"); return e && *e == '1'; }();
     uint32_t cls = ctx.r3.u32, key = ctx.r4.u32, lr = uint32_t(ctx.lr);
     __imp__sub_82192B60(ctx, base);
-    if (!on || !key) return;
+    uint32_t found = ctx.r3.u32;
+    using namespace nfsc;
     using namespace nfsc::tuning;
-    static const uint32_t watched[] = { attribKey("engine"), attribKey("transmission"), attribKey("tires"),
-                                        attribKey("chassis"), attribKey("pvehicle"), attribKey("brakes") };
-    bool w = false;
-    for (uint32_t c : watched) w |= c == cls;
-    if (!w) return;
-    static std::mutex m;
-    static std::set<uint64_t> seen;
-    static int n = 0;
-    std::lock_guard l(m);
-    if (n >= 300 || !seen.insert((uint64_t(cls) << 32 | key) ^ (uint64_t(lr) << 16)).second) return;
-    n++;
-    nfsc::log("tuning lookup: class %08X key %08X -> %08X from %08X", cls, key, ctx.r3.u32, lr);
+    static const bool verbose = [] { const char* e = std::getenv("NFSC_TUNING_LOOKUPS"); return e && *e == '1'; }();
+    static const uint32_t pvehicle = attribKey("pvehicle");
+    static const struct { uint32_t key; Cls kind; } kinds[] = {
+        { attribKey("engine"), Cls::Engine }, { attribKey("induction"), Cls::Induction },
+        { attribKey("transmission"), Cls::Transmission }, { attribKey("chassis"), Cls::Chassis },
+        { attribKey("brakes"), Cls::Brakes }, { attribKey("tires"), Cls::Tires }, { attribKey("nos"), Cls::Nos } };
+    bool part = lr >= 0x8249C000 && lr < 0x8249E000;
+    bool record = cls == pvehicle && lr == 0x82114D10;
+    if (!found || !key || (!part && !record)) return;
+    Cls kind = Cls::None;
+    for (auto& k : kinds) if (k.key == cls) kind = k.kind;
+    if (part && kind == Cls::None) return;
+
+    guest::setBase(base);
+    std::lock_guard l(gLock);
+    loadLocked();
+    testValuesLocked();
+    static std::chrono::steady_clock::time_point last;
+    static bool collecting = false, sawPart = false;
+    static std::set<uint32_t> tuned;
+    auto now = std::chrono::steady_clock::now();
+    if (now - last > std::chrono::seconds(3))
+    {
+        // A race (or a car preview) loading: put the last car back and start over.
+        restoreLocked();
+        tuned.clear();
+        gCarKey = 0;
+        collecting = true;
+        sawPart = false;
+    }
+    last = now;
+    if (record)
+    {
+        if (collecting && sawPart)
+        {
+            collecting = false;
+            log("tuning: tuned the player's car (%zu parts, %zu values)", tuned.size(), gSaved.size());
+        }
+        return;
+    }
+    if (verbose) log("tuning lookup: class %08X key %08X -> %08X from %08X%s", cls, key, found, lr, collecting ? " (player)" : "");
+    if (!collecting || !tuned.insert(found).second) return;
+    sawPart = true;
+    PPCContext saved = ctx;
+    Lookup look{ ctx, base, found };
+    if (classify(look) == kind)
+    {
+        Editor e{ gSaved };
+        applyLocked(kind, look, e);
+        if (cls == kinds[2].key && !gCarKey) gCarKey = key;
+    }
+    ctx = saved;
 }
