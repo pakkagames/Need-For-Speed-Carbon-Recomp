@@ -327,6 +327,12 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   4, 8, 12, 36, 52 (slot 13 = 8299A890), 72, 76. The 82A0FFC8 class (vtable around 8203F904..8203F96C,
   82A0FFC8 at 8203F964) had no calls in either copy: its object probably isn't made. Next: find what makes
   that class (its constructor stores the vtable address) and what calls sub_8294EEE8 + 52 when hosting.
+- The 82A0FFC8 class has vtables 8203F86C (main; 82A0FFC8 is entry 8203F964 = slot 62) and 8203F850. The
+  only code that stores those addresses is sub_82A0EC38, which is itself slot 32 of 8203F86C (an init or
+  reset method), so the object is made somewhere else (an allocator plus an inlined constructor, or a copy).
+  None of its methods ran in either copy, host or friend. The host-side game object is never made in our
+  runs, whichever answer PlayNow gets. Next idea: find what the real EA server sent to a host. With no
+  captures, the GameBrowser connect's "game server" flag and the PlayNow CREATE path are the leads.
 
 ## Tuning (works, only the player's car, 2026-12-28)
 - runtime/kernel/tuning.cpp/.h + the TUNING page in render/video_menu.cpp (F9, Back + X, or Y on the game's
