@@ -597,7 +597,8 @@ PPC_FUNC(sub_82192B60)
             testValuesLocked();
         }
         loading = true;
-        if (verbose && logged++ < 600) log("tuning lookup: class %08X key %08X -> %08X (loading)", cls, key, found);
+        if (verbose && logged++ < 600) log("tuning lookup: class %08X key %08X -> %08X (loading); stack %s", cls, key, found,
+            guest::Backtrace(ctx.r1.u32, 12).c_str());
         return;
     }
     loading = false;
