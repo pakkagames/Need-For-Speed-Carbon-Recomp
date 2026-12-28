@@ -536,6 +536,45 @@ namespace nfsc::tuning
     bool gRefWindow = false;
     size_t gRefsSwapped = 0;
 }
+// NFSC_TUNING_TRAP=1 diagnostics: which instances are set to the player's shared originals, and which instance
+// the drivetrain reads the final drive through.
+// Instance::Change(instance, collection).
+PPC_FUNC(sub_821914C8)
+{
+    static const bool trap = [] { const char* e = std::getenv("NFSC_TUNING_TRAP"); return e && *e == '1'; }();
+    if (trap)
+    {
+        static int logged = 0;
+        std::lock_guard l(nfsc::tuning::gLock);
+        if (logged < 60 && nfsc::tuning::gTuned.count(ctx.r4.u32))
+        {
+            ++logged;
+            nfsc::guest::setBase(base);
+            nfsc::log("tuning: instance %08X set to the player's original %08X from %08X; stack %s", ctx.r3.u32, ctx.r4.u32,
+                uint32_t(ctx.lr), nfsc::guest::Backtrace(ctx.r1.u32, 8).c_str());
+        }
+    }
+    __imp__sub_821914C8(ctx, base);
+}
+
+extern "C" PPC_FUNC(__imp__sub_8248B810);
+PPC_FUNC(sub_8248B810)
+{
+    static const bool trap = [] { const char* e = std::getenv("NFSC_TUNING_TRAP"); return e && *e == '1'; }();
+    if (trap)
+    {
+        static std::set<uint32_t> seen;
+        nfsc::guest::setBase(base);
+        uint32_t inst = ctx.r3.u32, coll = nfsc::guest::load32(inst);
+        std::lock_guard l(nfsc::tuning::gLock);
+        if (seen.size() < 16 && seen.insert(inst).second)
+            nfsc::log("tuning: drivetrain reads instance %08X (collection %08X%s, layout %08X) from %08X; stack %s", inst, coll,
+                nfsc::tuning::gTuned.count(coll) ? ", the player's original" : "", nfsc::guest::load32(inst + 4),
+                uint32_t(ctx.lr), nfsc::guest::Backtrace(ctx.r1.u32, 8).c_str());
+    }
+    __imp__sub_8248B810(ctx, base);
+}
+
 extern "C" PPC_FUNC(__imp__sub_82192F40);
 // RefSpec::GetCollection(spec): spec +0 class key, +4 collection key, +8 the collection (cached here).
 PPC_FUNC(sub_82192F40)
