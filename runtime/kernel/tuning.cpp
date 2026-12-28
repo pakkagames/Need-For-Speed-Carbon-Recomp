@@ -524,17 +524,25 @@ PPC_FUNC(sub_821914C8)
                     { "engine", Cls::Engine }, { "induction", Cls::Induction }, { "transmission", Cls::Transmission },
                     { "chassis", Cls::Chassis }, { "brakes", Cls::Brakes }, { "tires", Cls::Tires }, { "nos", Cls::Nos } };
                 std::string done;
+                static const uint32_t defaultKey = attribKey("default");
                 for (auto& part : parts)
                 {
-                    uint32_t c = find(attribKey(part.cls), car);
-                    if (!c) continue;
-                    Lookup look{ ctx, base, c };
-                    if (classify(look) != part.kind) continue;
+                    // The car's part and the parts it inherits from (a custom car's part from the stock model's),
+                    // up to the shared "default" one, which every car inherits from.
                     size_t before = gSaved.size();
-                    Editor e{ gSaved };
-                    applyLocked(part.kind, look, e);
+                    int levels = 0;
+                    for (uint32_t c = find(attribKey(part.cls), car), d = 0; c && d < 4; c = guest::load32(c + 12), d++)
+                    {
+                        if (guest::load32(c + 16) == defaultKey) break;
+                        Lookup look{ ctx, base, c };
+                        if (classify(look) != part.kind) break;
+                        Editor e{ gSaved };
+                        applyLocked(part.kind, look, e);
+                        levels++;
+                    }
+                    if (!levels) continue;
                     char b[48];
-                    std::snprintf(b, sizeof b, " %s(%zu)", part.cls, gSaved.size() - before);
+                    std::snprintf(b, sizeof b, " %s(%zu in %d)", part.cls, gSaved.size() - before, levels);
                     done += b;
                 }
                 gCarKey = car;
