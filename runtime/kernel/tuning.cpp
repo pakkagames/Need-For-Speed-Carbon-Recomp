@@ -398,6 +398,8 @@ namespace nfsc::tuning
         }
         // Collections the player's car uses this race, and whether another car uses one too.
         std::set<uint32_t> gPlayerParts;
+        // NFSC_TUNING_FIND: where the player's transmission values were, and what they were (before tuning).
+        uint32_t gFindFinal = 0, gFindFinalValue = 0, gFindGears[3] = {};
     }
 
     int Count() { return kCount; }
@@ -481,9 +483,25 @@ PPC_FUNC(sub_821914C8)
             if (taken.insert(cls).second)
             {
                 size_t before = gSaved.size();
+                if (cls == Cls::Transmission)
+                {
+                    uint32_t fin = look.at(keys().final, 0);
+                    gFindFinalValue = fin ? guest::load32(fin) : 0;
+                }
                 Editor e{ gSaved };
                 applyLocked(cls, look, e);
                 gPlayerParts.insert(collection);
+                if (cls == Cls::Transmission)
+                {
+                    // For NFSC_TUNING_FIND: the stock final drive and 1st-3rd ratios, as stored (big-endian).
+                    uint32_t fin = look.at(keys().final, 0);
+                    gFindFinal = fin ? fin : 0;
+                    for (int g = 0; g < 3; g++)
+                    {
+                        uint32_t p = look.at(keys().gear, uint32_t(2 + g));
+                        gFindGears[g] = p ? guest::load32(p) : 0;
+                    }
+                }
                 log("tuning: the player's %s (collection %08X): %zu values tuned", clsName(cls), collection, gSaved.size() - before);
             }
             else if (gPlayerParts.count(collection))
@@ -529,3 +547,81 @@ namespace
         }
     } gPoker;
 }
+
+// NFSC_TUNING_FIND=seconds: at that time, search guest memory for copies of the player's final drive and
+// 1st-3rd gear ratios (to find where the drivetrain keeps them), log them, and 5 s later triple every copy
+// of the final drive but the part's own (to see which one the car uses).
+#if defined(_WIN32)
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+namespace
+{
+    struct Finder
+    {
+        Finder()
+        {
+            const char* e = std::getenv("NFSC_TUNING_FIND");
+            if (!e) return;
+            int at = std::atoi(e);
+            std::thread([at] {
+                std::this_thread::sleep_for(std::chrono::seconds(at));
+                using namespace nfsc::tuning;
+                uint32_t finalWord, gears[3], own;
+                {
+                    std::lock_guard l(gLock);
+                    finalWord = gFindFinalValue;
+                    own = gFindFinal;
+                    std::memcpy(gears, gFindGears, sizeof gears);
+                }
+                nfsc::log("tuning find: final %08X (at %08X), gears %08X %08X %08X", finalWord, own, gears[0], gears[1], gears[2]);
+                if (!finalWord || !gears[0]) return;
+                uint32_t bf = __builtin_bswap32(finalWord), b0 = __builtin_bswap32(gears[0]), b1 = __builtin_bswap32(gears[1]),
+                         b2 = __builtin_bswap32(gears[2]);
+                std::vector<uint32_t> finals;
+                int gearHits = 0;
+                uint8_t* base = nfsc::guest::base();
+                for (uint64_t a = 0x40000000; a < 0x100000000ull;)
+                {
+                    MEMORY_BASIC_INFORMATION mi{};
+                    if (!VirtualQuery(base + a, &mi, sizeof mi)) break;
+                    uint64_t start = uint64_t(reinterpret_cast<uint8_t*>(mi.BaseAddress) - base);
+                    uint64_t end = start + mi.RegionSize;
+                    bool readable = mi.State == MEM_COMMIT && !(mi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) &&
+                                    (mi.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_WRITECOPY));
+                    if (readable)
+                    {
+                        const uint32_t* w = reinterpret_cast<const uint32_t*>(base + start);
+                        size_t n = size_t((end - start) / 4);
+                        for (size_t i = 0; i < n; i++)
+                        {
+                            uint32_t guestAddr = uint32_t(start + i * 4);
+                            if (w[i] == bf && finals.size() < 200) finals.push_back(guestAddr);
+                            if (i + 2 < n && w[i] == b0 && w[i + 1] == b1 && w[i + 2] == b2 && gearHits++ < 40)
+                                nfsc::log("tuning find: gears 1-3 at %08X", guestAddr);
+                        }
+                    }
+                    a = end > a ? end : a + 0x10000;
+                }
+                std::string list;
+                for (uint32_t f : finals) { char b[12]; std::snprintf(b, sizeof b, " %08X", f); list += b; }
+                nfsc::log("tuning find: %zu copies of the final drive:%s", finals.size(), list.c_str());
+                std::this_thread::sleep_for(std::chrono::seconds(5));
+                int changed = 0;
+                for (uint32_t f : finals)
+                {
+                    if (f == own || nfsc::guest::load32(f) != finalWord) continue;
+                    float v;
+                    std::memcpy(&v, &finalWord, 4);
+                    v *= 3;
+                    uint32_t nw;
+                    std::memcpy(&nw, &v, 4);
+                    nfsc::guest::store32(f, nw);
+                    changed++;
+                }
+                nfsc::log("tuning find: tripled %d copies of the final drive", changed);
+            }).detach();
+        }
+    } gFinder;
+}
+#endif
