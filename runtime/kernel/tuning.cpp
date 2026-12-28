@@ -605,3 +605,26 @@ namespace
 }
 
 
+
+// NFSC_TUNING_LOOKUPS=1 (tests): log FindCollection(classKey, collectionKey) calls for the physics classes,
+// with the caller, to see how the physics finds a car's parts (e.g. transmission/chevelle).
+PPC_FUNC(sub_82192B60)
+{
+    static const bool on = [] { const char* e = std::getenv("NFSC_TUNING_LOOKUPS"); return e && *e == '1'; }();
+    uint32_t cls = ctx.r3.u32, key = ctx.r4.u32, lr = uint32_t(ctx.lr);
+    __imp__sub_82192B60(ctx, base);
+    if (!on || !key) return;
+    using namespace nfsc::tuning;
+    static const uint32_t watched[] = { attribKey("engine"), attribKey("transmission"), attribKey("tires"),
+                                        attribKey("chassis"), attribKey("pvehicle"), attribKey("brakes") };
+    bool w = false;
+    for (uint32_t c : watched) w |= c == cls;
+    if (!w) return;
+    static std::mutex m;
+    static std::set<uint64_t> seen;
+    static int n = 0;
+    std::lock_guard l(m);
+    if (n >= 300 || !seen.insert((uint64_t(cls) << 32 | key) ^ (uint64_t(lr) << 16)).second) return;
+    n++;
+    nfsc::log("tuning lookup: class %08X key %08X -> %08X from %08X", cls, key, ctx.r3.u32, lr);
+}
