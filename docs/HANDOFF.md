@@ -365,8 +365,10 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   velocity into both the body and the simulation's matrix. NFSC_NET_TEST_AHEAD=<m> instead puts it that far
   ahead of the local car. Verified with two copies in free roam: both receive each other's state, and with
   the test offset a car sits 12 m ahead of the friend copy's car in every screenshot.
-- Next: show the real remote position (the test drive's route gets stuck at the start, so make one copy
-  drive somewhere visible); choose a puppet car that's sure to stay loaded (or make one), smooth between
+- Real positions verified too (2026-12-28 14:40): friend copy parked at the start, the other copy driving
+  straight ahead; the friend's screenshots show the other car start on top of it, drive off ahead, and
+  stop ~40 m away where the other copy hit something (its log: 326 -> 315 -> 286).
+- Next: choose a puppet car that's sure to stay loaded (or make one), smooth between
   updates, stop it from being driven by its AI; names over cars.
 
 
