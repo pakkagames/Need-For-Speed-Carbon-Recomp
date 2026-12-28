@@ -376,6 +376,12 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   "peer=host-or-ip:40001"). Port only = host: waits and answers whoever sends to it, so only the host
   forwards the UDP port. The peer can be a host name. Verified with two copies (host log: "a friend joined
   from 127.0.0.1:40002"; each shows the other's car).
+- UPnP (2026-12-28): when hosting (and unless NFSC_NET_UPNP=0 / "upnp=0"), the host asks the router to
+  forward the UDP port: first Windows' NATUPnP (IUPnPNAT static port mappings), then its own SSDP search +
+  router description + SOAP AddPortMapping (WANIPConnection 2/1, WANPPPConnection 1). Each step is logged.
+  On the user's PC no router answered either way (UPnP is probably off in the router).
+- Later, for the relay server (option 3): the user asked to look for a free cloud tier that's worth it, or
+  a really cheap but good server.
 - Next: a car that's sure to stay loaded (or make one: traffic far from the local player may be culled),
   the other player's own car model instead of a traffic car, stop its AI, names over cars, connecting over
   the internet (a relay or direct with port forwarding), more than two players.
