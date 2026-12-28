@@ -572,7 +572,7 @@ PPC_FUNC(sub_821914C8)
                 // (All engines now: the first one was not the player's, or values are read only once.)
                 static int armed = 0;
                 const char* e = std::getenv("NFSC_TUNING_TEST_AT");
-                if (armed < 16 && e)
+                if (armed < 1 && e)
                 {
                     armed++;
                     std::vector<uint32_t> points;
@@ -587,7 +587,13 @@ PPC_FUNC(sub_821914C8)
                     int at = std::atoi(e);
                     nfsc::log("tuning: test will zero %zu torque points of engine collection %08X at %d s", points.size(),
                         collection, at);
-                    std::thread([points, at] {
+                    if (at == 0)
+                    {
+                        // At once, as the car is built (the game copies the values when it builds the car).
+                        for (uint32_t p : points) nfsc::guest::store32(p, 0);
+                        nfsc::log("tuning: test zeroed the torque as the car was built");
+                    }
+                    else std::thread([points, at] {
                         std::this_thread::sleep_until(start + std::chrono::seconds(at));
                         for (uint32_t p : points) nfsc::guest::store32(p, 0);
                         nfsc::log("tuning: test zeroed the torque");
