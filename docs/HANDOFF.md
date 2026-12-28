@@ -336,6 +336,12 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   private collection copy (passed to Change), and editing the shared values in place for the whole race
   (power 10%, final drive 300%): the car drives as stock every time. (Zeroing the torque in place once
   left the car at 0 mph and the HUD gone, which may have been a broken race rather than the engine.)
+  Read trap on the race car's FINAL_GEAR (NFSC_READ_TRAP=B3E9D7F4, NFSC_TRAP_AFTER=230; crash.cpp): the
+  tuning hook writes it first, then sub_824C0DD0 (lr 824C0D94/824C0F60, in a loop), sub_8248CD08
+  (lr 8248CEA8), sub_824C46D0 (lr 824C4864) and sub_8248B810 (lr 8247F6B0) read it, only while the race
+  loads. NFSC_POKE=B3E9D7F4=13.2@290 (final drive x3 mid-race) changed nothing either. So those readers
+  may compute ratings rather than the drivetrain, or the first car built is not the player's (each set is
+  built twice in a row). Next: trap a value while driving (per frame) to find the drivetrain's own copy.
   So the physics reads other data: likely Gen instances built without Change (sub_821908A8 and the like)
   from other collections, or values blended per upgrade level. Next: hook the Instance constructors
   (sub_821908A8 ...) and log which collections hold FINAL_GEAR when the race starts; or find the code that
