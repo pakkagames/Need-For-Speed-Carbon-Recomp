@@ -267,6 +267,8 @@ namespace nfsc::netplay
                 float vx = f32(b + 0x50), vy = f32(b + 0x54), vz = f32(b + 0x58);
                 nfsc::log("netplay: player body %08X at (%.1f %.1f %.1f), %.0f mph", b, f32(b + 0x40), f32(b + 0x44), f32(b + 0x48),
                     std::sqrt(vx * vx + vy * vy + vz * vz) * 2.23694f);
+                if (uint32_t q = gPuppetBody.load())
+                    nfsc::log("netplay: other car's body %08X at (%.1f %.1f %.1f)", q, f32(q + 0x40), f32(q + 0x44), f32(q + 0x48));
             }
         }
     }
@@ -462,10 +464,30 @@ PPC_FUNC(sub_82266A80)
     if (!body || body != gPuppetBody.load()) return;
     std::lock_guard l(gStateLock);
     if (!gHaveRemote || std::chrono::steady_clock::now() - gRemoteAt > std::chrono::seconds(2)) return;
-    std::memcpy(nfsc::guest::base() + body + 0x10, gRemote.matrix, 64);
+    uint8_t matrix[64];
+    std::memcpy(matrix, gRemote.matrix, 64);
+    // NFSC_NET_TEST_AHEAD=<metres>: test the display by putting the other car that far ahead of our own
+    // (rotation row 0 is the car's forward direction), facing the same way.
+    static const float ahead = [] { const char* e = std::getenv("NFSC_NET_TEST_AHEAD"); return e ? float(std::atof(e)) : 0.0f; }();
+    if (ahead != 0 && gPlayerBody.load())
+    {
+        uint32_t me = gPlayerBody.load();
+        std::memcpy(matrix, nfsc::guest::base() + me + 0x10, 64);
+        for (int k = 0; k < 3; k++)
+        {
+            uint32_t raw = nfsc::guest::load32(me + 0x40 + k * 4);
+            float p;
+            std::memcpy(&p, &raw, 4);
+            p += f32(me + 0x10 + k * 4) * ahead;
+            std::memcpy(&raw, &p, 4);
+            raw = __builtin_bswap32(raw);
+            std::memcpy(matrix + 48 + k * 4, &raw, 4);
+        }
+    }
+    std::memcpy(nfsc::guest::base() + body + 0x10, matrix, 64);
     std::memcpy(nfsc::guest::base() + body + 0x50, gRemote.velocity, 16);
     uint32_t sim = nfsc::guest::load32(self + 40);
-    if (sim) std::memcpy(nfsc::guest::base() + sim, gRemote.matrix, 64);
+    if (sim) std::memcpy(nfsc::guest::base() + sim, matrix, 64);
     static int shown = 0;
     if (++shown % 300 == 1) nfsc::log("netplay: showing the other car on traffic body %08X (%d frames)", body, shown);
 }
