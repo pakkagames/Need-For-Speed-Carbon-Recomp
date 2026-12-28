@@ -407,13 +407,17 @@ namespace nfsc::tuning
         uint32_t cloneLocked(uint32_t src, Editor& e)
         {
             uint32_t table = guest::load32(src), count = load16(src + 4), layout = guest::load32(src + 24);
-            if (!table || !layout || count > 4096) return 0;
+            if (!table || !layout || count > 4096)
+            {
+                log("tuning: can't copy collection %08X (table %08X, %u entries, layout %08X)", src, table, count, layout);
+                return 0;
+            }
             Clone& c = gClones[src];
             if (!c.at || c.entries < count)
             {
                 c.at = kernel::AllocateObject(kHeader + count * 12 + kLayout);
                 c.entries = count;
-                if (!c.at) { gClones.erase(src); return 0; }
+                if (!c.at) { log("tuning: no memory for a copy of %08X", src); gClones.erase(src); return 0; }
             }
             uint32_t h = c.at, t = c.at + kHeader, l = t + ((count * 12 + 15) & ~15u);
             std::memcpy(guest::ptr<uint8_t>(h), guest::ptr<uint8_t>(src), kHeader);
