@@ -280,7 +280,8 @@ namespace nfsc::netplay
                 {
                     keyLogged = true;
                     uint32_t rec = guest::load32(b + 0x1D8);
-                    nfsc::log("netplay: the player's car record %08X (key %08X)", rec, rec ? guest::load32(rec + 16) : 0);
+                    bool ok = rec >= 0xA0000000 && rec < 0xC0000000 && !(rec & 3);
+                    nfsc::log("netplay: the player's car record %08X (key %08X)", rec, ok ? guest::load32(rec + 16) : 0);
                 }
                 if (uint32_t q = gPuppetBody.load())
                     nfsc::log("netplay: other car's body %08X at (%.1f %.1f %.1f)", q, f32(q + 0x40), f32(q + 0x44), f32(q + 0x48));
