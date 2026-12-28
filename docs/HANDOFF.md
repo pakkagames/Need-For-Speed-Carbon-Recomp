@@ -335,5 +335,9 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   never changed.
 - Verified: final drive 300% -> the player's Chevelle tops out at ~56 mph in 5th; both drivetrain instances
   read the copy (12.60), the other cars' instances the stock values.
-- Not checked: free roam / pursuits (a car spawned later through a call chain not seen in this load would
-  count as the player's); the other settings one by one.
+- Free roam: no making pass; the car you drive is loaded through 8211D028 (traffic through 82118128, the menu
+  car through 825330C0, race opponents through 823BCEA4), so lookups through 8211D028 count too (verified:
+  the free roam car's drivetrain reads the copy, final drive 3.25 -> 9.75). The hook starts over after 10
+  quiet seconds or when a load follows the making pass.
+- Not checked: pursuits / cops spawned mid-race (they would only count if made through 82480034 by a call
+  chain not yet seen since the load); the other settings one by one.
