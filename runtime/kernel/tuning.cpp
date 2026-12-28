@@ -525,18 +525,31 @@ namespace
 
 
 
-namespace nfsc::tuning { std::set<uint32_t> gPlayerKeys; }
-extern "C" PPC_FUNC(__imp__sub_82195000);
-// Class::GetCollection(classTable, key), which FindCollection calls. NFSC_TUNING_LOOKUPS=2 logs the other
-// callers asking for the player's part keys.
-PPC_FUNC(sub_82195000)
+namespace nfsc::tuning
 {
-    uint32_t table = ctx.r3.u32, key = ctx.r4.u32, lr = uint32_t(ctx.lr);
-    __imp__sub_82195000(ctx, base);
-    static const bool all = [] { const char* e = std::getenv("NFSC_TUNING_LOOKUPS"); return e && *e == '2'; }();
-    static std::atomic<int> logged{ 0 };
-    if (all && lr != 0x82192BAC && ctx.r3.u32 && nfsc::tuning::gPlayerKeys.count(key) && logged++ < 300)
-        nfsc::log("tuning direct lookup: table %08X key %08X -> %08X from %08X", table, key, ctx.r3.u32, lr);
+    std::set<uint32_t> gPlayerKeys;
+    // The player's parts this race: original collection -> private copy.
+    std::map<uint32_t, uint32_t> gTuned;
+    // From the player's car record until the next car's parts: the car's references to its parts are resolved
+    // then (RefSpec), and are pointed at the copies.
+    bool gRefWindow = false;
+    size_t gRefsSwapped = 0;
+}
+extern "C" PPC_FUNC(__imp__sub_82192F40);
+// RefSpec::GetCollection(spec): spec +0 class key, +4 collection key, +8 the collection (cached here).
+PPC_FUNC(sub_82192F40)
+{
+    uint32_t spec = ctx.r3.u32;
+    __imp__sub_82192F40(ctx, base);
+    using namespace nfsc::tuning;
+    if (!gRefWindow || !ctx.r3.u32) return;
+    std::lock_guard l(gLock);
+    auto it = gTuned.find(ctx.r3.u32);
+    if (it == gTuned.end()) return;
+    nfsc::guest::setBase(base);
+    nfsc::guest::store32(spec + 8, it->second);
+    ctx.r3.u64 = it->second;
+    ++gRefsSwapped;
 }
 
 // FindCollection(classKey, collectionKey). When a race loads, each car's part objects (sub_8249C000..E000:
@@ -579,7 +592,7 @@ PPC_FUNC(sub_82192B60)
     testValuesLocked();
     static std::chrono::steady_clock::time_point last;
     static bool collecting = false, sawPart = false;
-    static std::map<uint32_t, uint32_t> tuned;
+    auto& tuned = gTuned;
     static size_t gDone = 0, gSkipped = 0;
     auto now = std::chrono::steady_clock::now();
     // A race (or a car preview) loading after a quiet spell: put the last car back and start over. The values
@@ -588,6 +601,8 @@ PPC_FUNC(sub_82192B60)
     if (now - last > std::chrono::seconds(20))
     {
         tuned.clear();
+        gRefWindow = false;
+        gRefsSwapped = 0;
         gCarKey = 0;
         collecting = true;
         sawPart = false;
@@ -599,10 +614,16 @@ PPC_FUNC(sub_82192B60)
         if (collecting && sawPart)
         {
             collecting = false;
+            gRefWindow = true;
             log("tuning: tuned the player's own car (%zu parts, %zu values, %zu shared values left alone)",
                 tuned.size(), gDone, gSkipped);
         }
         return;
+    }
+    if (part && gRefWindow)
+    {
+        gRefWindow = false;
+        log("tuning: %zu of the player's part references use the tuned copies", gRefsSwapped);
     }
     if (verbose) log("tuning lookup: class %08X key %08X -> %08X from %08X%s", cls, key, found, lr, collecting ? " (player)" : "");
     if (!collecting) return;
