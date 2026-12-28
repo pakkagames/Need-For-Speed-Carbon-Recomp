@@ -342,6 +342,15 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   loads. NFSC_POKE=B3E9D7F4=13.2@290 (final drive x3 mid-race) changed nothing either. So those readers
   may compute ratings rather than the drivetrain, or the first car built is not the player's (each set is
   built twice in a row). Next: trap a value while driving (per frame) to find the drivetrain's own copy.
+  Then (NFSC_TUNING_ALL=1 tunes every car the race build touches): final drive x3 and all gears x3 for
+  every car: no change at all. NFSC_TUNING_FIND (search memory for the first car's 1st-3rd ratios) found
+  them only in two Attrib layouts (B3E9C670 + 0x10 and B3E9D774 + 0x10, plus the 0xD.../0xF... mirrors);
+  poking either one's FINAL_GEAR before or during the race changed nothing.
+  PC mods (VltEd scripts) edit collections named per car, e.g. "transmission <carname>" (see the Carbon
+  Performance Rebalancing Mod). So the physics most likely reads the car's own named collections, which
+  never pass through the sub_824883D0 build hooked here (that path may be ratings/AI/FE). Next: find the
+  Chevelle's collection key (hash of its car name, e.g. try "chevellss"), look it up in the transmission
+  class (sub_82192B60 = class; find the class's collection lookup), and test an edit there before a race.
   So the physics reads other data: likely Gen instances built without Change (sub_821908A8 and the like)
   from other collections, or values blended per upgrade level. Next: hook the Instance constructors
   (sub_821908A8 ...) and log which collections hold FINAL_GEAR when the race starts; or find the code that
