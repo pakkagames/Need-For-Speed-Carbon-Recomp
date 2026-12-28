@@ -399,6 +399,7 @@ namespace nfsc::tuning
         }
         // Collections the player's car uses this race, and whether another car uses one too.
         std::set<uint32_t> gPlayerParts;
+        uint32_t gCarKey = 0;  // the player's car model, from the last race
         // NFSC_TUNING_FIND: where the player's transmission values were, and what they were (before tuning).
         uint32_t gFindFinal = 0, gFindFinalValue = 0, gFindGears[3] = {};
     }
@@ -453,134 +454,70 @@ namespace nfsc::tuning
 
 using namespace nfsc;
 
-// Instance::Change(instance, collection): the race-car builds (sub_824883D0 .. sub_82489278), the player's car
-// first. Its parts' values are tuned in place until the next race loads.
+// Instance::Change(instance, collection). When a race loads, the game makes a record for each car
+// (sub_82478610, returning to 0x82478634), the player's first. A collection keeps its parent at +12 and its own
+// key at +16; the record's ancestors lead to the car model, whose key also names its parts (engine/<car>,
+// transmission/<car>, ...: the collections the physics reads, as PC mods edit them). The tuning is applied to
+// those parts in place before the car is built, and put back when the next race loads. (Other cars of the
+// same model in that race share it.)
 PPC_FUNC(sub_821914C8)
 {
-    uint32_t instance = ctx.r3.u32, collection = ctx.r4.u32, lr = uint32_t(ctx.lr);
-    // NFSC_TUNING_PROBE="name,...": look up the transmission and engine collections named after cars (as PC mods
-    // name them) and log them; NFSC_TUNING_PROBE_EDIT=name triples that car's final drive (tests).
-    if (const char* probe = std::getenv("NFSC_TUNING_PROBE"))
-    {
-        static bool done = false;
-        if (!done)
-        {
-            done = true;
-            using namespace tuning;
-            guest::setBase(base);
-            PPCContext saved = ctx;
-            const char* edit = std::getenv("NFSC_TUNING_PROBE_EDIT");
-            std::string list = probe;
-            size_t at = 0;
-            while (at < list.size())
-            {
-                size_t end = list.find(',', at);
-                if (end == std::string::npos) end = list.size();
-                std::string name = list.substr(at, end - at);
-                at = end + 1;
-                uint32_t found[2] = {};
-                const uint32_t classes[2] = { attribKey("transmission"), attribKey("engine") };
-                for (int c = 0; c < 2; c++)
-                {
-                    ctx.r3.u64 = classes[c];
-                    ctx.r4.u64 = attribKey(name.c_str());
-                    __imp__sub_82192B60(ctx, base);
-                    found[c] = ctx.r3.u32;
-                }
-                ctx = saved;
-                float fin = 0, torque = 0;
-                uint32_t finAt = 0;
-                if (found[0])
-                {
-                    Lookup l{ ctx, base, found[0] };
-                    finAt = l.at(keys().final, 0);
-                    if (finAt) fin = getf(finAt);
-                }
-                if (found[1])
-                {
-                    Lookup l{ ctx, base, found[1] };
-                    uint32_t t = l.at(keys().torque, 0);
-                    if (t) torque = getf(t);
-                }
-                log("tuning probe: %s: transmission %08X (final drive %g at %08X), engine %08X (torque[0] %g)", name.c_str(),
-                    found[0], fin, finAt, found[1], torque);
-                if (edit && name == edit && finAt)
-                {
-                    setf(finAt, fin * 3);
-                    log("tuning probe: %s's final drive is now %g", name.c_str(), fin * 3);
-                }
-            }
-            ctx = saved;
-        }
-    }
-    // NFSC_TUNING_DUMP=1: dump the header of every collection handed to an instance (first 50), to find where a
-    // collection keeps its own key and its parent's (to tell which car the player's per-race car record is).
-    if (std::getenv("NFSC_TUNING_DUMP") && collection)
-    {
-        static int n = 0;
-        static std::set<uint32_t> seen;
-        guest::setBase(base);
-        if (n < 60 && seen.insert(collection).second)
-        {
-            n++;
-            std::string w;
-            for (int i = 0; i < 12; i++) { char b[12]; std::snprintf(b, sizeof b, " %08X", guest::load32(collection + i * 4)); w += b; }
-            log("tuning dump: collection %08X from %08X:%s", collection, lr, w.c_str());
-        }
-    }
-    if (instance && collection && lr >= 0x824883D0 && lr < 0x82489278)
+    uint32_t collection = ctx.r4.u32, lr = uint32_t(ctx.lr);
+    if (collection && lr == 0x82478634)
     {
         using namespace tuning;
         static std::chrono::steady_clock::time_point last;
-        static std::set<Cls> taken;
-        static std::map<uint32_t, Cls> classes;
         guest::setBase(base);
         std::lock_guard l(gLock);
         loadLocked();
         testValuesLocked();
         auto now = std::chrono::steady_clock::now();
-        if (now - last > std::chrono::seconds(3))
+        bool newRace = now - last > std::chrono::seconds(3);
+        last = now;
+        if (newRace)
         {
             restoreLocked();
-            taken.clear();
-            gPlayerParts.clear();
-        }
-        last = now;
-        Lookup look{ ctx, base, collection };
-        auto it = classes.find(collection);
-        Cls cls = it != classes.end() ? it->second : (classes[collection] = classify(look));
-        if (cls != Cls::None)
-        {
-            // NFSC_TUNING_ALL=1 (tests): every car gets the tuning, once per part.
-            static const bool all = [] { const char* e = std::getenv("NFSC_TUNING_ALL"); return e && *e == '1'; }();
-            bool first = taken.insert(cls).second;
-            if (all && !first && !gPlayerParts.count(collection)) first = true;
-            if (first)
+            static const uint32_t transmission = attribKey("transmission");
+            PPCContext saved = ctx;
+            auto find = [&](uint32_t cls, uint32_t key) {
+                ctx.r3.u64 = cls;
+                ctx.r4.u64 = key;
+                __imp__sub_82192B60(ctx, base);
+                uint32_t r = ctx.r3.u32;
+                ctx = saved;
+                return r;
+            };
+            // The record and its ancestors: the first key that names a transmission is the car model.
+            uint32_t car = 0;
+            for (uint32_t c = collection, depth = 0; c && depth < 8 && !car; c = guest::load32(c + 12), depth++)
             {
-                size_t before = gSaved.size();
-                if (cls == Cls::Transmission)
-                {
-                    uint32_t fin = look.at(keys().final, 0);
-                    gFindFinalValue = fin ? guest::load32(fin) : 0;
-                }
-                Editor e{ gSaved };
-                applyLocked(cls, look, e);
-                gPlayerParts.insert(collection);
-                if (cls == Cls::Transmission)
-                {
-                    // For NFSC_TUNING_FIND: the stock final drive and 1st-3rd ratios, as stored (big-endian).
-                    uint32_t fin = look.at(keys().final, 0);
-                    gFindFinal = fin ? fin : 0;
-                    for (int g = 0; g < 3; g++)
-                    {
-                        uint32_t p = look.at(keys().gear, uint32_t(2 + g));
-                        gFindGears[g] = p ? guest::load32(p) : 0;
-                    }
-                }
-                log("tuning: the player's %s (collection %08X): %zu values tuned", clsName(cls), collection, gSaved.size() - before);
+                uint32_t key = guest::load32(c + 16);
+                if (key && find(transmission, key)) car = key;
             }
-            else if (gPlayerParts.count(collection))
-                log("tuning: another car shares the player's %s (collection %08X)", clsName(cls), collection);
+            if (!car) log("tuning: race loading, but the player's car model was not found (record %08X)", collection);
+            else
+            {
+                struct { const char* cls; Cls kind; } parts[] = {
+                    { "engine", Cls::Engine }, { "induction", Cls::Induction }, { "transmission", Cls::Transmission },
+                    { "chassis", Cls::Chassis }, { "brakes", Cls::Brakes }, { "tires", Cls::Tires }, { "nos", Cls::Nos } };
+                std::string done;
+                for (auto& part : parts)
+                {
+                    uint32_t c = find(attribKey(part.cls), car);
+                    if (!c) continue;
+                    Lookup look{ ctx, base, c };
+                    if (classify(look) != part.kind) continue;
+                    size_t before = gSaved.size();
+                    Editor e{ gSaved };
+                    applyLocked(part.kind, look, e);
+                    char b[48];
+                    std::snprintf(b, sizeof b, " %s(%zu)", part.cls, gSaved.size() - before);
+                    done += b;
+                }
+                gCarKey = car;
+                log("tuning: race loading, player's car model %08X:%s", car, done.c_str());
+            }
+            ctx = saved;
         }
     }
     __imp__sub_821914C8(ctx, base);
@@ -623,80 +560,4 @@ namespace
     } gPoker;
 }
 
-// NFSC_TUNING_FIND=seconds: at that time, search guest memory for copies of the player's final drive and
-// 1st-3rd gear ratios (to find where the drivetrain keeps them), log them, and 5 s later triple every copy
-// of the final drive but the part's own (to see which one the car uses).
-#if defined(_WIN32)
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-namespace
-{
-    struct Finder
-    {
-        Finder()
-        {
-            const char* e = std::getenv("NFSC_TUNING_FIND");
-            if (!e) return;
-            int at = std::atoi(e);
-            std::thread([at] {
-                std::this_thread::sleep_for(std::chrono::seconds(at));
-                using namespace nfsc::tuning;
-                uint32_t finalWord, gears[3], own;
-                {
-                    std::lock_guard l(gLock);
-                    finalWord = gFindFinalValue;
-                    own = gFindFinal;
-                    std::memcpy(gears, gFindGears, sizeof gears);
-                }
-                nfsc::log("tuning find: final %08X (at %08X), gears %08X %08X %08X", finalWord, own, gears[0], gears[1], gears[2]);
-                if (!finalWord || !gears[0]) return;
-                uint32_t bf = __builtin_bswap32(finalWord), b0 = __builtin_bswap32(gears[0]), b1 = __builtin_bswap32(gears[1]),
-                         b2 = __builtin_bswap32(gears[2]);
-                std::vector<uint32_t> finals;
-                int gearHits = 0;
-                uint8_t* base = nfsc::guest::base();
-                for (uint64_t a = 0x40000000; a < 0x100000000ull;)
-                {
-                    MEMORY_BASIC_INFORMATION mi{};
-                    if (!VirtualQuery(base + a, &mi, sizeof mi)) break;
-                    uint64_t start = uint64_t(reinterpret_cast<uint8_t*>(mi.BaseAddress) - base);
-                    uint64_t end = start + mi.RegionSize;
-                    bool readable = mi.State == MEM_COMMIT && !(mi.Protect & (PAGE_NOACCESS | PAGE_GUARD)) &&
-                                    (mi.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_WRITECOPY));
-                    if (readable)
-                    {
-                        const uint32_t* w = reinterpret_cast<const uint32_t*>(base + start);
-                        size_t n = size_t((end - start) / 4);
-                        for (size_t i = 0; i < n; i++)
-                        {
-                            uint32_t guestAddr = uint32_t(start + i * 4);
-                            if (w[i] == bf && finals.size() < 200) finals.push_back(guestAddr);
-                            if (i + 2 < n && w[i] == b0 && w[i + 1] == b1 && w[i + 2] == b2 && gearHits++ < 40)
-                                nfsc::log("tuning find: gears 1-3 at %08X", guestAddr);
-                        }
-                    }
-                    a = end > a ? end : a + 0x10000;
-                }
-                std::string list;
-                for (uint32_t f : finals) { char b[12]; std::snprintf(b, sizeof b, " %08X", f); list += b; }
-                nfsc::log("tuning find: %zu copies of the final drive:%s", finals.size(), list.c_str());
-                std::this_thread::sleep_for(std::chrono::seconds(5));
-                int changed = 0;
-                for (uint32_t f : finals)
-                {
-                    if (f == own || nfsc::guest::load32(f) != finalWord) continue;
-                    float v;
-                    std::memcpy(&v, &finalWord, 4);
-                    v *= 3;
-                    uint32_t nw;
-                    std::memcpy(&nw, &v, 4);
-                    nfsc::guest::store32(f, nw);
-                    changed++;
-                }
-                nfsc::log("tuning find: tripled %d copies of the final drive", changed);
-            }).detach();
-        }
-    } gFinder;
-}
-#endif
+
