@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
+#include <cctype>
 #include <cstring>
 #include <string>
 #include <thread>
@@ -424,6 +425,123 @@ namespace nfsc::netplay
 #if defined(_WIN32)
         // Asks the router to forward this UDP port to this PC (UPnP, through Windows' own UPnP support), so
         // a host needs no manual port forwarding. Routers with UPnP turned off say no; then forward it by hand.
+        // The same through the UPnP protocol directly (SSDP discovery, the router's description, a SOAP
+        // AddPortMapping), for when Windows' UPnP service finds nothing.
+        std::string httpRequest(const std::string& host, uint16_t port, const std::string& request)
+        {
+            SOCKET t = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+            DWORD timeout = 3000;
+            setsockopt(t, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof timeout);
+            sockaddr_in to{};
+            to.sin_family = AF_INET;
+            to.sin_port = htons(port);
+            inet_pton(AF_INET, host.c_str(), &to.sin_addr);
+            std::string reply;
+            if (connect(t, reinterpret_cast<sockaddr*>(&to), sizeof to) == 0)
+            {
+                ::send(t, request.data(), int(request.size()), 0);
+                char buf[4096];
+                int n;
+                while ((n = recv(t, buf, sizeof buf, 0)) > 0) reply.append(buf, n);
+            }
+            closesocket(t);
+            return reply;
+        }
+
+        bool openUpnpDirect(uint16_t port, const char* local)
+        {
+            SOCKET u = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+            DWORD timeout = 1000;
+            setsockopt(u, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof timeout);
+            sockaddr_in group{};
+            group.sin_family = AF_INET;
+            group.sin_port = htons(1900);
+            inet_pton(AF_INET, "239.255.255.250", &group.sin_addr);
+            const char* targets[] = { "urn:schemas-upnp-org:device:InternetGatewayDevice:1",
+                "urn:schemas-upnp-org:device:InternetGatewayDevice:2", "urn:schemas-upnp-org:service:WANIPConnection:1" };
+            std::vector<std::string> locations;
+            for (int round = 0; round < 3 && locations.empty(); round++)
+            {
+                for (const char* st : targets)
+                {
+                    std::string m = std::string("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: ") +
+                        st + "\r\n\r\n";
+                    sendto(u, m.data(), int(m.size()), 0, reinterpret_cast<sockaddr*>(&group), sizeof group);
+                }
+                auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+                while (std::chrono::steady_clock::now() < until)
+                {
+                    char buf[2048];
+                    int n = recv(u, buf, sizeof buf - 1, 0);
+                    if (n <= 0) continue;
+                    buf[n] = 0;
+                    std::string r = buf;
+                    std::string lower = r;
+                    for (auto& c : lower) c = char(std::tolower(uint8_t(c)));
+                    size_t at = lower.find("location:");
+                    if (at == std::string::npos) continue;
+                    size_t start = r.find_first_not_of(' ', at + 9), end = r.find("\r\n", at);
+                    std::string loc = r.substr(start, end - start);
+                    if (std::find(locations.begin(), locations.end(), loc) == locations.end()) locations.push_back(loc);
+                }
+            }
+            closesocket(u);
+            if (locations.empty())
+            {
+                nfsc::log("netplay: UPnP: no router answered the search (UPnP is probably off in the router)");
+                return false;
+            }
+            for (auto& loc : locations)
+            {
+                // http://host:port/path
+                if (loc.rfind("http://", 0) != 0) continue;
+                std::string rest = loc.substr(7);
+                size_t slash = rest.find('/');
+                std::string hostPort = rest.substr(0, slash), path = slash == std::string::npos ? "/" : rest.substr(slash);
+                size_t colon = hostPort.find(':');
+                std::string host = hostPort.substr(0, colon);
+                uint16_t hport = colon == std::string::npos ? 80 : uint16_t(std::atoi(hostPort.substr(colon + 1).c_str()));
+                std::string desc = httpRequest(host, hport, "GET " + path + " HTTP/1.0\r\nHost: " + hostPort + "\r\n\r\n");
+                const char* services[] = { "urn:schemas-upnp-org:service:WANIPConnection:2", "urn:schemas-upnp-org:service:WANIPConnection:1",
+                    "urn:schemas-upnp-org:service:WANPPPConnection:1" };
+                for (const char* service : services)
+                {
+                    size_t at = desc.find(service);
+                    if (at == std::string::npos) continue;
+                    size_t c0 = desc.find("<controlURL>", at), c1 = desc.find("</controlURL>", at);
+                    if (c0 == std::string::npos || c1 == std::string::npos) continue;
+                    std::string control = desc.substr(c0 + 12, c1 - c0 - 12);
+                    if (control.rfind("http://", 0) == 0)
+                    {
+                        std::string r = control.substr(7);
+                        size_t sl = r.find('/');
+                        control = sl == std::string::npos ? "/" : r.substr(sl);
+                    }
+                    if (control.empty() || control[0] != '/') control = "/" + control;
+                    char body[1024];
+                    std::snprintf(body, sizeof body,
+                        "<?xml version=\"1.0\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" "
+                        "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:AddPortMapping xmlns:u=\"%s\">"
+                        "<NewRemoteHost></NewRemoteHost><NewExternalPort>%u</NewExternalPort><NewProtocol>UDP</NewProtocol>"
+                        "<NewInternalPort>%u</NewInternalPort><NewInternalClient>%s</NewInternalClient><NewEnabled>1</NewEnabled>"
+                        "<NewPortMappingDescription>NFS Carbon netplay</NewPortMappingDescription><NewLeaseDuration>0</NewLeaseDuration>"
+                        "</u:AddPortMapping></s:Body></s:Envelope>", service, unsigned(port), unsigned(port), local);
+                    std::string req = "POST " + control + " HTTP/1.0\r\nHost: " + hostPort +
+                        "\r\nContent-Type: text/xml; charset=\"utf-8\"\r\nSOAPAction: \"" + service + "#AddPortMapping\"\r\nContent-Length: " +
+                        std::to_string(std::strlen(body)) + "\r\n\r\n" + body;
+                    std::string reply = httpRequest(host, hport, req);
+                    if (reply.find(" 200") != std::string::npos && reply.find(" 200") < 16)
+                    {
+                        nfsc::log("netplay: UPnP: the router now forwards UDP port %u to this PC", unsigned(port));
+                        return true;
+                    }
+                    nfsc::log("netplay: UPnP: the router refused the port (%s)", reply.substr(0, reply.find("\r\n")).c_str());
+                }
+            }
+            nfsc::log("netplay: UPnP: the router answered but offered no port forwarding");
+            return false;
+        }
+
         void openUpnp(uint16_t port)
         {
             // This PC's address on the home network: the one a socket would use to reach the internet.
@@ -458,7 +576,9 @@ namespace nfsc::netplay
             }
             if (!maps)
             {
-                nfsc::log("netplay: UPnP: the router didn't answer (UPnP may be off); forward UDP port %u by hand", unsigned(port));
+                nfsc::log("netplay: UPnP: Windows' UPnP service found no router; asking the router directly");
+                if (!openUpnpDirect(port, local))
+                    nfsc::log("netplay: UPnP didn't work: turn UPnP on in the router, or forward UDP port %u by hand", unsigned(port));
                 if (nat) nat->Release();
                 CoUninitialize();
                 return;
