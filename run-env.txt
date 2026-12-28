@@ -1,9 +1,9 @@
 NFSC_MEM_DEBUG=0
 NFSC_GPU_DEBUG=0
-NFSC_RUN_SECONDS=336
+NFSC_RUN_SECONDS=420
+NFSC_AUTO_INPUT=start@60,start@75,start@120,a@150,a@175,right@195,a@200,a@225,a@232,gas@250+12,steerright@253+2,gas@263+12,steerleft@266+2,gas@276+12,steerright@279+2,gas@289+12,steerleft@292+2,a@301,gas@302+12,steerright@305+2,gas@315+12,steerleft@318+2,gas@328+12,steerright@331+2,gas@341+12,steerleft@344+2,a@353,gas@354+12,steerright@357+2,gas@367+12,steerleft@370+2,gas@380+12,steerright@383+2,gas@393+12,steerleft@396+2,a@405
 NFSC_ISO=C:\Users\thetr\Downloads\Need for Speed - Carbon (USA) (En,Es)\Need for Speed - Carbon (USA) (En,Es).iso
 NFSC_IMPORT_STATS=1
+NFSC_SHOT_TIMES=300,340,380
 NFSC_LOCK_LOG_MS=10
-NFSC_AUTO_INPUT=start@60,start@75,start@120,down@165,down@170,right@178,right@186,right@194,a@205,a@215,a@225,a@235,a@245,a@255,a@265,gas@272+62
-NFSC_SHOT_TIMES=286,290,294,298,302
 NFSC_NET_TRACE=1
