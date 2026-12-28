@@ -23,7 +23,10 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <windows.h>
+#pragma comment(lib, "ws2_32.lib")
 #endif
 
 namespace
@@ -221,6 +224,7 @@ namespace
 namespace nfsc::netplay
 {
     std::atomic<uint32_t> gPlayerBody{ 0 };
+    extern std::atomic<uint32_t> gPuppetBody;
 
     namespace
     {
@@ -306,8 +310,160 @@ PPC_FUNC(sub_82253440)
     }
     (void)fresh;
     if (player) gPlayerBody = body;
+    else
+    {
+        // A traffic car (loaded through 82118128): the first one shows the other copy's car.
+        uint32_t f = sp;
+        for (int i = 0; i < 20 && f >= 0x70000000 && f < 0x7E000000; i++)
+        {
+            uint32_t next = nfsc::guest::load32(f);
+            if (next <= f || next >= 0x7E000000) break;
+            if (nfsc::guest::load32(next - 8) == 0x82118128)
+            {
+                if (!gPuppetBody.load()) gPuppetBody = body;
+                break;
+            }
+            f = next;
+        }
+    }
     static int logged = 0;
     if (traced && logged++ < 40)
         nfsc::log("netplay: body %08X made from %08X%s%s; stack %s", body, lr, chain.empty() ? "" : " (car)", player ? ", the player's" : "",
             nfsc::guest::Backtrace(sp, 16).c_str());
+}
+
+// Sending the player's car to another copy and showing theirs (first test version).
+// NFSC_NET_PORT=<udp port> to listen on, NFSC_NET_PEER=<ip:port> to send to. About 30 times a second the
+// player's car (rotation rows + position, 64 bytes, and velocity, 16 bytes, as the guest stores them) goes to
+// the peer. The other copy shows it by taking over one traffic car: each frame, after the game copies the
+// simulation's matrix into that car's body (sub_82266A80), the received matrix and velocity are written over
+// both the body and the simulation's matrix.
+
+namespace nfsc::netplay
+{
+    std::atomic<uint32_t> gPuppetBody{ 0 };
+    std::vector<uint32_t> gTrafficBodies;
+    std::mutex gStateLock;
+
+    namespace
+    {
+        struct Packet
+        {
+            char magic[4];
+            uint32_t seq;
+            uint8_t matrix[64];
+            uint8_t velocity[16];
+        };
+        Packet gRemote{};
+        bool gHaveRemote = false;
+        std::chrono::steady_clock::time_point gRemoteAt;
+#if defined(_WIN32)
+        SOCKET gSocket = INVALID_SOCKET;
+        sockaddr_in gPeer{};
+#endif
+        bool gNetOn = false;
+
+        void receive()
+        {
+#if defined(_WIN32)
+            int logged = 0;
+            for (;;)
+            {
+                Packet p;
+                int n = recv(gSocket, reinterpret_cast<char*>(&p), sizeof p, 0);
+                if (n != int(sizeof p) || std::memcmp(p.magic, "NFSN", 4)) continue;
+                std::lock_guard l(gStateLock);
+                if (!gHaveRemote) nfsc::log("netplay: first car state from the other copy");
+                gRemote = p;
+                gHaveRemote = true;
+                gRemoteAt = std::chrono::steady_clock::now();
+                if (++logged % 150 == 0)
+                {
+                    float x, y;
+                    uint32_t raw;
+                    std::memcpy(&raw, p.matrix + 48, 4);
+                    raw = ntohl(raw);
+                    std::memcpy(&x, &raw, 4);
+                    std::memcpy(&raw, p.matrix + 52, 4);
+                    raw = ntohl(raw);
+                    std::memcpy(&y, &raw, 4);
+                    nfsc::log("netplay: other car at (%.1f %.1f), puppet body %08X", x, y, gPuppetBody.load());
+                }
+            }
+#endif
+        }
+
+        bool startNet()
+        {
+#if defined(_WIN32)
+            const char* port = std::getenv("NFSC_NET_PORT");
+            const char* peer = std::getenv("NFSC_NET_PEER");
+            if (!port || !*port || !peer || !*peer) return false;
+            WSADATA wsa;
+            WSAStartup(MAKEWORD(2, 2), &wsa);
+            gSocket = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+            sockaddr_in me{};
+            me.sin_family = AF_INET;
+            me.sin_port = htons(uint16_t(std::atoi(port)));
+            me.sin_addr.s_addr = htonl(INADDR_ANY);
+            if (bind(gSocket, reinterpret_cast<sockaddr*>(&me), sizeof me) != 0)
+            {
+                nfsc::log("netplay: can't listen on UDP port %s", port);
+                return false;
+            }
+            std::string p = peer;
+            size_t colon = p.rfind(':');
+            gPeer.sin_family = AF_INET;
+            gPeer.sin_port = htons(uint16_t(std::atoi(p.substr(colon + 1).c_str())));
+            inet_pton(AF_INET, p.substr(0, colon).c_str(), &gPeer.sin_addr);
+            std::thread(receive).detach();
+            nfsc::log("netplay: listening on UDP %s, sending to %s", port, peer);
+            return true;
+#else
+            return false;
+#endif
+        }
+
+        void send(uint32_t body)
+        {
+#if defined(_WIN32)
+            static uint32_t seq = 0;
+            static auto last = std::chrono::steady_clock::now();
+            auto now = std::chrono::steady_clock::now();
+            if (now - last < std::chrono::milliseconds(33)) return;
+            last = now;
+            Packet p;
+            std::memcpy(p.magic, "NFSN", 4);
+            p.seq = ++seq;
+            std::memcpy(p.matrix, guest::base() + body + 0x10, 64);
+            std::memcpy(p.velocity, guest::base() + body + 0x50, 16);
+            sendto(gSocket, reinterpret_cast<const char*>(&p), sizeof p, 0, reinterpret_cast<sockaddr*>(&gPeer), sizeof gPeer);
+#endif
+        }
+    }
+}
+
+extern "C" PPC_FUNC(__imp__sub_82266A80);
+// Per frame and car: copies the simulation's matrix (this+40) into the car's body (this+32, at +0x10).
+PPC_FUNC(sub_82266A80)
+{
+    using namespace nfsc::netplay;
+    uint32_t self = ctx.r3.u32;
+    __imp__sub_82266A80(ctx, base);
+    static const bool on = [] { gNetOn = startNet(); return gNetOn; }();
+    if (!on) return;
+    nfsc::guest::setBase(base);
+    uint32_t body = nfsc::guest::load32(self + 32);
+    if (body && body == gPlayerBody.load())
+    {
+        send(body);
+        return;
+    }
+    if (!body || body != gPuppetBody.load()) return;
+    std::lock_guard l(gStateLock);
+    if (!gHaveRemote || std::chrono::steady_clock::now() - gRemoteAt > std::chrono::seconds(2)) return;
+    std::memcpy(nfsc::guest::base() + body + 0x10, gRemote.matrix, 64);
+    std::memcpy(nfsc::guest::base() + body + 0x50, gRemote.velocity, 16);
+    uint32_t sim = nfsc::guest::load32(self + 40);
+    if (sim) std::memcpy(nfsc::guest::base() + sim, gRemote.matrix, 64);
 }
