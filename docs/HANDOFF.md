@@ -368,8 +368,13 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
 - Real positions verified too (2026-12-28 14:40): friend copy parked at the start, the other copy driving
   straight ahead; the friend's screenshots show the other car start on top of it, drive off ahead, and
   stop ~40 m away where the other copy hit something (its log: 326 -> 315 -> 286).
-- Next: choose a puppet car that's sure to stay loaded (or make one), smooth between
-  updates, stop it from being driven by its AI; names over cars.
+- Between updates the other car is carried along its velocity (dead reckoning, up to 0.5 s); if the game
+  stops updating the borrowed traffic body for 1 s, the next traffic body updated takes over (logged as
+  "the other player's car now uses traffic body ..."). Verified again with two copies (no crash; the
+  friend's view follows the other copy 326 -> 321 -> 295 -> 286).
+- Next: a car that's sure to stay loaded (or make one: traffic far from the local player may be culled),
+  the other player's own car model instead of a traffic car, stop its AI, names over cars, connecting over
+  the internet (a relay or direct with port forwarding), more than two players.
 
 
 ## Tuning (works, only the player's car, 2026-12-28)
