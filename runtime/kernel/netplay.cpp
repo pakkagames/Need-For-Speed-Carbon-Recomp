@@ -215,9 +215,9 @@ namespace
     } gStart;
 }
 
-// The player's car body. Rigid bodies are made by sub_82253440 (r3 = the body) while the cars are made; as
-// with the tuning (tuning.cpp), the first one made through each car-making call chain after a load is the
-// player's: through 82480034 in a race, 8211D028 for the car you drive in free roam.
+// The player's car body. Rigid bodies are made by sub_82253440 (r3 = the body) when the cars are loaded.
+// Body layout: +0x10 rotation (3 rows of 16 bytes, z up), +0x40 position (x, y, z, 1; metres), +0x50 velocity
+// (m/s).
 namespace nfsc::netplay
 {
     std::atomic<uint32_t> gPlayerBody{ 0 };
@@ -290,8 +290,21 @@ PPC_FUNC(sub_82253440)
     if (fresh) seen.clear();
     last = now;
     std::vector<uint32_t> chain = carChain(sp);
-    // For now: the first body made after a quiet spell (the player's car is made first).
-    bool player = fresh;
+    // The player's car is loaded through 825330C0 in a race and 8211D028 in free roam (opponents through
+    // 823BCEA4, traffic through 82118128/82124D9C).
+    bool player = false;
+    {
+        uint32_t f = sp;
+        for (int i = 0; i < 20 && f >= 0x70000000 && f < 0x7E000000; i++)
+        {
+            uint32_t next = nfsc::guest::load32(f);
+            if (next <= f || next >= 0x7E000000) break;
+            uint32_t ra = nfsc::guest::load32(next - 8);
+            if (ra == 0x825330C0 || ra == 0x8211D028) { player = true; break; }
+            f = next;
+        }
+    }
+    (void)fresh;
     if (player) gPlayerBody = body;
     static int logged = 0;
     if (traced && logged++ < 40)
