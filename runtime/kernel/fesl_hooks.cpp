@@ -10,6 +10,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <atomic>
+#include <chrono>
 #include <mutex>
 #include <set>
 
@@ -539,6 +541,35 @@ PPC_FUNC(sub_821914C8)
     __imp__sub_821914C8(ctx, base);
     static const bool scan = [] { const char* e = std::getenv("NFSC_TUNING_SCAN"); return e && *e == '1'; }();
     if (!scan || !collection) return;
+    {
+        // NFSC_TUNING_LOG_AFTER=seconds: from then on, log every instance that gets a physics collection, with
+        // the code that asked (to tell the player's car from the others).
+        static const int after = [] { const char* e = std::getenv("NFSC_TUNING_LOG_AFTER"); return e ? std::atoi(e) : -1; }();
+        static const auto start = std::chrono::steady_clock::now();
+        static std::atomic<int> count{0};
+        if (after >= 0 && std::chrono::steady_clock::now() - start > std::chrono::seconds(after) && count < 400)
+        {
+            const char* cls = nullptr;
+            PPCContext saved = ctx;
+            const AttrName* tests[] = {&kAttrNames[0], &kAttrNames[9], &kAttrNames[16], &kAttrNames[23], &kAttrNames[29],
+                &kAttrNames[38], &kAttrNames[49], &kAttrNames[52]};
+            const char* names[] = {"transmission", "engine", "induction", "nos", "tires", "chassis", "brakes", "mass"};
+            for (int i = 0; i < 8 && !cls; i++)
+            {
+                ctx.r3.u64 = collection; ctx.r4.u64 = tests[i]->key; ctx.r5.u64 = 0;
+                __imp__sub_8218D560(ctx, base);
+                if (ctx.r3.u32) cls = names[i];
+            }
+            uint32_t lr = uint32_t(saved.lr);
+            ctx = saved;
+            if (cls)
+            {
+                count++;
+                nfsc::log("tuning: instance %08X gets %s collection %08X (layout %08X) from %08X", saved.r3.u32, cls,
+                    collection, nfsc::guest::load32(collection + 24), lr);
+            }
+        }
+    }
     static std::mutex lock;
     static std::set<uint32_t> seen;
     static int logged = 0;
