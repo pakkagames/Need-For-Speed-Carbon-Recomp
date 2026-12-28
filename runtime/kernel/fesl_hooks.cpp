@@ -10,6 +10,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
+#include <thread>
 #include <atomic>
 #include <chrono>
 #include <mutex>
@@ -562,6 +564,35 @@ PPC_FUNC(sub_821914C8)
             }
             uint32_t lr = uint32_t(saved.lr);
             ctx = saved;
+            if (cls && std::strcmp(cls, "engine") == 0)
+            {
+                // NFSC_TUNING_TEST_AT=seconds: the first engine set up after NFSC_TUNING_LOG_AFTER (the player's
+                // car, if it is built first) loses all its torque at that time; if the car slows down while the
+                // gas is held, edits to the values apply while driving, and the first car is the player's.
+                static bool armed = false;
+                const char* e = std::getenv("NFSC_TUNING_TEST_AT");
+                if (!armed && e)
+                {
+                    armed = true;
+                    std::vector<uint32_t> points;
+                    for (uint32_t i = 0; i < 32; i++)
+                    {
+                        ctx.r3.u64 = collection; ctx.r4.u64 = kAttrNames[9].key; ctx.r5.u64 = i;
+                        __imp__sub_8218D560(ctx, base);
+                        if (!ctx.r3.u32) break;
+                        points.push_back(ctx.r3.u32);
+                    }
+                    ctx = saved;
+                    int at = std::atoi(e);
+                    nfsc::log("tuning: test will zero %zu torque points of engine collection %08X at %d s", points.size(),
+                        collection, at);
+                    std::thread([points, at] {
+                        std::this_thread::sleep_until(start + std::chrono::seconds(at));
+                        for (uint32_t p : points) nfsc::guest::store32(p, 0);
+                        nfsc::log("tuning: test zeroed the torque");
+                    }).detach();
+                }
+            }
             if (cls)
             {
                 count++;
