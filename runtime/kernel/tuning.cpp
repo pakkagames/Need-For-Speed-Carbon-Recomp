@@ -492,3 +492,40 @@ PPC_FUNC(sub_821914C8)
     }
     __imp__sub_821914C8(ctx, base);
 }
+
+// NFSC_POKE="hexaddr=float@seconds,...": write a float into guest memory at a time (tests).
+namespace
+{
+    struct Poker
+    {
+        Poker()
+        {
+            const char* e = std::getenv("NFSC_POKE");
+            if (!e) return;
+            std::string s = e;
+            std::thread([s] {
+                auto start = std::chrono::steady_clock::now();
+                size_t at = 0;
+                while (at < s.size())
+                {
+                    size_t end = s.find(',', at);
+                    if (end == std::string::npos) end = s.size();
+                    std::string item = s.substr(at, end - at);
+                    at = end + 1;
+                    size_t eq = item.find('='), when = item.find('@');
+                    if (eq == std::string::npos || when == std::string::npos) continue;
+                    uint32_t address = uint32_t(std::strtoul(item.c_str(), nullptr, 16));
+                    float value = float(std::atof(item.c_str() + eq + 1));
+                    std::this_thread::sleep_until(start + std::chrono::milliseconds(int(std::atof(item.c_str() + when + 1) * 1000)));
+                    uint32_t w;
+                    std::memcpy(&w, &value, 4);
+                    float old;
+                    uint32_t ow = nfsc::guest::load32(address);
+                    std::memcpy(&old, &ow, 4);
+                    nfsc::guest::store32(address, w);
+                    nfsc::log("poke: guest %08X: %g -> %g", address, old, value);
+                }
+            }).detach();
+        }
+    } gPoker;
+}
