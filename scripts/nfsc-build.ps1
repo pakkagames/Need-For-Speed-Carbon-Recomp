@@ -237,6 +237,27 @@ try {
         }
     }
 
+    # NFSC_NET_DIAG=1: note the network setup netplay depends on (read only): the network profile (Public
+    # blocks discovery), firewall rules for nfsc.exe, IPv4 addresses, the SSDP service.
+    if ($env:NFSC_NET_DIAG -eq "1") {
+        $diag = Join-Path $Logs "nfsc-net-diag.txt"
+        try {
+            "== Network profiles" | Out-File $diag
+            Get-NetConnectionProfile | Format-Table Name, InterfaceAlias, NetworkCategory, IPv4Connectivity -AutoSize | Out-String | Out-File $diag -Append
+            "== IPv4 addresses" | Out-File $diag -Append
+            Get-NetIPAddress -AddressFamily IPv4 | Format-Table InterfaceAlias, IPAddress, PrefixOrigin -AutoSize | Out-String | Out-File $diag -Append
+            "== Firewall rules for nfsc.exe" | Out-File $diag -Append
+            Get-NetFirewallApplicationFilter | Where-Object { $_.Program -like "*nfsc*" } | ForEach-Object {
+                $r = $_ | Get-NetFirewallRule
+                "{0} | {1} | {2} | {3} | {4}" -f $r.DisplayName, $r.Direction, $r.Action, $r.Enabled, $r.Profile
+            } | Out-File $diag -Append
+            "== Firewall profiles" | Out-File $diag -Append
+            Get-NetFirewallProfile | Format-Table Name, Enabled, DefaultInboundAction -AutoSize | Out-String | Out-File $diag -Append
+            "== SSDP and UPnP services" | Out-File $diag -Append
+            Get-Service SSDPSRV, upnphost -ErrorAction SilentlyContinue | Format-Table Name, Status, StartType -AutoSize | Out-String | Out-File $diag -Append
+        } catch { "diag failed: $_" | Out-File $diag -Append }
+    }
+
     # ---- 6. Run ----
     Step "6/6 Running nfsc.exe (90 s, or NFSC_RUN_SECONDS from run-env.txt)"
     $env:NFSC_GAME_DIR = $GameDir

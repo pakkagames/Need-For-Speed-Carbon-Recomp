@@ -448,51 +448,103 @@ namespace nfsc::netplay
             return reply;
         }
 
-        bool openUpnpDirect(uint16_t port, const char* local)
+        bool openUpnpDirect(uint16_t port, const char* /*local*/)
         {
-            SOCKET u = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-            DWORD timeout = 1000;
-            setsockopt(u, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&timeout), sizeof timeout);
+            // Search from every IPv4 address this PC has: with VPN or virtual adapters (Hyper-V, WSL, Tailscale)
+            // the default multicast interface may not be the home network.
+            std::vector<std::string> mine;
+            {
+                char name[256] = {};
+                gethostname(name, sizeof name);
+                addrinfo hints{}, *res = nullptr;
+                hints.ai_family = AF_INET;
+                if (getaddrinfo(name, nullptr, &hints, &res) == 0)
+                {
+                    for (addrinfo* a = res; a; a = a->ai_next)
+                    {
+                        char ip[64];
+                        inet_ntop(AF_INET, &reinterpret_cast<sockaddr_in*>(a->ai_addr)->sin_addr, ip, sizeof ip);
+                        if (std::find(mine.begin(), mine.end(), ip) == mine.end()) mine.push_back(ip);
+                    }
+                    freeaddrinfo(res);
+                }
+            }
+            std::string list;
+            for (auto& m : mine) list += " " + m;
+            nfsc::log("netplay: UPnP: searching from%s", list.c_str());
+            struct Probe { SOCKET s; std::string ip; };
+            std::vector<Probe> probes;
+            for (auto& ip : mine)
+            {
+                SOCKET u = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+                sockaddr_in me{};
+                me.sin_family = AF_INET;
+                inet_pton(AF_INET, ip.c_str(), &me.sin_addr);
+                if (bind(u, reinterpret_cast<sockaddr*>(&me), sizeof me) != 0) { closesocket(u); continue; }
+                in_addr ifaddr = me.sin_addr;
+                setsockopt(u, IPPROTO_IP, IP_MULTICAST_IF, reinterpret_cast<const char*>(&ifaddr), sizeof ifaddr);
+                DWORD ttl = 2;
+                setsockopt(u, IPPROTO_IP, IP_MULTICAST_TTL, reinterpret_cast<const char*>(&ttl), sizeof ttl);
+                probes.push_back({ u, ip });
+            }
             sockaddr_in group{};
             group.sin_family = AF_INET;
             group.sin_port = htons(1900);
             inet_pton(AF_INET, "239.255.255.250", &group.sin_addr);
             const char* targets[] = { "urn:schemas-upnp-org:device:InternetGatewayDevice:1",
-                "urn:schemas-upnp-org:device:InternetGatewayDevice:2", "urn:schemas-upnp-org:service:WANIPConnection:1" };
-            std::vector<std::string> locations;
+                "urn:schemas-upnp-org:device:InternetGatewayDevice:2", "urn:schemas-upnp-org:service:WANIPConnection:1",
+                "ssdp:all" };
+            std::vector<std::pair<std::string, std::string>> locations;  // (location, our address on that network)
             for (int round = 0; round < 3 && locations.empty(); round++)
             {
-                for (const char* st : targets)
-                {
-                    std::string m = std::string("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: ") +
-                        st + "\r\n\r\n";
-                    sendto(u, m.data(), int(m.size()), 0, reinterpret_cast<sockaddr*>(&group), sizeof group);
-                }
+                for (auto& p : probes)
+                    for (const char* st : targets)
+                    {
+                        std::string m = std::string("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: ") +
+                            st + "\r\n\r\n";
+                        sendto(p.s, m.data(), int(m.size()), 0, reinterpret_cast<sockaddr*>(&group), sizeof group);
+                    }
                 auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
                 while (std::chrono::steady_clock::now() < until)
                 {
-                    char buf[2048];
-                    int n = recv(u, buf, sizeof buf - 1, 0);
-                    if (n <= 0) continue;
-                    buf[n] = 0;
-                    std::string r = buf;
-                    std::string lower = r;
-                    for (auto& c : lower) c = char(std::tolower(uint8_t(c)));
-                    size_t at = lower.find("location:");
-                    if (at == std::string::npos) continue;
-                    size_t start = r.find_first_not_of(' ', at + 9), end = r.find("\r\n", at);
-                    std::string loc = r.substr(start, end - start);
-                    if (std::find(locations.begin(), locations.end(), loc) == locations.end()) locations.push_back(loc);
+                    fd_set set;
+                    FD_ZERO(&set);
+                    for (auto& p : probes) FD_SET(p.s, &set);
+                    timeval tv{ 0, 200000 };
+                    if (select(0, &set, nullptr, nullptr, &tv) <= 0) continue;
+                    for (auto& p : probes)
+                    {
+                        if (!FD_ISSET(p.s, &set)) continue;
+                        char buf[2048];
+                        int n = recv(p.s, buf, sizeof buf - 1, 0);
+                        if (n <= 0) continue;
+                        buf[n] = 0;
+                        std::string r = buf, lower = r;
+                        for (auto& c : lower) c = char(std::tolower(uint8_t(c)));
+                        // Only gateways (devices that offer port forwarding) are of use.
+                        if (lower.find("internetgatewaydevice") == std::string::npos && lower.find("wanipconnection") == std::string::npos &&
+                            lower.find("wanpppconnection") == std::string::npos)
+                            continue;
+                        size_t at = lower.find("location:");
+                        if (at == std::string::npos) continue;
+                        size_t start = r.find_first_not_of(' ', at + 9), end = r.find("\r\n", at);
+                        std::string loc = r.substr(start, end - start);
+                        bool known = false;
+                        for (auto& l : locations) known |= l.first == loc;
+                        if (!known) locations.push_back({ loc, p.ip });
+                    }
                 }
             }
-            closesocket(u);
+            for (auto& p : probes) closesocket(p.s);
             if (locations.empty())
             {
-                nfsc::log("netplay: UPnP: no router answered the search (UPnP is probably off in the router)");
+                nfsc::log("netplay: UPnP: no router answered the search (a firewall may be blocking the answers)");
                 return false;
             }
-            for (auto& loc : locations)
+            for (auto& found : locations)
             {
+                const std::string& loc = found.first;
+                const char* local = found.second.c_str();
                 // http://host:port/path
                 if (loc.rfind("http://", 0) != 0) continue;
                 std::string rest = loc.substr(7);
