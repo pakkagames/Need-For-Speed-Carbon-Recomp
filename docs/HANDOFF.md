@@ -316,6 +316,18 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   what it returns and from which list, and find who calls sub_82A0FFC8 at runtime (log the vtable that holds
   it: scan the image for 0x82A0FFC8 like the CGAM scan in sub_829513A8's hook).
 
+- (2026-12-28) Method traces (runtime/kernel/online_trace.cpp, NFSC_ONLINE_TRACE=1) in the two-copy run, host
+  getting JOIN: GameManager (object B5E3B880/B5E3B884, multiple inheritance; main vtable 82038C84) is used
+  through sub_8294EEE8() (returns its interface). The join is interface slot 9 (offset 36) = sub_8299B220,
+  called by the game's online layer sub_826311E0 (82631248); then slots 11 (829947D8), 12 (8299A888) and the
+  Theater game object B5E46930 (vtable ~8203BDA4: slot 12 829DA818 sends EGAM; the CGAM builder 829DBD30 is
+  its slot 15 and is never called). sub_8299AE98 (makes a game with flag 0) is GameManager vtable entry
+  82038CCC, i.e. interface slot 11 (offset 44) if the interface vtable starts at 82038CA0: no caller of
+  sub_8294EEE8 in the game layer (ppc_recomp 259-263) or the SDK (358, 381-384, 390) uses offset 44; they use
+  4, 8, 12, 36, 52 (slot 13 = 8299A890), 72, 76. The 82A0FFC8 class (vtable around 8203F904..8203F96C,
+  82A0FFC8 at 8203F964) had no calls in either copy: its object probably isn't made. Next: find what makes
+  that class (its constructor stores the vtable address) and what calls sub_8294EEE8 + 52 when hosting.
+
 ## Tuning (works, only the player's car, 2026-12-28)
 - runtime/kernel/tuning.cpp/.h + the TUNING page in render/video_menu.cpp (F9, Back + X, or Y on the game's
   Customization > Performance page): 35 settings saved to nfsc-data/tuning.ini. NFSC_TUNING_TEST="i=v,..."

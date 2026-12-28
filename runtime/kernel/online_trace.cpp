@@ -1,12 +1,15 @@
 // Online host investigation: log the first calls of the GameManager (vtable 82038C84), Theater game
-// (vtable 8203BDA4) and 82A0FFC8-class (vtable 8203F9xx) methods. Each logs its first 4 calls.
+// (vtable 8203BDA4) and 82A0FFC8-class (vtable 8203F9xx) methods, with NFSC_ONLINE_TRACE=1. Each logs its
+// first 4 calls.
 #include "../log.h"
 #include <atomic>
+#include <cstdlib>
+static const bool gOnlineTrace = [] { const char* e = std::getenv("NFSC_ONLINE_TRACE"); return e && *e == '1'; }();
 #include <cstdint>
 #include "guest.h"
 #define NFSC_TRACE(group, slot, addr) \
     extern "C" PPC_FUNC(__imp__sub_##addr); \
-    PPC_FUNC(sub_##addr) { static std::atomic<int> n{0}; if (n++ < 4) nfsc::log("trace: %s slot %d sub_%s this %08X r4 %08X r5 %08X from %08X", group, slot, #addr, ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, uint32_t(ctx.lr)); __imp__sub_##addr(ctx, base); }
+    PPC_FUNC(sub_##addr) { static std::atomic<int> n{0}; if (gOnlineTrace && n++ < 4) nfsc::log("trace: %s slot %d sub_%s this %08X r4 %08X r5 %08X from %08X", group, slot, #addr, ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, uint32_t(ctx.lr)); __imp__sub_##addr(ctx, base); }
 NFSC_TRACE("GameManager", 0, 82997E70)
 NFSC_TRACE("GameManager", 1, 829999C8)
 NFSC_TRACE("GameManager", 2, 82999A18)
