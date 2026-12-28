@@ -513,6 +513,21 @@ PPC_FUNC(sub_821914C8)
             ctx = saved;
         }
     }
+    // NFSC_TUNING_DUMP=1: dump the header of every collection handed to an instance (first 50), to find where a
+    // collection keeps its own key and its parent's (to tell which car the player's per-race car record is).
+    if (std::getenv("NFSC_TUNING_DUMP") && collection)
+    {
+        static int n = 0;
+        static std::set<uint32_t> seen;
+        guest::setBase(base);
+        if (n < 60 && seen.insert(collection).second)
+        {
+            n++;
+            std::string w;
+            for (int i = 0; i < 12; i++) { char b[12]; std::snprintf(b, sizeof b, " %08X", guest::load32(collection + i * 4)); w += b; }
+            log("tuning dump: collection %08X from %08X:%s", collection, lr, w.c_str());
+        }
+    }
     if (instance && collection && lr >= 0x824883D0 && lr < 0x82489278)
     {
         using namespace tuning;
