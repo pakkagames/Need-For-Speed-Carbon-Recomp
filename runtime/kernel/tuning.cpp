@@ -616,3 +616,23 @@ PPC_FUNC(sub_82192B60)
     ctx = saved;
     ctx.r3.u64 = copy;
 }
+
+// NFSC_TUNING_TRAP=1: which part instances the drivetrain reads the gearing through (sub_8248B810, r3 = an
+// Attrib instance: +0 collection, +4 layout).
+extern "C" PPC_FUNC(__imp__sub_8248B810);
+PPC_FUNC(sub_8248B810)
+{
+    static const bool trap = [] { const char* e = std::getenv("NFSC_TUNING_TRAP"); return e && *e == '1'; }();
+    if (trap)
+    {
+        static std::set<uint32_t> seen;
+        nfsc::guest::setBase(base);
+        uint32_t inst = ctx.r3.u32, coll = nfsc::guest::load32(inst);
+        std::lock_guard l(nfsc::tuning::gLock);
+        if (seen.size() < 24 && seen.insert(inst).second)
+            nfsc::log("tuning: drivetrain reads instance %08X (collection %08X, layout %08X, final drive %.2f) from %08X; stack %s",
+                inst, coll, nfsc::guest::load32(inst + 4), nfsc::tuning::getf(nfsc::guest::load32(inst + 4) + 128),
+                uint32_t(ctx.lr), nfsc::guest::Backtrace(ctx.r1.u32, 8).c_str());
+    }
+    __imp__sub_8248B810(ctx, base);
+}
