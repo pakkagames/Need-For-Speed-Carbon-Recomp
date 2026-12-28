@@ -652,6 +652,7 @@ PPC_FUNC(sub_82192B60)
     last = now;
     if (record)
     {
+        if (verbose) log("tuning record: key %08X -> %08X; stack %s", key, found, guest::Backtrace(ctx.r1.u32, 9).c_str());
         if (collecting && sawPart)
         {
             collecting = false;
@@ -667,7 +668,8 @@ PPC_FUNC(sub_82192B60)
         gRefWindow = false;
         log("tuning: %zu of the player's part references use the tuned copies", gRefsSwapped);
     }
-    if (verbose) log("tuning lookup: class %08X key %08X -> %08X from %08X%s", cls, key, found, lr, collecting ? " (player)" : "");
+    if (verbose) log("tuning lookup: class %08X key %08X -> %08X from %08X%s; stack %s", cls, key, found, lr, collecting ? " (player)" : "",
+        guest::Backtrace(ctx.r1.u32, 9).c_str());
     if (!collecting) return;
     if (all) gPlayerKeys.insert(key);
     // The player's part: hand it a private copy with the tuning, made once per lookup of this race.
