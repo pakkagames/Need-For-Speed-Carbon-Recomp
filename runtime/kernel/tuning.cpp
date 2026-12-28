@@ -497,9 +497,12 @@ PPC_FUNC(sub_821914C8)
         auto now = std::chrono::steady_clock::now();
         bool newRace = now - last > std::chrono::seconds(3);
         last = now;
+        // NFSC_TUNING_EVERY=1 (test): every record, never put back, each part tuned once.
+        static const bool every = [] { const char* e = std::getenv("NFSC_TUNING_EVERY"); return e && *e == '1'; }();
+        if (every) newRace = true;
         if (newRace)
         {
-            restoreLocked();
+            if (!every) restoreLocked();
             static const uint32_t transmission = attribKey("transmission");
             PPCContext saved = ctx;
             auto find = [&](uint32_t cls, uint32_t key) {
@@ -544,6 +547,8 @@ PPC_FUNC(sub_821914C8)
                 for (uint32_t c = find(parts[i].key, key), d = 0; c && d < 4; c = guest::load32(c + 12), d++)
                 {
                     if (guest::load32(c + 16) == defaultKey) break;
+                    static std::set<uint32_t> tunedOnce;
+                    if (every && !tunedOnce.insert(c).second) continue;
                     Lookup look{ ctx, base, c };
                     if (classify(look) != parts[i].kind) break;
                     Editor e{ gSaved };
