@@ -158,6 +158,8 @@ namespace nfsc
             uintptr_t target = record->ExceptionInformation[1];
             if ((target & ~uintptr_t(0xFFF)) != gTrapPage)
                 return EXCEPTION_CONTINUE_SEARCH;
+            // (The handler reads the page itself below, so let it through first.)
+            protectTrapPage(false);
             if (target + 4 > gTrapAddress && target < gTrapAddress + 4 && gTrapReports++ < 60)
             {
                 tTrapLogged = true;
@@ -210,6 +212,9 @@ namespace nfsc
             AddVectoredExceptionHandler(1, onTrap);
             // Arm it once the game has had time to allocate the memory.
             std::thread([] {
+                // NFSC_TRAP_AFTER=seconds: arm only then (e.g. after the data has loaded).
+                if (const char* after = std::getenv("NFSC_TRAP_AFTER"))
+                    std::this_thread::sleep_for(std::chrono::seconds(std::atoi(after)));
                 // Arm as soon as the game has committed the memory (protecting reserved memory fails).
                 while (!protectTrapPage(true))
                     std::this_thread::sleep_for(std::chrono::milliseconds(2));
