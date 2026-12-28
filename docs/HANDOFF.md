@@ -372,6 +372,10 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   stops updating the borrowed traffic body for 1 s, the next traffic body updated takes over (logged as
   "the other player's car now uses traffic body ..."). Verified again with two copies (no crash; the
   friend's view follows the other copy 326 -> 321 -> 295 -> 286).
+- Joining (2026-12-28): settings from NFSC_NET_PORT / NFSC_NET_PEER or nfsc-data/netplay.ini ("port=40001",
+  "peer=host-or-ip:40001"). Port only = host: waits and answers whoever sends to it, so only the host
+  forwards the UDP port. The peer can be a host name. Verified with two copies (host log: "a friend joined
+  from 127.0.0.1:40002"; each shows the other's car).
 - Next: a car that's sure to stay loaded (or make one: traffic far from the local player may be culled),
   the other player's own car model instead of a traffic car, stop its AI, names over cars, connecting over
   the internet (a relay or direct with port forwarding), more than two players.
