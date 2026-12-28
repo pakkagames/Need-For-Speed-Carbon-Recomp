@@ -29,6 +29,10 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #pragma comment(lib, "ws2_32.lib")
+#include <natupnp.h>
+#include <oleauto.h>
+#pragma comment(lib, "ole32.lib")
+#pragma comment(lib, "oleaut32.lib")
 #endif
 
 namespace
@@ -417,14 +421,80 @@ namespace nfsc::netplay
 #endif
         }
 
+#if defined(_WIN32)
+        // Asks the router to forward this UDP port to this PC (UPnP, through Windows' own UPnP support), so
+        // a host needs no manual port forwarding. Routers with UPnP turned off say no; then forward it by hand.
+        void openUpnp(uint16_t port)
+        {
+            // This PC's address on the home network: the one a socket would use to reach the internet.
+            char local[64] = {};
+            {
+                SOCKET probe = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+                sockaddr_in to{};
+                to.sin_family = AF_INET;
+                to.sin_port = htons(53);
+                inet_pton(AF_INET, "8.8.8.8", &to.sin_addr);
+                sockaddr_in me{};
+                int len = sizeof me;
+                if (connect(probe, reinterpret_cast<sockaddr*>(&to), sizeof to) == 0 &&
+                    getsockname(probe, reinterpret_cast<sockaddr*>(&me), &len) == 0)
+                    inet_ntop(AF_INET, &me.sin_addr, local, sizeof local);
+                closesocket(probe);
+            }
+            if (!local[0])
+            {
+                nfsc::log("netplay: UPnP: no network address found");
+                return;
+            }
+            CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            IUPnPNAT* nat = nullptr;
+            IStaticPortMappingCollection* maps = nullptr;
+            HRESULT hr = CoCreateInstance(__uuidof(UPnPNAT), nullptr, CLSCTX_ALL, __uuidof(IUPnPNAT), reinterpret_cast<void**>(&nat));
+            // The router list fills in the background; give it a few tries.
+            for (int i = 0; SUCCEEDED(hr) && nat && i < 10 && !maps; i++)
+            {
+                nat->get_StaticPortMappingCollection(&maps);
+                if (!maps) std::this_thread::sleep_for(std::chrono::seconds(1));
+            }
+            if (!maps)
+            {
+                nfsc::log("netplay: UPnP: the router didn't answer (UPnP may be off); forward UDP port %u by hand", unsigned(port));
+                if (nat) nat->Release();
+                CoUninitialize();
+                return;
+            }
+            wchar_t wlocal[64];
+            std::mbstowcs(wlocal, local, 64);
+            BSTR proto = SysAllocString(L"UDP"), client = SysAllocString(wlocal), desc = SysAllocString(L"NFS Carbon netplay");
+            maps->Remove(port, proto);  // an old mapping from an earlier session
+            IStaticPortMapping* map = nullptr;
+            hr = maps->Add(port, proto, port, client, VARIANT_TRUE, desc, &map);
+            if (SUCCEEDED(hr) && map)
+            {
+                nfsc::log("netplay: UPnP: the router now forwards UDP port %u to this PC (%s)", unsigned(port), local);
+                map->Release();
+            }
+            else
+                nfsc::log("netplay: UPnP: the router refused (0x%08lX); forward UDP port %u by hand", hr, unsigned(port));
+            SysFreeString(proto);
+            SysFreeString(client);
+            SysFreeString(desc);
+            maps->Release();
+            nat->Release();
+            CoUninitialize();
+        }
+#endif
+
         bool startNet()
         {
 #if defined(_WIN32)
             // Settings: NFSC_NET_PORT / NFSC_NET_PEER, or nfsc-data/netplay.ini with "port=40001" and
             // "peer=friend.example.com:40001". With a port and no peer this copy hosts: it waits for a friend
-            // and answers whoever connects (only the host needs the UDP port forwarded).
-            std::string port, peer;
+            // and answers whoever connects (only the host needs the UDP port forwarded, which it asks the router
+            // to do by UPnP unless NFSC_NET_UPNP=0 or "upnp=0").
+            std::string port, peer, upnp = "1";
             if (const char* e = std::getenv("NFSC_NET_PORT")) port = e;
+            if (const char* e = std::getenv("NFSC_NET_UPNP")) upnp = e;
             if (const char* e = std::getenv("NFSC_NET_PEER")) peer = e;
             if (port.empty())
             {
@@ -438,6 +508,7 @@ namespace nfsc::netplay
                         while (!l.empty() && (l.back() == '\n' || l.back() == '\r' || l.back() == ' ')) l.pop_back();
                         if (l.rfind("port=", 0) == 0) port = l.substr(5);
                         if (l.rfind("peer=", 0) == 0) peer = l.substr(5);
+                        if (l.rfind("upnp=", 0) == 0) upnp = l.substr(5);
                     }
                     std::fclose(f);
                 }
@@ -459,6 +530,11 @@ namespace nfsc::netplay
             {
                 gLearnPeer = true;
                 nfsc::log("netplay: hosting on UDP port %s, waiting for a friend", port.c_str());
+                if (upnp != "0")
+                {
+                    uint16_t p = uint16_t(std::atoi(port.c_str()));
+                    std::thread([p] { openUpnp(p); }).detach();
+                }
             }
             else
             {
