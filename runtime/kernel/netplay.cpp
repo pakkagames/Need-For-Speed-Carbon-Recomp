@@ -286,11 +286,15 @@ PPC_FUNC(sub_82253440)
     }();
     std::lock_guard l(lock);
     auto now = std::chrono::steady_clock::now();
-    if (now - last > std::chrono::seconds(10)) seen.clear();
+    bool fresh = now - last > std::chrono::seconds(10);
+    if (fresh) seen.clear();
     last = now;
     std::vector<uint32_t> chain = carChain(sp);
-    bool player = !chain.empty() && seen.insert(chain).second;
+    // For now: the first body made after a quiet spell (the player's car is made first).
+    bool player = fresh;
     if (player) gPlayerBody = body;
-    if (traced)
-        nfsc::log("netplay: body %08X made from %08X%s%s", body, lr, chain.empty() ? "" : " (car)", player ? ", the player's" : "");
+    static int logged = 0;
+    if (traced && logged++ < 40)
+        nfsc::log("netplay: body %08X made from %08X%s%s; stack %s", body, lr, chain.empty() ? "" : " (car)", player ? ", the player's" : "",
+            nfsc::guest::Backtrace(sp, 16).c_str());
 }
