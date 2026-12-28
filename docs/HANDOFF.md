@@ -316,21 +316,24 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   what it returns and from which list, and find who calls sub_82A0FFC8 at runtime (log the vtable that holds
   it: scan the image for 0x82A0FFC8 like the CGAM scan in sub_829513A8's hook).
 
-## Tuning (works, 2026-12-28)
+## Tuning (works, only the player's car, 2026-12-28)
 - runtime/kernel/tuning.cpp/.h + the TUNING page in render/video_menu.cpp (F9, Back + X, or Y on the game's
   Customization > Performance page): 35 settings saved to nfsc-data/tuning.ini. NFSC_TUNING_TEST="i=v,..."
-  sets test values (and stops saving); NFSC_TUNING_LOOKUPS=1 logs the part lookups.
-- How it works: Attrib keys = lookup2(name, 0xABCDEF00); sub_82192B60(classKey, collectionKey) =
-  FindCollection; sub_8218D560(collection, key, index) = attribute pointer (follows inheritance). A
-  collection: +12 parent, +16 key, +24 layout. When a race loads, the part objects (sub_8249C000..E000:
-  engine 8249D498, transmission 8249D5D8, tires 8249CD28, chassis 8249D138, brakes 8249D370, induction
-  8249D758) look up the parts by car key: the player's car first (stock model, e.g. engine/chevelle, then its
-  upgrade level's parts), then the first pvehicle record lookup (from 82114D10), then the other cars. The hook
-  on sub_82192B60 tunes, in place, every part looked up before that first record; the values stay changed
-  until the next load (more than 20 s later) begins, since the physics reads them once the race starts.
-- Verified: final drive 300% via NFSC_TUNING_TEST -> the Chevelle tops out at ~56 mph in 5th on the limiter.
-  The other settings go through the same path but were not checked one by one.
-- Dead ends (for reference): the sub_824883D0 race-build collections and Instance::Change copies are not what
-  the physics reads; edits put back within the load have no effect; live edits mid-race have no effect.
-- Known: other cars of the same model in the race share the tuning. A car preview in the menus may tune that
-  car until the race loads.
+  sets test values (and stops saving); NFSC_TUNING_LOOKUPS=1 logs the part lookups; NFSC_TUNING_TRAP=1 logs
+  the drivetrain's transmission instances (sub_8248B810, r3 = instance) and their final drive.
+- Attrib: keys = lookup2(name, 0xABCDEF00); sub_82192B60(classKey, collectionKey) = FindCollection (calls
+  sub_82195000 = class GetCollection); sub_8218D560(collection, key, index) = attribute pointer. Collection:
+  +0 entry table (12-byte entries, often none), +4 entry count u16, +8 refcount u16, +12 parent, +16 key,
+  +20 class, +24 layout (the values; instances keep instance+4 = layout and read it directly, e.g. the
+  transmission's FINAL_GEAR at layout+128), +28 flags. RefSpec (sub_82192F40): +0 class, +4 key, +8 cache.
+- A race load: (1) all cars are loaded through the part objects (sub_8249C000..E000; part ctor e.g.
+  sub_8249D5B8 = transmission: instance +0 = FindCollection result, +4 = its layout); (2) the cars that drive
+  are made through 82480034, in two passes (via 82536A40 and 821815B4), player first in each. The physics
+  reads the pass-2 instances. The hook gives the first lookup from each distinct call chain after a load (the
+  player's) a private copy (header + entries + 8 KB of layout, in the kernel object arena, refcount pinned),
+  tuned; repeats of the chain (other cars, same model included) get the shared stock collection, which is
+  never changed.
+- Verified: final drive 300% -> the player's Chevelle tops out at ~56 mph in 5th; both drivetrain instances
+  read the copy (12.60), the other cars' instances the stock values.
+- Not checked: free roam / pursuits (a car spawned later through a call chain not seen in this load would
+  count as the player's); the other settings one by one.
