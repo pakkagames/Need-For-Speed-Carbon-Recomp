@@ -510,44 +510,52 @@ PPC_FUNC(sub_821914C8)
                 ctx = saved;
                 return r;
             };
-            // The record and its ancestors: the first key that names a transmission is the car model.
-            uint32_t car = 0;
-            for (uint32_t c = collection, depth = 0; c && depth < 8 && !car; c = guest::load32(c + 12), depth++)
+            // The record (and its first ancestors) list the parts the car uses as references: the part's class
+            // key followed by its collection key, in the layout. Tune each referenced part and what it inherits
+            // from, up to the shared "default".
+            static const uint32_t defaultKey = attribKey("default");
+            struct Part { const char* cls; Cls kind; uint32_t key; };
+            Part parts[] = {
+                { "engine", Cls::Engine, attribKey("engine") }, { "induction", Cls::Induction, attribKey("induction") },
+                { "transmission", Cls::Transmission, attribKey("transmission") }, { "chassis", Cls::Chassis, attribKey("chassis") },
+                { "brakes", Cls::Brakes, attribKey("brakes") }, { "tires", Cls::Tires, attribKey("tires") },
+                { "nos", Cls::Nos, attribKey("nos") } };
+            std::map<int, uint32_t> refs;  // part -> referenced collection key
+            for (uint32_t c = collection, d = 0; c && d < 3; c = guest::load32(c + 12), d++)
             {
-                uint32_t key = guest::load32(c + 16);
-                if (key && find(transmission, key)) car = key;
-            }
-            if (!car) log("tuning: race loading, but the player's car model was not found (record %08X)", collection);
-            else
-            {
-                struct { const char* cls; Cls kind; } parts[] = {
-                    { "engine", Cls::Engine }, { "induction", Cls::Induction }, { "transmission", Cls::Transmission },
-                    { "chassis", Cls::Chassis }, { "brakes", Cls::Brakes }, { "tires", Cls::Tires }, { "nos", Cls::Nos } };
-                std::string done;
-                static const uint32_t defaultKey = attribKey("default");
-                for (auto& part : parts)
+                uint32_t layout = guest::load32(c + 24);
+                if (!layout) continue;
+                for (uint32_t o = 0; o + 8 <= 0x400; o += 4)
                 {
-                    // The car's part and the parts it inherits from (a custom car's part from the stock model's),
-                    // up to the shared "default" one, which every car inherits from.
-                    size_t before = gSaved.size();
-                    int levels = 0;
-                    for (uint32_t c = find(attribKey(part.cls), car), d = 0; c && d < 4; c = guest::load32(c + 12), d++)
-                    {
-                        if (guest::load32(c + 16) == defaultKey) break;
-                        Lookup look{ ctx, base, c };
-                        if (classify(look) != part.kind) break;
-                        Editor e{ gSaved };
-                        applyLocked(part.kind, look, e);
-                        levels++;
-                    }
-                    if (!levels) continue;
-                    char b[48];
-                    std::snprintf(b, sizeof b, " %s(%zu in %d)", part.cls, gSaved.size() - before, levels);
-                    done += b;
+                    uint32_t w = guest::load32(layout + o);
+                    for (int i = 0; i < 7; i++)
+                        if (w == parts[i].key && !refs.count(i))
+                        {
+                            uint32_t k = guest::load32(layout + o + 4);
+                            if (k && find(parts[i].key, k)) refs[i] = k;
+                        }
                 }
-                gCarKey = car;
-                log("tuning: race loading, player's car model %08X:%s", car, done.c_str());
             }
+            std::string done;
+            for (auto& [i, key] : refs)
+            {
+                size_t before = gSaved.size();
+                int levels = 0;
+                for (uint32_t c = find(parts[i].key, key), d = 0; c && d < 4; c = guest::load32(c + 12), d++)
+                {
+                    if (guest::load32(c + 16) == defaultKey) break;
+                    Lookup look{ ctx, base, c };
+                    if (classify(look) != parts[i].kind) break;
+                    Editor e{ gSaved };
+                    applyLocked(parts[i].kind, look, e);
+                    levels++;
+                }
+                char b[64];
+                std::snprintf(b, sizeof b, " %s=%08X(%zu in %d)", parts[i].cls, key, gSaved.size() - before, levels);
+                done += b;
+            }
+            gCarKey = guest::load32(collection + 16);
+            log("tuning: race loading, the player's car record %08X uses:%s", collection, done.empty() ? " (no parts found)" : done.c_str());
             ctx = saved;
         }
     }
