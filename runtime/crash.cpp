@@ -124,7 +124,9 @@ namespace nfsc
         // The host page holding it is made read-only; each write fault there is let through by
         // single-stepping the writing instruction with the page writable, and writes that hit the
         // word itself are logged with the writing function's name.
+        // NFSC_READ_TRAP=address works the same way for reads (the page is made inaccessible instead).
         uintptr_t gTrapAddress = 0, gTrapPage = 0;
+        bool gTrapReads = false;
         std::atomic<int> gTrapReports{0};
         thread_local bool tTrapRearm = false;
         thread_local bool tTrapLogged = false;
@@ -132,7 +134,8 @@ namespace nfsc
         bool protectTrapPage(bool readOnly)
         {
             DWORD old;
-            return VirtualProtect(reinterpret_cast<void*>(gTrapPage), 0x1000, readOnly ? PAGE_READONLY : PAGE_READWRITE, &old);
+            return VirtualProtect(reinterpret_cast<void*>(gTrapPage), 0x1000,
+                                  readOnly ? (gTrapReads ? PAGE_NOACCESS : PAGE_READONLY) : PAGE_READWRITE, &old);
         }
 
         LONG WINAPI onTrap(EXCEPTION_POINTERS* info)
@@ -150,7 +153,7 @@ namespace nfsc
                 return EXCEPTION_CONTINUE_EXECUTION;
             }
             if (record->ExceptionCode != EXCEPTION_ACCESS_VIOLATION || record->NumberParameters < 2 ||
-                record->ExceptionInformation[0] != 1)
+                (record->ExceptionInformation[0] != 1 && !(gTrapReads && record->ExceptionInformation[0] == 0)))
                 return EXCEPTION_CONTINUE_SEARCH;
             uintptr_t target = record->ExceptionInformation[1];
             if ((target & ~uintptr_t(0xFFF)) != gTrapPage)
@@ -168,8 +171,10 @@ namespace nfsc
                 DWORD64 displacement = 0;
                 const char* name = SymFromAddr(process, info->ContextRecord->Rip, &displacement, symbol) ? symbol->Name : "?";
                 PPCContext* ctx = kernel::CurrentContext();
-                log("write-trap: thread %u writes guest 0x%08llX from %s+0x%llX (guest lr 0x%08X, old value 0x%08X)",
-                    kernel::CurrentThreadId(), (unsigned long long)(target - uintptr_t(gGuestBase)), name,
+                log("%s-trap: thread %u %s guest 0x%08llX from %s+0x%llX (guest lr 0x%08X, old value 0x%08X)",
+                    gTrapReads ? "read" : "write", kernel::CurrentThreadId(),
+                    record->ExceptionInformation[0] == 0 ? "reads" : "writes",
+                    (unsigned long long)(target - uintptr_t(gGuestBase)), name,
                     (unsigned long long)displacement, ctx ? uint32_t(ctx->lr) : 0,
                     _byteswap_ulong(*reinterpret_cast<uint32_t*>(gTrapAddress)));
             }
@@ -195,7 +200,9 @@ namespace nfsc
         gGuestBase = guestBase;
 #if defined(_WIN32)
         SetUnhandledExceptionFilter(onException);
-        if (const char* trap = std::getenv("NFSC_WRITE_TRAP"))
+        const char* trap = std::getenv("NFSC_WRITE_TRAP");
+        if (!trap && (trap = std::getenv("NFSC_READ_TRAP"))) gTrapReads = true;
+        if (trap)
         {
             uint32_t guest = uint32_t(std::strtoul(trap, nullptr, 16));
             gTrapAddress = uintptr_t(guestBase) + guest;
@@ -206,7 +213,8 @@ namespace nfsc
                 // Arm as soon as the game has committed the memory (protecting reserved memory fails).
                 while (!protectTrapPage(true))
                     std::this_thread::sleep_for(std::chrono::milliseconds(2));
-                log("write-trap: armed on guest 0x%08llX", (unsigned long long)(gTrapAddress - uintptr_t(gGuestBase)));
+                log("%s-trap: armed on guest 0x%08llX", gTrapReads ? "read" : "write",
+                    (unsigned long long)(gTrapAddress - uintptr_t(gGuestBase)));
             }).detach();
         }
 #else
