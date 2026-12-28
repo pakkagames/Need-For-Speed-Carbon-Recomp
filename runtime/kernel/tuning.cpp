@@ -527,9 +527,11 @@ PPC_FUNC(sub_82192B60)
     static bool collecting = false, sawPart = false;
     static std::set<uint32_t> tuned;
     auto now = std::chrono::steady_clock::now();
-    if (now - last > std::chrono::seconds(3))
+    // A race (or a car preview) loading after a quiet spell: put the last car back and start over. The values
+    // are read once the race starts, so they must stay changed through the whole load (which pauses between
+    // cars for several seconds), and are put back only when the next load begins.
+    if (now - last > std::chrono::seconds(20))
     {
-        // A race (or a car preview) loading: put the last car back and start over.
         restoreLocked();
         tuned.clear();
         gCarKey = 0;
