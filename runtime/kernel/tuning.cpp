@@ -407,7 +407,7 @@ namespace nfsc::tuning
         uint32_t cloneLocked(uint32_t src, Editor& e)
         {
             uint32_t table = guest::load32(src), count = load16(src + 4), layout = guest::load32(src + 24);
-            if (!table || !layout || count > 4096)
+            if (!layout || count > 4096 || (count && !table))
             {
                 log("tuning: can't copy collection %08X (table %08X, %u entries, layout %08X)", src, table, count, layout);
                 return 0;
