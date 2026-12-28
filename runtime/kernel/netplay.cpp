@@ -275,6 +275,13 @@ namespace nfsc::netplay
                 float vx = f32(b + 0x50), vy = f32(b + 0x54), vz = f32(b + 0x58);
                 nfsc::log("netplay: player body %08X at (%.1f %.1f %.1f), %.0f mph", b, f32(b + 0x40), f32(b + 0x44), f32(b + 0x48),
                     std::sqrt(vx * vx + vy * vy + vz * vz) * 2.23694f);
+                static bool keyLogged = false;
+                if (!keyLogged)
+                {
+                    keyLogged = true;
+                    uint32_t rec = guest::load32(b + 0x1D8);
+                    nfsc::log("netplay: the player's car record %08X (key %08X)", rec, rec ? guest::load32(rec + 16) : 0);
+                }
                 if (uint32_t q = gPuppetBody.load())
                     nfsc::log("netplay: other car's body %08X at (%.1f %.1f %.1f)", q, f32(q + 0x40), f32(q + 0x44), f32(q + 0x48));
             }
