@@ -241,24 +241,23 @@ namespace nfsc::tuning
         }
 
 
-        // Edits the player's private copy of a part's layout: `p` is a value's address in the shared layout.
-        constexpr uint32_t kLayoutCopy = 0x800, kCollectionCopy = 0x200;
+        // Edits values in place, keeping the originals to put back when the next race loads. (The car reads
+        // the shared part data after it is built, so a private copy is not seen.)
         struct Editor
         {
-            uint32_t layout, copy;
-            uint32_t mapped(uint32_t p) const { return p >= layout && p + 4 <= layout + kLayoutCopy ? copy + (p - layout) : 0; }
+            std::vector<std::pair<uint32_t, uint32_t>>& saved;
             bool mul(uint32_t p, float f)
             {
-                uint32_t q = p ? mapped(p) : 0;
-                if (!q) return false;
-                setf(q, getf(q) * f);
+                if (!p) return false;
+                saved.push_back({ p, guest::load32(p) });
+                setf(p, getf(p) * f);
                 return true;
             }
             bool add(uint32_t p, float v)
             {
-                uint32_t q = p ? mapped(p) : 0;
-                if (!q) return false;
-                setf(q, getf(q) + v);
+                if (!p) return false;
+                saved.push_back({ p, guest::load32(p) });
+                setf(p, getf(p) + v);
                 return true;
             }
         };
@@ -390,9 +389,15 @@ namespace nfsc::tuning
             }
         }
 
-        // The player's private copies (a collection and its layout) per kind of part, reused race after race.
-        struct Copy { uint32_t collection = 0, layout = 0; };
-        std::map<Cls, Copy> gCopies;
+        // The originals of the values changed for the player's car, back to front.
+        std::vector<std::pair<uint32_t, uint32_t>> gSaved;
+        void restoreLocked()
+        {
+            for (auto r = gSaved.rbegin(); r != gSaved.rend(); ++r) guest::store32(r->first, r->second);
+            gSaved.clear();
+        }
+        // Collections the player's car uses this race, and whether another car uses one too.
+        std::set<uint32_t> gPlayerParts;
     }
 
     int Count() { return kCount; }
@@ -445,12 +450,11 @@ namespace nfsc::tuning
 
 using namespace nfsc;
 
-// Instance::Change(instance, collection). The player's car gets a copy of each part's collection whose layout
-// (+24) is a tuned copy; the car reads its values through the collection, later than this call.
+// Instance::Change(instance, collection): the race-car builds (sub_824883D0 .. sub_82489278), the player's car
+// first. Its parts' values are tuned in place until the next race loads.
 PPC_FUNC(sub_821914C8)
 {
     uint32_t instance = ctx.r3.u32, collection = ctx.r4.u32, lr = uint32_t(ctx.lr);
-    // Only the race-car builds (sub_824883D0 .. sub_82489278).
     if (instance && collection && lr >= 0x824883D0 && lr < 0x82489278)
     {
         using namespace tuning;
@@ -462,29 +466,28 @@ PPC_FUNC(sub_821914C8)
         loadLocked();
         testValuesLocked();
         auto now = std::chrono::steady_clock::now();
-        if (now - last > std::chrono::seconds(3)) taken.clear();  // a race loading: the first car is the player's
+        if (now - last > std::chrono::seconds(3))
+        {
+            restoreLocked();
+            taken.clear();
+            gPlayerParts.clear();
+        }
         last = now;
         Lookup look{ ctx, base, collection };
         auto it = classes.find(collection);
         Cls cls = it != classes.end() ? it->second : (classes[collection] = classify(look));
-        uint32_t layout = guest::load32(collection + 24);
-        if (cls != Cls::None && layout && taken.insert(cls).second)
+        if (cls != Cls::None)
         {
-            Copy& c = gCopies[cls];
-            if (!c.collection) c.collection = kernel::AllocateObject(kCollectionCopy);
-            if (!c.layout) c.layout = kernel::AllocateObject(kLayoutCopy);
-            if (c.collection && c.layout)
+            if (taken.insert(cls).second)
             {
-                std::memcpy(guest::ptr<uint8_t>(c.layout), guest::ptr<uint8_t>(layout), kLayoutCopy);
-                Editor e{ layout, c.layout };
+                size_t before = gSaved.size();
+                Editor e{ gSaved };
                 applyLocked(cls, look, e);
-                std::memcpy(guest::ptr<uint8_t>(c.collection), guest::ptr<uint8_t>(collection), kCollectionCopy);
-                guest::store32(c.collection + 24, c.layout);
-                // A high reference count: the game must never free this copy.
-                *guest::ptr<uint16_t>(c.collection + 8) = __builtin_bswap16(0x4000);
-                ctx.r4.u64 = c.collection;
-                log("tuning: the player's %s (collection %08X) uses a tuned copy", clsName(cls), collection);
+                gPlayerParts.insert(collection);
+                log("tuning: the player's %s (collection %08X): %zu values tuned", clsName(cls), collection, gSaved.size() - before);
             }
+            else if (gPlayerParts.count(collection))
+                log("tuning: another car shares the player's %s (collection %08X)", clsName(cls), collection);
         }
     }
     __imp__sub_821914C8(ctx, base);
