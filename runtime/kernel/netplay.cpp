@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -125,36 +126,35 @@ namespace
         nfsc::log("pos-scan: %d moving positions, %zu bodies", found, bodies.size());
         // NFSC_POS_LIFT=<seconds>: from then on, every 2 seconds lift the next body 3 m (the screenshot half a
         // second later shows which one is the player's car).
+        // NFSC_POS_LIFT=<seconds>: from then on, every 2 seconds, log each car's speed in mph (to match against the
+        // speedometer in the screenshot taken then).
         if (const char* e = std::getenv("NFSC_POS_LIFT"))
         {
+            std::vector<uint32_t> vels;
+            for (auto& b : bodies)
+                if (b.speed > 10 && std::find(vels.begin(), vels.end(), b.vel) == vels.end()) vels.push_back(b.vel);
             double lift = std::atof(e);
             auto start = std::chrono::steady_clock::now();
             double now0 = at + 1.0;
-            // One entry per car: the positions that share a velocity are copies of the same car's.
-            std::vector<uint32_t> vels;
-            for (auto& b : bodies)
-                if (b.speed > 25 && b.speed < 70 && std::find(vels.begin(), vels.end(), b.vel) == vels.end()) vels.push_back(b.vel);
-            for (size_t k = 0; k < vels.size() && k < 12; k++)
+            for (int k = 0; k < 12; k++)
             {
-                double when = lift + 2.0 * k - 0.5 - now0;
+                double when = lift + 2.0 * k - now0;
                 std::this_thread::sleep_until(start + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
                     std::chrono::duration<double>(std::max(0.0, when))));
-                int n = 0;
-                uint32_t first = 0;
-                for (auto& b : bodies)
+                std::string line;
+                for (size_t c = 0; c < vels.size() && c < 40; c++)
                 {
-                    if (b.vel != vels[k]) continue;
-                    uint32_t z = b.pos + 8;
-                    uint32_t raw = nfsc::guest::load32(z);
-                    float f;
-                    std::memcpy(&f, &raw, 4);
-                    f += 3.0f;
-                    std::memcpy(&raw, &f, 4);
-                    nfsc::guest::store32(z, raw);
-                    if (!n++) first = b.pos;
+                    float v[3];
+                    for (int q = 0; q < 3; q++)
+                    {
+                        uint32_t raw = nfsc::guest::load32(vels[c] + q * 4);
+                        std::memcpy(&v[q], &raw, 4);
+                    }
+                    char buf[32];
+                    std::snprintf(buf, sizeof buf, " %08X:%.0f", vels[c], std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) * 2.23694f);
+                    line += buf;
                 }
-                nfsc::log("pos-scan: lifted car %zu (velocity at %08X, %d positions from %08X) for the shot at %.0f s", k, vels[k], n,
-                    first, lift + 2.0 * k);
+                nfsc::log("pos-scan: mph at %.0f s:%s", lift + 2.0 * k, line.c_str());
             }
         }
     }
