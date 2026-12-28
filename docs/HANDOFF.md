@@ -316,42 +316,21 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   what it returns and from which list, and find who calls sub_82A0FFC8 at runtime (log the vtable that holds
   it: scan the image for 0x82A0FFC8 like the CGAM scan in sub_829513A8's hook).
 
-## Tuning (in progress, 2026-12-27)
-- runtime/kernel/tuning.cpp/.h + the TUNING page in render/video_menu.cpp (F9, or Back + X): 35 settings
-  (power, ECU low/mid/high, rev limit, boost, spool, gears 1-6, final drive, shift time, springs/compression/
-  rebound/anti-roll bars/ride height front+rear, brakes front/rear/handbrake, grip front/rear, nitrous power/
-  capacity, downforce, drag, weight bias), saved to nfsc-data/tuning.ini. NFSC_TUNING_TEST="i=v,..." sets
-  test values (and stops saving). The test frames don't show the overlay (it is drawn on the window).
-  Also opens with Y on the game's Customization > Performance page (found from its *PERFORMANCE* title;
-  a "Y Tuning" prompt shows after the game's own). Route: start x3, down x2, right, A (My Cars), A, A, A
-  (Customization), A (Performance).
-- Attrib: keys = lookup2(name, 0xABCDEF00) (class keys match: transmission 07A7A3E5 ...).
-  sub_8218D560(collection, key, index) -> pointer (arrays by index: GEAR_RATIO = reverse, neutral, 1st..;
-  TORQUE = 9 points). Instance: +0 collection, +4 layout (= collection+24). sub_821914C8 = Instance::Change.
-  sub_82192B60(classKey) = the class. Race builds: sub_82489278 -> sub_824883D0(instance, refA, refB, level)
-  -> Change (returns to 0x82488420), the player's car first (each class), then the others.
-- What works: finding the player's part collections at race load (engine, transmission, induction, nos,
-  tires, brakes, chassis) and their stock values.
-- What does not (yet): making the car use changed values. Tried: a private layout copy (instance+4), a
-  private collection copy (passed to Change), and editing the shared values in place for the whole race
-  (power 10%, final drive 300%): the car drives as stock every time. (Zeroing the torque in place once
-  left the car at 0 mph and the HUD gone, which may have been a broken race rather than the engine.)
-  Read trap on the race car's FINAL_GEAR (NFSC_READ_TRAP=B3E9D7F4, NFSC_TRAP_AFTER=230; crash.cpp): the
-  tuning hook writes it first, then sub_824C0DD0 (lr 824C0D94/824C0F60, in a loop), sub_8248CD08
-  (lr 8248CEA8), sub_824C46D0 (lr 824C4864) and sub_8248B810 (lr 8247F6B0) read it, only while the race
-  loads. NFSC_POKE=B3E9D7F4=13.2@290 (final drive x3 mid-race) changed nothing either. So those readers
-  may compute ratings rather than the drivetrain, or the first car built is not the player's (each set is
-  built twice in a row). Next: trap a value while driving (per frame) to find the drivetrain's own copy.
-  Then (NFSC_TUNING_ALL=1 tunes every car the race build touches): final drive x3 and all gears x3 for
-  every car: no change at all. NFSC_TUNING_FIND (search memory for the first car's 1st-3rd ratios) found
-  them only in two Attrib layouts (B3E9C670 + 0x10 and B3E9D774 + 0x10, plus the 0xD.../0xF... mirrors);
-  poking either one's FINAL_GEAR before or during the race changed nothing.
-  PC mods (VltEd scripts) edit collections named per car, e.g. "transmission <carname>" (see the Carbon
-  Performance Rebalancing Mod). So the physics most likely reads the car's own named collections, which
-  never pass through the sub_824883D0 build hooked here (that path may be ratings/AI/FE). Next: find the
-  Chevelle's collection key (hash of its car name, e.g. try "chevellss"), look it up in the transmission
-  class (sub_82192B60 = class; find the class's collection lookup), and test an edit there before a race.
-  So the physics reads other data: likely Gen instances built without Change (sub_821908A8 and the like)
-  from other collections, or values blended per upgrade level. Next: hook the Instance constructors
-  (sub_821908A8 ...) and log which collections hold FINAL_GEAR when the race starts; or find the code that
-  reads transmission FINAL_GEAR (layout + 0x80 in the Chevelle's transmission).
+## Tuning (works, 2026-12-28)
+- runtime/kernel/tuning.cpp/.h + the TUNING page in render/video_menu.cpp (F9, Back + X, or Y on the game's
+  Customization > Performance page): 35 settings saved to nfsc-data/tuning.ini. NFSC_TUNING_TEST="i=v,..."
+  sets test values (and stops saving); NFSC_TUNING_LOOKUPS=1 logs the part lookups.
+- How it works: Attrib keys = lookup2(name, 0xABCDEF00); sub_82192B60(classKey, collectionKey) =
+  FindCollection; sub_8218D560(collection, key, index) = attribute pointer (follows inheritance). A
+  collection: +12 parent, +16 key, +24 layout. When a race loads, the part objects (sub_8249C000..E000:
+  engine 8249D498, transmission 8249D5D8, tires 8249CD28, chassis 8249D138, brakes 8249D370, induction
+  8249D758) look up the parts by car key: the player's car first (stock model, e.g. engine/chevelle, then its
+  upgrade level's parts), then the first pvehicle record lookup (from 82114D10), then the other cars. The hook
+  on sub_82192B60 tunes, in place, every part looked up before that first record; the values stay changed
+  until the next load (more than 20 s later) begins, since the physics reads them once the race starts.
+- Verified: final drive 300% via NFSC_TUNING_TEST -> the Chevelle tops out at ~56 mph in 5th on the limiter.
+  The other settings go through the same path but were not checked one by one.
+- Dead ends (for reference): the sub_824883D0 race-build collections and Instance::Change copies are not what
+  the physics reads; edits put back within the load have no effect; live edits mid-race have no effect.
+- Known: other cars of the same model in the race share the tuning. A car preview in the menus may tune that
+  car until the race loads.
