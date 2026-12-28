@@ -242,23 +242,27 @@ namespace nfsc::tuning
         }
 
 
-        // Edits values in place, keeping the originals to put back when the next race loads. (The car reads
-        // the shared part data after it is built, so a private copy is not seen.)
+        // Changes values of the player's private copy of a part (see Clone); a value that isn't in the copy
+        // (inherited from a shared parent, or stored outside the collection) is left alone and counted.
         struct Editor
         {
-            std::vector<std::pair<uint32_t, uint32_t>>& saved;
+            uint32_t lo1, hi1, lo2, hi2;
+            size_t done = 0, skipped = 0;
+            bool mine(uint32_t p) { return (p >= lo1 && p + 4 <= hi1) || (p >= lo2 && p + 4 <= hi2); }
             bool mul(uint32_t p, float f)
             {
                 if (!p) return false;
-                saved.push_back({ p, guest::load32(p) });
+                if (!mine(p)) { ++skipped; return false; }
                 setf(p, getf(p) * f);
+                ++done;
                 return true;
             }
             bool add(uint32_t p, float v)
             {
                 if (!p) return false;
-                saved.push_back({ p, guest::load32(p) });
+                if (!mine(p)) { ++skipped; return false; }
                 setf(p, getf(p) + v);
+                ++done;
                 return true;
             }
         };
@@ -390,12 +394,36 @@ namespace nfsc::tuning
             }
         }
 
-        // The originals of the values changed for the player's car, back to front.
-        std::vector<std::pair<uint32_t, uint32_t>> gSaved;
-        void restoreLocked()
+        // The player's private copies of part collections: header, entry table and layout (the values the
+        // part objects read). Made once per collection and refreshed from the original at each race load, so
+        // the shared originals, which every other car of that model reads, are never changed.
+        // Collection: +0 entry table, +4 entry count (u16), +8 reference count (u16), +12 parent, +16 key,
+        // +20 class, +24 layout, +28 flags. Entries are 12 bytes.
+        constexpr uint32_t kHeader = 64, kLayout = 8192;
+        uint32_t load16(uint32_t a) { return __builtin_bswap16(*guest::ptr<uint16_t>(a)); }
+        void store16(uint32_t a, uint16_t v) { *guest::ptr<uint16_t>(a) = __builtin_bswap16(v); }
+        struct Clone { uint32_t at = 0, entries = 0; };
+        std::map<uint32_t, Clone> gClones;
+        uint32_t cloneLocked(uint32_t src, Editor& e)
         {
-            for (auto r = gSaved.rbegin(); r != gSaved.rend(); ++r) guest::store32(r->first, r->second);
-            gSaved.clear();
+            uint32_t table = guest::load32(src), count = load16(src + 4), layout = guest::load32(src + 24);
+            if (!table || !layout || count > 4096) return 0;
+            Clone& c = gClones[src];
+            if (!c.at || c.entries < count)
+            {
+                c.at = kernel::AllocateObject(kHeader + count * 12 + kLayout);
+                c.entries = count;
+                if (!c.at) { gClones.erase(src); return 0; }
+            }
+            uint32_t h = c.at, t = c.at + kHeader, l = t + ((count * 12 + 15) & ~15u);
+            std::memcpy(guest::ptr<uint8_t>(h), guest::ptr<uint8_t>(src), kHeader);
+            std::memcpy(guest::ptr<uint8_t>(t), guest::ptr<uint8_t>(table), count * 12);
+            std::memcpy(guest::ptr<uint8_t>(l), guest::ptr<uint8_t>(layout), kLayout);
+            guest::store32(h + 0, t);
+            guest::store32(h + 24, l);
+            store16(h + 8, 0x4000);  // never released and freed by the game's allocator
+            e = Editor{ t, t + count * 12, l, l + kLayout };
+            return h;
         }
         // Collections the player's car uses this race, and whether another car uses one too.
         std::set<uint32_t> gPlayerParts;
@@ -497,8 +525,8 @@ namespace
 // engine 8249D498, transmission 8249D5D8, tires 8249CD28, chassis 8249D138, brakes 8249D370, ...) look up the
 // parts by the car's key: first the player's car (its stock model, e.g. engine/chevelle, then its upgrade
 // level's parts), then the first car record (pvehicle, from 82114D10), then the other cars. So the parts looked
-// up before that first record are the player's: they get the tuning in place, right after the lookup and
-// before the part object reads them, and are put back when the next race loads. NFSC_TUNING_LOOKUPS=1 logs it.
+// up before that first record are the player's: each is handed a private copy with the tuning, so other cars of
+// the same model keep the stock values. NFSC_TUNING_LOOKUPS=1 logs the lookups.
 PPC_FUNC(sub_82192B60)
 {
     uint32_t cls = ctx.r3.u32, key = ctx.r4.u32, lr = uint32_t(ctx.lr);
@@ -525,18 +553,19 @@ PPC_FUNC(sub_82192B60)
     testValuesLocked();
     static std::chrono::steady_clock::time_point last;
     static bool collecting = false, sawPart = false;
-    static std::set<uint32_t> tuned;
+    static std::map<uint32_t, uint32_t> tuned;
+    static size_t gDone = 0, gSkipped = 0;
     auto now = std::chrono::steady_clock::now();
     // A race (or a car preview) loading after a quiet spell: put the last car back and start over. The values
     // are read once the race starts, so they must stay changed through the whole load (which pauses between
     // cars for several seconds), and are put back only when the next load begins.
     if (now - last > std::chrono::seconds(20))
     {
-        restoreLocked();
         tuned.clear();
         gCarKey = 0;
         collecting = true;
         sawPart = false;
+        gDone = gSkipped = 0;
     }
     last = now;
     if (record)
@@ -544,20 +573,30 @@ PPC_FUNC(sub_82192B60)
         if (collecting && sawPart)
         {
             collecting = false;
-            log("tuning: tuned the player's car (%zu parts, %zu values)", tuned.size(), gSaved.size());
+            log("tuning: tuned the player's own car (%zu parts, %zu values, %zu shared values left alone)",
+                tuned.size(), gDone, gSkipped);
         }
         return;
     }
     if (verbose) log("tuning lookup: class %08X key %08X -> %08X from %08X%s", cls, key, found, lr, collecting ? " (player)" : "");
-    if (!collecting || !tuned.insert(found).second) return;
-    sawPart = true;
+    if (!collecting) return;
+    // The player's part: hand it a private copy with the tuning, made once per lookup of this race.
+    auto it = tuned.find(found);
+    if (it != tuned.end()) { ctx.r3.u64 = it->second; return; }
     PPCContext saved = ctx;
-    Lookup look{ ctx, base, found };
+    Editor e{};
+    uint32_t copy = cloneLocked(found, e);
+    if (!copy) { ctx = saved; return; }
+    tuned[found] = copy;
+    sawPart = true;
+    Lookup look{ ctx, base, copy };
     if (classify(look) == kind)
     {
-        Editor e{ gSaved };
         applyLocked(kind, look, e);
+        gDone += e.done;
+        gSkipped += e.skipped;
         if (cls == kinds[2].key && !gCarKey) gCarKey = key;
     }
     ctx = saved;
+    ctx.r3.u64 = copy;
 }
