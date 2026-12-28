@@ -526,27 +526,36 @@ namespace nfsc::tuning
     // The player's parts this race: original collection -> private copy.
     std::map<uint32_t, uint32_t> gTuned;
 
-    // Whether a guest call chain passes through this return address (within the first frames).
-    bool calledFrom(uint32_t sp, uint32_t returnAddress, int depth = 12)
+    // The guest call chain of a lookup, as return addresses, up to and including the caller of the code that
+    // makes the cars (82480034) and one frame past it; empty if it isn't on that path.
+    std::vector<uint32_t> makingChain(uint32_t sp)
     {
-        for (int i = 0; i < depth; i++)
+        std::vector<uint32_t> chain;
+        bool past = false;
+        for (int i = 0; i < 14; i++)
         {
-            if (sp < 0x70000000 || sp >= 0x7E000000) return false;
+            if (sp < 0x70000000 || sp >= 0x7E000000) break;
             uint32_t next = guest::load32(sp);
-            if (next <= sp || next >= 0x7E000000) return false;
-            if (guest::load32(next - 8) == returnAddress) return true;
+            if (next <= sp || next >= 0x7E000000) break;
+            uint32_t ra = guest::load32(next - 8);
+            chain.push_back(ra);
+            if (past) return chain;
+            if (ra == 0x82480034) past = true;
             sp = next;
         }
-        return false;
+        if (past) return chain;
+        chain.clear();
+        return chain;
     }
 }
 
-// FindCollection(classKey, collectionKey). A race load builds the cars twice through the part objects
+// FindCollection(classKey, collectionKey). A race load builds the cars through the part objects
 // (sub_8249C000..E000: engine 8249D498, transmission 8249D5D8, tires 8249CD28, chassis 8249D138, brakes
-// 8249D370, induction 8249D758, nos 8249D878): first all cars are loaded (player first), then the cars that
-// drive are made (called through 82480034, player first again). The physics reads the parts looked up in that
-// second pass. So the first car made after a load gets private copies of its parts with the tuning, and every
-// other car (the same model included) keeps the shared stock values. NFSC_TUNING_LOOKUPS=1 logs the lookups.
+// 8249D370, induction 8249D758, nos 8249D878): first all cars are loaded, then the cars that drive are made
+// (called through 82480034), in more than one pass, each with the player's car first. The physics reads the
+// parts looked up while making them. Every car goes through the same code, so the first lookup from each call
+// chain after a load is the player's: it gets a private copy of the part with the tuning, and the same chain
+// again (the other cars, the same model included) gets the shared stock part. NFSC_TUNING_LOOKUPS=1 logs it.
 PPC_FUNC(sub_82192B60)
 {
     uint32_t cls = ctx.r3.u32, key = ctx.r4.u32, lr = uint32_t(ctx.lr);
@@ -567,36 +576,35 @@ PPC_FUNC(sub_82192B60)
 
     guest::setBase(base);
     std::lock_guard l(gLock);
-    bool making = calledFrom(ctx.r1.u32, 0x82480034);
-    // armed: a load pass was seen, so the next car made is the player's. player: making the player's car now.
-    static bool armed = false, player = false;
+    std::vector<uint32_t> chain = makingChain(ctx.r1.u32);
+    // The call chains seen since the last load, and whether the last lookup was part of a load.
+    static std::set<std::vector<uint32_t>> seen;
+    static bool loading = false;
     static size_t done = 0, skipped = 0;
     static int logged = 0;
-    if (verbose && logged++ < 200)
-        log("tuning lookup: class %08X key %08X -> %08X from %08X (%s)", cls, key, found, lr,
-            !making ? "loading" : player || (armed && cls == engineKey) ? "making, player" : "making");
-    if (!making)
+    if (chain.empty())
     {
-        if (player) log("tuning: tuned the player's car (%zu parts, %zu values, %zu left alone)", gTuned.size(), done, skipped);
-        armed = true;
-        player = false;
-        return;
-    }
-    if (cls == engineKey)
-    {
-        // Each car starts with its engine.
-        if (player) log("tuning: tuned the player's car (%zu parts, %zu values, %zu left alone)", gTuned.size(), done, skipped);
-        player = armed;
-        armed = false;
-        if (player)
+        if (!loading && !gTuned.empty())
+            log("tuning: tuned the player's car (%zu parts, %zu values, %zu left alone)", gTuned.size(), done, skipped);
+        if (!loading)
         {
-            loadLocked();
-            testValuesLocked();
+            // A new load: start over.
+            seen.clear();
             gTuned.clear();
             gCarKey = 0;
             done = skipped = 0;
+            loadLocked();
+            testValuesLocked();
         }
+        loading = true;
+        if (verbose && logged++ < 600) log("tuning lookup: class %08X key %08X -> %08X (loading)", cls, key, found);
+        return;
     }
+    loading = false;
+    bool player = seen.insert(chain).second;
+    if (verbose && logged++ < 600)
+        log("tuning lookup: class %08X key %08X -> %08X from %08X %08X %08X (making%s)", cls, key, found,
+            chain.size() > 1 ? chain[1] : 0, chain.size() > 2 ? chain[2] : 0, chain.back(), player ? ", player" : "");
     if (!player) return;
     auto it = gTuned.find(found);
     if (it != gTuned.end()) { ctx.r3.u64 = it->second; return; }
