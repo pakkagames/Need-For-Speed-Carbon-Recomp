@@ -339,5 +339,7 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   car through 825330C0, race opponents through 823BCEA4), so lookups through 8211D028 count too (verified:
   the free roam car's drivetrain reads the copy, final drive 3.25 -> 9.75). The hook starts over after 10
   quiet seconds or when a load follows the making pass.
+- Also verified: power 200% (index 0) -> 105 mph in 4th 13 s after the start (stock ~80 in 3rd); every other
+  setting changed at once (indices 1-6, 14-34) -> builds, loads and races normally.
 - Not checked: pursuits / cops spawned mid-race (they would only count if made through 82480034 by a call
   chain not yet seen since the load); the other settings one by one.
