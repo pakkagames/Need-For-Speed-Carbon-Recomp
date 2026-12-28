@@ -525,6 +525,20 @@ namespace
 
 
 
+namespace nfsc::tuning { std::set<uint32_t> gPlayerKeys; }
+extern "C" PPC_FUNC(__imp__sub_82195000);
+// Class::GetCollection(classTable, key), which FindCollection calls. NFSC_TUNING_LOOKUPS=2 logs the other
+// callers asking for the player's part keys.
+PPC_FUNC(sub_82195000)
+{
+    uint32_t table = ctx.r3.u32, key = ctx.r4.u32, lr = uint32_t(ctx.lr);
+    __imp__sub_82195000(ctx, base);
+    static const bool all = [] { const char* e = std::getenv("NFSC_TUNING_LOOKUPS"); return e && *e == '2'; }();
+    static std::atomic<int> logged{ 0 };
+    if (all && lr != 0x82192BAC && ctx.r3.u32 && nfsc::tuning::gPlayerKeys.count(key) && logged++ < 300)
+        nfsc::log("tuning direct lookup: table %08X key %08X -> %08X from %08X", table, key, ctx.r3.u32, lr);
+}
+
 // FindCollection(classKey, collectionKey). When a race loads, each car's part objects (sub_8249C000..E000:
 // engine 8249D498, transmission 8249D5D8, tires 8249CD28, chassis 8249D138, brakes 8249D370, ...) look up the
 // parts by the car's key: first the player's car (its stock model, e.g. engine/chevelle, then its upgrade
@@ -548,9 +562,8 @@ PPC_FUNC(sub_82192B60)
     bool record = cls == pvehicle && lr == 0x82114D10;
     // NFSC_TUNING_LOOKUPS=2: every other lookup of a key the player's parts used, with who asks.
     static const bool all = [] { const char* e = std::getenv("NFSC_TUNING_LOOKUPS"); return e && *e == '2'; }();
-    static std::set<uint32_t> playerKeys;
     static int allLogged = 0;
-    if (all && !part && !record && found && playerKeys.count(key) && allLogged < 400)
+    if (all && !part && !record && found && gPlayerKeys.count(key) && allLogged < 400)
     {
         ++allLogged;
         log("tuning other lookup: class %08X key %08X -> %08X from %08X (r1 %08X)", cls, key, found, lr, ctx.r1.u32);
@@ -593,7 +606,7 @@ PPC_FUNC(sub_82192B60)
     }
     if (verbose) log("tuning lookup: class %08X key %08X -> %08X from %08X%s", cls, key, found, lr, collecting ? " (player)" : "");
     if (!collecting) return;
-    if (all) playerKeys.insert(key);
+    if (all) gPlayerKeys.insert(key);
     // The player's part: hand it a private copy with the tuning, made once per lookup of this race.
     auto it = tuned.find(found);
     if (it != tuned.end()) { ctx.r3.u64 = it->second; return; }
