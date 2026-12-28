@@ -6,6 +6,7 @@
 #include "guest.h"
 #include "../log.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -76,9 +77,13 @@ namespace
         nfsc::log("pos-scan: first snapshot, %zu regions, %zu MB", regions.size(), bytes >> 20);
         std::this_thread::sleep_for(std::chrono::seconds(1));
         for (auto& r : regions) r.b.assign(base + r.at, base + r.at + r.a.size());
+        // Car bodies: a position that moved like a car, with its velocity (the second's movement, within 20%)
+        // stored close to it.
+        struct Body { uint32_t pos, vel; float speed; };
+        std::vector<Body> bodies;
         int found = 0;
         for (auto& r : regions)
-            for (size_t i = 0; i + 12 <= r.a.size() && found < 300; i += 16)
+            for (size_t i = 0; i + 12 <= r.a.size(); i += 16)
             {
                 float a[3], b[3];
                 bool ok = true;
@@ -92,15 +97,49 @@ namespace
                 float d[3] = { b[0] - a[0], b[1] - a[1], b[2] - a[2] };
                 float dist = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
                 if (dist < 15 || dist > 80) continue;
-                // One axis is up: allow a small change on at least one axis.
-                if (std::fabs(d[0]) > 3 && std::fabs(d[1]) > 3 && std::fabs(d[2]) > 3) continue;
-                // Positions, not tiny values that happen to move.
-                if (std::fabs(a[0]) + std::fabs(a[1]) + std::fabs(a[2]) < 50) continue;
+                if (std::fabs(d[2]) > 4) continue;  // z is up
+                if (std::fabs(a[0]) + std::fabs(a[1]) < 50) continue;
                 ++found;
-                nfsc::log("pos-scan: %08X (%.1f %.1f %.1f) -> (%.1f %.1f %.1f), moved %.1f", uint32_t(r.at + i), a[0], a[1], a[2],
-                    b[0], b[1], b[2], dist);
+                for (long o = -1024; o <= 1024; o += 16)
+                {
+                    long at = long(i) + o;
+                    if (o == 0 || at < 0 || size_t(at) + 12 > r.b.size()) continue;
+                    float v[3];
+                    for (int k = 0; k < 3; k++) v[k] = bef(&r.b[size_t(at) + k * 4]);
+                    if (!std::isfinite(v[0]) || !std::isfinite(v[1]) || !std::isfinite(v[2])) continue;
+                    float vm = std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+                    if (vm < dist * 0.8f || vm > dist * 1.2f) continue;
+                    float dot = (v[0] * d[0] + v[1] * d[1] + v[2] * d[2]) / (vm * dist);
+                    if (dot < 0.95f) continue;
+                    bodies.push_back({ uint32_t(r.at + i), uint32_t(r.at + at), vm });
+                    nfsc::log("pos-scan: body pos %08X (%.1f %.1f %.1f) vel %08X (%.1f %.1f %.1f) = %.1f m/s", uint32_t(r.at + i),
+                        b[0], b[1], b[2], uint32_t(r.at + at), v[0], v[1], v[2], vm);
+                    break;
+                }
             }
-        nfsc::log("pos-scan: %d candidates", found);
+        nfsc::log("pos-scan: %d moving positions, %zu bodies", found, bodies.size());
+        // NFSC_POS_LIFT=<seconds>: from then on, every 2 seconds lift the next body 3 m (the screenshot half a
+        // second later shows which one is the player's car).
+        if (const char* e = std::getenv("NFSC_POS_LIFT"))
+        {
+            double lift = std::atof(e);
+            auto start = std::chrono::steady_clock::now();
+            double now0 = at + 1.0;
+            for (size_t k = 0; k < bodies.size() && k < 12; k++)
+            {
+                double when = lift + 2.0 * k - 0.5 - now0;
+                std::this_thread::sleep_until(start + std::chrono::duration_cast<std::chrono::steady_clock::duration>(
+                    std::chrono::duration<double>(std::max(0.0, when))));
+                uint32_t z = bodies[k].pos + 8;
+                uint32_t raw = nfsc::guest::load32(z);
+                float f;
+                std::memcpy(&f, &raw, 4);
+                f += 3.0f;
+                std::memcpy(&raw, &f, 4);
+                nfsc::guest::store32(z, raw);
+                nfsc::log("pos-scan: lifted body %zu (pos %08X) for the shot at %.0f s", k, bodies[k].pos, lift + 2.0 * k);
+            }
+        }
     }
 
     struct Start
