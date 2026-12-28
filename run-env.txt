@@ -4,5 +4,5 @@ NFSC_RUN_SECONDS=258
 NFSC_ISO=C:\Users\thetr\Downloads\Need for Speed - Carbon (USA) (En,Es)\Need for Speed - Carbon (USA) (En,Es).iso
 NFSC_IMPORT_STATS=1
 NFSC_LOCK_LOG_MS=10
-NFSC_AUTO_INPUT=start@60,start@75,start@120,down@160,down@164,right@168,a@175,a@190,a@205,a@220,a@238
+NFSC_AUTO_INPUT=start@60,start@75,start@120,down@160,down@164,right@168,a@175,a@190,a@205,a@220,a@238,y@246,b@252
 NFSC_SHOT_TIMES=236,244,252
