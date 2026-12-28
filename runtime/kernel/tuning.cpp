@@ -16,7 +16,6 @@
 #include "objects.h"
 #include "files.h"
 #include "../log.h"
-#include "../crash.h"
 
 #include <ppc_context.h>
 #include <algorithm>
@@ -34,7 +33,6 @@
 #include <vector>
 #include <thread>
 
-extern "C" PPC_FUNC(__imp__sub_821914C8);
 extern "C" PPC_FUNC(__imp__sub_8218D560);
 extern "C" PPC_FUNC(__imp__sub_82192B60);  // FindCollection(classKey, collectionKey)
 
@@ -523,182 +521,97 @@ namespace
         }
     } gPoker;
 }
-
-
-
 namespace nfsc::tuning
 {
-    std::set<uint32_t> gPlayerKeys;
     // The player's parts this race: original collection -> private copy.
     std::map<uint32_t, uint32_t> gTuned;
-    // From the player's car record until the next car's parts: the car's references to its parts are resolved
-    // then (RefSpec), and are pointed at the copies.
-    bool gRefWindow = false;
-    size_t gRefsSwapped = 0;
-}
-// NFSC_TUNING_TRAP=1 diagnostics: which instances are set to the player's shared originals, and which instance
-// the drivetrain reads the final drive through.
-// Instance::Change(instance, collection).
-PPC_FUNC(sub_821914C8)
-{
-    static const bool trap = [] { const char* e = std::getenv("NFSC_TUNING_TRAP"); return e && *e == '1'; }();
-    if (trap)
+
+    // Whether a guest call chain passes through this return address (within the first frames).
+    bool calledFrom(uint32_t sp, uint32_t returnAddress, int depth = 12)
     {
-        static int logged = 0;
-        std::lock_guard l(nfsc::tuning::gLock);
-        if (logged < 60 && nfsc::tuning::gTuned.count(ctx.r4.u32))
+        for (int i = 0; i < depth; i++)
         {
-            ++logged;
-            nfsc::guest::setBase(base);
-            nfsc::log("tuning: instance %08X set to the player's original %08X from %08X; stack %s", ctx.r3.u32, ctx.r4.u32,
-                uint32_t(ctx.lr), nfsc::guest::Backtrace(ctx.r1.u32, 8).c_str());
+            if (sp < 0x70000000 || sp >= 0x7E000000) return false;
+            uint32_t next = guest::load32(sp);
+            if (next <= sp || next >= 0x7E000000) return false;
+            if (guest::load32(next - 8) == returnAddress) return true;
+            sp = next;
         }
+        return false;
     }
-    __imp__sub_821914C8(ctx, base);
 }
 
-extern "C" PPC_FUNC(__imp__sub_8248B810);
-PPC_FUNC(sub_8248B810)
-{
-    static const bool trap = [] { const char* e = std::getenv("NFSC_TUNING_TRAP"); return e && *e == '1'; }();
-    if (trap)
-    {
-        static std::set<uint32_t> seen;
-        nfsc::guest::setBase(base);
-        uint32_t inst = ctx.r3.u32, coll = nfsc::guest::load32(inst);
-        std::lock_guard l(nfsc::tuning::gLock);
-        if (seen.size() < 16 && seen.insert(inst).second)
-            nfsc::log("tuning: drivetrain reads instance %08X (collection %08X%s, layout %08X) from %08X; stack %s", inst, coll,
-                nfsc::tuning::gTuned.count(coll) ? ", the player's original" : "", nfsc::guest::load32(inst + 4),
-                uint32_t(ctx.lr), nfsc::guest::Backtrace(ctx.r1.u32, 8).c_str());
-    }
-    __imp__sub_8248B810(ctx, base);
-}
-
-extern "C" PPC_FUNC(__imp__sub_82192F40);
-// RefSpec::GetCollection(spec): spec +0 class key, +4 collection key, +8 the collection (cached here).
-PPC_FUNC(sub_82192F40)
-{
-    uint32_t spec = ctx.r3.u32;
-    __imp__sub_82192F40(ctx, base);
-    using namespace nfsc::tuning;
-    if (!gRefWindow || !ctx.r3.u32) return;
-    std::lock_guard l(gLock);
-    auto it = gTuned.find(ctx.r3.u32);
-    if (it == gTuned.end()) return;
-    nfsc::guest::setBase(base);
-    nfsc::guest::store32(spec + 8, it->second);
-    ctx.r3.u64 = it->second;
-    ++gRefsSwapped;
-}
-
-// FindCollection(classKey, collectionKey). When a race loads, each car's part objects (sub_8249C000..E000:
-// engine 8249D498, transmission 8249D5D8, tires 8249CD28, chassis 8249D138, brakes 8249D370, ...) look up the
-// parts by the car's key: first the player's car (its stock model, e.g. engine/chevelle, then its upgrade
-// level's parts), then the first car record (pvehicle, from 82114D10), then the other cars. So the parts looked
-// up before that first record are the player's: each is handed a private copy with the tuning, so other cars of
-// the same model keep the stock values. NFSC_TUNING_LOOKUPS=1 logs the lookups.
+// FindCollection(classKey, collectionKey). A race load builds the cars twice through the part objects
+// (sub_8249C000..E000: engine 8249D498, transmission 8249D5D8, tires 8249CD28, chassis 8249D138, brakes
+// 8249D370, induction 8249D758, nos 8249D878): first all cars are loaded (player first), then the cars that
+// drive are made (called through 82480034, player first again). The physics reads the parts looked up in that
+// second pass. So the first car made after a load gets private copies of its parts with the tuning, and every
+// other car (the same model included) keeps the shared stock values. NFSC_TUNING_LOOKUPS=1 logs the lookups.
 PPC_FUNC(sub_82192B60)
 {
     uint32_t cls = ctx.r3.u32, key = ctx.r4.u32, lr = uint32_t(ctx.lr);
     __imp__sub_82192B60(ctx, base);
     uint32_t found = ctx.r3.u32;
+    if (!found || !key || lr < 0x8249C000 || lr >= 0x8249E000) return;
     using namespace nfsc;
     using namespace nfsc::tuning;
-    static const bool verbose = [] { const char* e = std::getenv("NFSC_TUNING_LOOKUPS"); return e && (*e == '1' || *e == '2'); }();
-    static const uint32_t pvehicle = attribKey("pvehicle");
+    static const bool verbose = [] { const char* e = std::getenv("NFSC_TUNING_LOOKUPS"); return e && *e == '1'; }();
+    static const uint32_t engineKey = attribKey("engine");
     static const struct { uint32_t key; Cls kind; } kinds[] = {
-        { attribKey("engine"), Cls::Engine }, { attribKey("induction"), Cls::Induction },
+        { engineKey, Cls::Engine }, { attribKey("induction"), Cls::Induction },
         { attribKey("transmission"), Cls::Transmission }, { attribKey("chassis"), Cls::Chassis },
         { attribKey("brakes"), Cls::Brakes }, { attribKey("tires"), Cls::Tires }, { attribKey("nos"), Cls::Nos } };
-    bool part = lr >= 0x8249C000 && lr < 0x8249E000;
-    bool record = cls == pvehicle && lr == 0x82114D10;
-    // NFSC_TUNING_LOOKUPS=2: every other lookup of a key the player's parts used, with who asks.
-    static const bool all = [] { const char* e = std::getenv("NFSC_TUNING_LOOKUPS"); return e && *e == '2'; }();
-    static int allLogged = 0;
-    if (all && !part && !record && found && gPlayerKeys.count(key) && allLogged < 400)
-    {
-        ++allLogged;
-        log("tuning other lookup: class %08X key %08X -> %08X from %08X (r1 %08X)", cls, key, found, lr, ctx.r1.u32);
-    }
-    if (!found || !key || (!part && !record)) return;
     Cls kind = Cls::None;
     for (auto& k : kinds) if (k.key == cls) kind = k.kind;
-    if (part && kind == Cls::None) return;
+    if (kind == Cls::None) return;
 
     guest::setBase(base);
     std::lock_guard l(gLock);
-    loadLocked();
-    testValuesLocked();
-    static std::chrono::steady_clock::time_point last;
-    static bool collecting = false, sawPart = false;
-    auto& tuned = gTuned;
-    static size_t gDone = 0, gSkipped = 0;
-    static uint32_t gTrapAt = 0;
-    auto now = std::chrono::steady_clock::now();
-    // A race (or a car preview) loading after a quiet spell: put the last car back and start over. The values
-    // are read once the race starts, so they must stay changed through the whole load (which pauses between
-    // cars for several seconds), and are put back only when the next load begins.
-    if (now - last > std::chrono::seconds(20))
+    bool making = calledFrom(ctx.r1.u32, 0x82480034);
+    // armed: a load pass was seen, so the next car made is the player's. player: making the player's car now.
+    static bool armed = false, player = false;
+    static size_t done = 0, skipped = 0;
+    static int logged = 0;
+    if (verbose && logged++ < 200)
+        log("tuning lookup: class %08X key %08X -> %08X from %08X (%s)", cls, key, found, lr,
+            !making ? "loading" : player || (armed && cls == engineKey) ? "making, player" : "making");
+    if (!making)
     {
-        tuned.clear();
-        gRefWindow = false;
-        gRefsSwapped = 0;
-        gCarKey = 0;
-        collecting = true;
-        sawPart = false;
-        gDone = gSkipped = 0;
-    }
-    last = now;
-    if (record)
-    {
-        static int records = 0;
-        if (verbose && (collecting || gRefWindow) && records++ < 40)
-            log("tuning record: key %08X -> %08X; stack %s", key, found, guest::Backtrace(ctx.r1.u32, 9).c_str());
-        if (collecting && sawPart)
-        {
-            collecting = false;
-            gRefWindow = true;
-            if (gTrapAt) ArmReadTrap(gTrapAt);
-            log("tuning: tuned the player's own car (%zu parts, %zu values, %zu shared values left alone)",
-                tuned.size(), gDone, gSkipped);
-        }
+        if (player) log("tuning: tuned the player's car (%zu parts, %zu values, %zu left alone)", gTuned.size(), done, skipped);
+        armed = true;
+        player = false;
         return;
     }
-    if (part && gRefWindow)
+    if (cls == engineKey)
     {
-        gRefWindow = false;
-        log("tuning: %zu of the player's part references use the tuned copies", gRefsSwapped);
+        // Each car starts with its engine.
+        if (player) log("tuning: tuned the player's car (%zu parts, %zu values, %zu left alone)", gTuned.size(), done, skipped);
+        player = armed;
+        armed = false;
+        if (player)
+        {
+            loadLocked();
+            testValuesLocked();
+            gTuned.clear();
+            gCarKey = 0;
+            done = skipped = 0;
+        }
     }
-    static int lookups = 0;
-    if (verbose && lookups++ < 150) log("tuning lookup: class %08X key %08X -> %08X from %08X%s; stack %s", cls, key, found, lr, collecting ? " (player)" : "",
-        guest::Backtrace(ctx.r1.u32, 9).c_str());
-    if (!collecting) return;
-    if (all) gPlayerKeys.insert(key);
-    // The player's part: hand it a private copy with the tuning, made once per lookup of this race.
-    auto it = tuned.find(found);
-    if (it != tuned.end()) { ctx.r3.u64 = it->second; return; }
+    if (!player) return;
+    auto it = gTuned.find(found);
+    if (it != gTuned.end()) { ctx.r3.u64 = it->second; return; }
     PPCContext saved = ctx;
     Editor e{};
     uint32_t copy = cloneLocked(found, e);
     if (!copy) { ctx = saved; return; }
-    tuned[found] = copy;
-    sawPart = true;
+    gTuned[found] = copy;
     Lookup look{ ctx, base, copy };
     if (classify(look) == kind)
     {
         applyLocked(kind, look, e);
-        gDone += e.done;
-        gSkipped += e.skipped;
-        if (cls == kinds[2].key && !gCarKey) gCarKey = key;
-        // NFSC_TUNING_TRAP=1: find what reads the shared original's final drive once the player's car is set up.
-        static const bool trap = [] { const char* e = std::getenv("NFSC_TUNING_TRAP"); return e && *e == '1'; }();
-        if (trap && kind == Cls::Transmission && !gTrapAt)
-        {
-            Lookup orig{ ctx, base, found };
-            gTrapAt = orig.at(keys().final, 0);
-            log("tuning: original final drive at %08X, copy's at %08X", gTrapAt, look.at(keys().final, 0));
-        }
+        done += e.done;
+        skipped += e.skipped;
+        if (kind == Cls::Transmission && !gCarKey) gCarKey = key;
     }
     ctx = saved;
     ctx.r3.u64 = copy;
