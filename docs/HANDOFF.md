@@ -529,3 +529,9 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   another matrix for traffic, or traffic moves it after our write). Hood and paint not confirmed yet (seen
   from behind; the paint test 1C46 -> 1C47 may be a similar red). NFSC_TRAFFIC_LOG=1 logs the requests,
   NFSC_TRAFFIC_WATCH=1 logs where traffic cars are without moving them, NFSC_NET_FRIEND_CAR=0 turns it off.
+- FOLLOWS THE FRIEND (2026-12-29 13:20): with no test offsets, copy 1 drove forward ~36 m and turned left
+  (its position in copy 2's log: 3406.8,326.4 -> 3408.6,290.7 -> 3392.7,301.0 -> 3338.7,312.1); in copy 2's
+  screenshots (parked at the start, facing -y) the friend's red RX-8 is ahead at 280 s, further at 284 s,
+  off to the right (= -x, west) at 292 s, and gone behind the buildings after that. So the drawn car does
+  follow the network position. (Why NFSC_NET_TEST_AHEAD/FACE had no visible effect on it is not known.)
+  Copy 1 shows copy 2 the same way (puppet body A0AC3130). Hood and paint still not seen up close.
