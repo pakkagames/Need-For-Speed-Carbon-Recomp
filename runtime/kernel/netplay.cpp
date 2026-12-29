@@ -955,9 +955,9 @@ namespace
                     }
                 }
             nfsc::log("carlist: %d pointers to it", refs);
-            // The object holding the list (vtable at list-0x20) has two pointers just before it; dump what
+            // The object holding the list (vtable at list-0x14) has two pointers just before it; dump what
             // they point at (likely the customization records).
-            uint32_t p1 = nfsc::guest::load32(list - 0x1C), p2 = nfsc::guest::load32(list - 0x18);
+            uint32_t p1 = nfsc::guest::load32(list - 0x10), p2 = nfsc::guest::load32(list - 0x0C);
             uint32_t lo = std::min(p1, p2), hi = std::max(p1, p2) + 0x400;
             if (lo >= 0xA0000000 && hi < 0xC0000000 && hi - lo < 0x10000)
                 for (uint32_t a = lo & ~31u; a < hi; a += 32)
