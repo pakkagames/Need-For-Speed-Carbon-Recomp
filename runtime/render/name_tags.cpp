@@ -3,7 +3,7 @@
 // Where: the friend's car body position (kernel/netplay.cpp, FriendTag) plus NFSC_TAG_HEIGHT metres (default
 // 1.6, world z is up), through the game's camera view matrix (row-vector, guest byte order) at NFSC_TAG_VIEW
 // (default 82C6D5E0, one of several copies the game keeps; view space is x right, y down, z forward) and a
-// vertical field of view of tan(half) = NFSC_TAG_TANY (default 0.39, measured from a screenshot).
+// vertical field of view of tan(half) = NFSC_TAG_TANY (default 0.58, about 60 degrees, fitted to the friend car in test screenshots).
 #include "name_tags.h"
 #include "window.h"
 #include "../kernel/guest.h"
@@ -46,7 +46,7 @@ namespace nfsc::render::nametags
             while (!(game = static_cast<HWND>(window::Handle()))) std::this_thread::sleep_for(std::chrono::milliseconds(200));
             const char* e;
             const uint32_t view = (e = std::getenv("NFSC_TAG_VIEW")) ? uint32_t(std::strtoul(e, nullptr, 16)) : 0x82C6D5E0;
-            const float tanY = (e = std::getenv("NFSC_TAG_TANY")) ? float(std::atof(e)) : 0.39f;
+            const float tanY = (e = std::getenv("NFSC_TAG_TANY")) ? float(std::atof(e)) : 0.58f;
             const float lift = (e = std::getenv("NFSC_TAG_HEIGHT")) ? float(std::atof(e)) : 1.6f;
 
             WNDCLASSW wc{};

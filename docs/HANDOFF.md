@@ -539,3 +539,16 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   copy 1 turning (steerleft went toward +x, hidden behind copy 2's own car in its view), then copy 2
   turning round (its camera then faced another street). Hood/paint still to be seen; easiest in a real
   session, or with a camera helper.
+
+## Names over cars (2026-12-29)
+- Camera: NFSC_CAM_SCAN_AT finds world-to-view matrices that put the player's car 2-25 m away. The game keeps
+  many identical copies: static ones at 82C6D5E0, 82C6DAC0, 82C6F4C0, 82C72410 ... 82FD2120 (row-vector,
+  translation in row 3) and heap ones at 4001ADE0 / 40057740 (column-vector). View space: x right, y down, z
+  forward (the player's car at 4.6 m: (0.00, 1.07, 4.59)).
+- render/name_tags.cpp: a layered, click-through window owned by the game window draws "<name>  <distance> m"
+  above the friend's car (netplay FriendTag: the friend's on-road traffic body + 1.6 m), projected with the
+  view matrix at NFSC_TAG_VIEW (default 82C6D5E0) and tan(half vertical FOV) NFSC_TAG_TANY (default 0.58,
+  fitted: with 0.39 the friend car sat ~200 px left of and level with the tag; both errors scale by ~0.67).
+  The name is the sender's NFSC_GAMERTAG or "name=" in netplay.ini (default "Player"), sent in the parts
+  packet. NFSC_TAG_LOG=1 logs where the tag goes in the game picture's pixels; NFSC_NAME_TAGS=0 turns it off.
+  The test screenshots (game frames) don't include this window, so the drawn tag itself is not seen yet.
