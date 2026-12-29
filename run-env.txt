@@ -17,7 +17,8 @@ NFSC_AUTO_INPUT=start@60,start@75,start@120,a@150,a@175,right@195,a@200,a@225,a@
 NFSC_SHOT_TIMES=470
 NFSC_NET_PARTS_TEST=78=0CBA,91=1C47,109=1C47
 P2_NFSC_SHOT_TIMES=300,340,380,420,460
-P2_NFSC_AUTO_INPUT=start@60,start@75,start@120,a@150,a@175,right@195,a@200,a@225,a@232
 P2_NFSC_TRAFFIC_LOG=1
 P2_NFSC_NET_TEST_AHEAD=12
 P2_NFSC_NET_TEST_FACE=1
+P2_NFSC_TRAFFIC_WATCH=1
+P2_NFSC_AUTO_INPUT=start@60,start@75,start@120,a@150,a@175,right@195,a@200,a@225,a@232,gas@260+6,steerleft@266+1,gas@275+6,steerleft@281+1,gas@290+6,steerleft@296+1,gas@305+6,steerleft@311+1,gas@320+6,steerleft@326+1,gas@335+6,steerleft@341+1,gas@350+6,steerleft@356+1,gas@365+6,steerleft@371+1,gas@380+6,steerleft@386+1,gas@395+6,steerleft@401+1,gas@410+6,steerleft@416+1,gas@425+6,steerleft@431+1,gas@440+6,steerleft@446+1,gas@455+6,steerleft@461+1
