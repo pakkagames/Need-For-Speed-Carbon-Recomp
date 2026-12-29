@@ -1355,3 +1355,52 @@ PPC_FUNC(sub_821150A8)
             ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, ctx.r7.u32, ctx.r8.u32, ctx.r9.u32, ctx.r10.u32);
     __imp__sub_821150A8(ctx, base);
 }
+
+// sub_8211CE30(r3 = car manager, r4 = car name string) puts an AI car in the world: it looks for a car of
+// that name in the manager's list (+184), hashes the name (sub_8218FF78, seed 0xABCDEF00 = the attrib key)
+// and builds the car (sub_821150A8 at lr 8211CFFC, sub_8215F508). The free roam wingman comes from here.
+// One car per friend: after the game's own call, call it again with our own name for each friend.
+// NFSC_SPAWN_LOG=1 logs the calls; NFSC_SPAWN_TEST=<car name> spawns one extra car (test).
+extern "C" PPC_FUNC(__imp__sub_8211CE30);
+PPC_FUNC(sub_8211CE30)
+{
+    nfsc::guest::setBase(base);
+    static const bool logOn = [] { const char* e = std::getenv("NFSC_SPAWN_LOG"); return e && *e == '1'; }();
+    static const char* test = std::getenv("NFSC_SPAWN_TEST");
+    static thread_local int depth = 0;
+    uint32_t manager = ctx.r3.u32, name = ctx.r4.u32, lr = uint32_t(ctx.lr);
+    char text[32] = {};
+    if (name >= 0x40000000 || (name >= 0x82000000 && name < 0x83000000))
+        for (int i = 0; i < 31; i++)
+        {
+            char c = char(nfsc::guest::base()[name + i]);
+            if (!c) break;
+            text[i] = (c >= 32 && c < 127) ? c : '?';
+        }
+    depth++;
+    __imp__sub_8211CE30(ctx, base);
+    depth--;
+    uint32_t car = ctx.r3.u32;
+    static int calls = 0;
+    if ((logOn || test) && calls++ < 20)
+        nfsc::log("spawn: lr %08X manager %08X (vtable %08X) name \"%s\" -> car %08X%s", lr, manager,
+            nfsc::guest::load32(manager), text, car, depth ? " (ours)" : "");
+    static bool spawned = false;
+    if (test && *test && !spawned && depth == 0 && car)
+    {
+        spawned = true;
+        uint32_t str = nfsc::kernel::AllocateObject(32);
+        if (!str) return;
+        size_t n = std::min<size_t>(std::strlen(test), 31);
+        std::memcpy(nfsc::guest::base() + str, test, n);
+        nfsc::guest::base()[str + n] = 0;
+        PPCContext c = ctx;
+        c.r3.u32 = manager;
+        c.r4.u32 = str;
+        c.lr = lr;
+        depth++;
+        sub_8211CE30(c, base);
+        depth--;
+        nfsc::log("spawn: test car \"%s\" -> %08X", test, c.r3.u32);
+    }
+}
