@@ -1061,6 +1061,40 @@ namespace
         for (auto& c : kept)
             if (*reinterpret_cast<uint32_t*>(base + c.at) == c.before) back.push_back(c);
         nfsc::log("diff: %zu went back when the setting went back", back.size());
+        // Where they cluster (per 64 KB).
+        {
+            std::map<uint32_t, int> blocks;
+            for (auto& c : back) blocks[c.at >> 16]++;
+            std::string line;
+            for (auto& b : blocks)
+            {
+                char buf[32];
+                std::snprintf(buf, sizeof buf, " %04X:%d", b.first, b.second);
+                line += buf;
+                if (line.size() > 180) { nfsc::log("diff: blocks%s", line.c_str()); line.clear(); }
+            }
+            if (!line.empty()) nfsc::log("diff: blocks%s", line.c_str());
+        }
+        // A table of part pointers: before and after both point into the same 1 MB, and so do the words on
+        // either side, which didn't change.
+        {
+            auto near = [](uint32_t a, uint32_t b) { return a >> 20 == b >> 20 && a >= 0x40000000; };
+            std::vector<Cand> tables;
+            for (auto& c : back)
+            {
+                uint32_t b = _byteswap_ulong(c.before), a = _byteswap_ulong(c.after);
+                if (!near(a, b)) continue;
+                int neighbours = 0;
+                for (int d : { -8, -4, 4, 8 })
+                {
+                    uint32_t n = nfsc::guest::load32(c.at + d);
+                    if (near(n, b)) ++neighbours;
+                }
+                if (neighbours >= 3) tables.push_back(c);
+            }
+            nfsc::log("diff: %zu look like an entry in a table of pointers", tables.size());
+            back = tables;
+        }
         int shown = 0;
         for (auto& c : back)
         {
