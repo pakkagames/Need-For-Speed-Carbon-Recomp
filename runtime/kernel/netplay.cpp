@@ -1002,7 +1002,7 @@ namespace
     struct DumpStart { DumpStart() { if (std::getenv("NFSC_DUMP_RANGE")) std::thread(dumpRange).detach(); } } gDumpStart;
 }
 
-// NFSC_DIFF_AT=<t1>,<t2>,<t3>: find the memory that changes with one setting. Snapshot committed guest memory
+// NFSC_DIFF_AT=<t1>,<t2>[,<t3>]: find the memory that changes with one setting. Snapshot committed guest memory
 // at t1, keep the words unchanged a second later; at t2 (after the setting changed) keep the ones that changed
 // and stay so a second later; at t3 (after it was changed back) keep the ones back at their t1 value. Logs
 // what's left with the words around it.
@@ -1013,7 +1013,8 @@ namespace
         const char* e = std::getenv("NFSC_DIFF_AT");
         if (!e) return;
         double t[3] = {};
-        if (std::sscanf(e, "%lf,%lf,%lf", &t[0], &t[1], &t[2]) != 3) return;
+        int nt = std::sscanf(e, "%lf,%lf,%lf", &t[0], &t[1], &t[2]);
+        if (nt < 2) return;  // two times: a change that stays (a purchase), no going back
         auto start = std::chrono::steady_clock::now();
         auto until = [&](double s) { std::this_thread::sleep_until(start + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(s))); };
         struct Region { uint32_t at; std::vector<uint32_t> words; std::vector<uint8_t> stable; };
@@ -1064,11 +1065,16 @@ namespace
         for (auto& c : cands)
             if (*reinterpret_cast<uint32_t*>(base + c.at) == c.after) kept.push_back(c);
         nfsc::log("diff: %zu of them stayed changed", kept.size());
-        until(t[2]);
         std::vector<Cand> back;
-        for (auto& c : kept)
-            if (*reinterpret_cast<uint32_t*>(base + c.at) == c.before) back.push_back(c);
-        nfsc::log("diff: %zu went back when the setting went back", back.size());
+        if (nt == 3)
+        {
+            until(t[2]);
+            for (auto& c : kept)
+                if (*reinterpret_cast<uint32_t*>(base + c.at) == c.before) back.push_back(c);
+            nfsc::log("diff: %zu went back when the setting went back", back.size());
+        }
+        else
+            back = kept;
         // Where they cluster (per 64 KB).
         {
             std::map<uint32_t, int> blocks;
