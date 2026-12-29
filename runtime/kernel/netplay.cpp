@@ -232,7 +232,9 @@ namespace
 namespace nfsc::netplay
 {
     std::atomic<uint32_t> gPlayerBody{ 0 };
-    std::atomic<uint32_t> gWingmanBody{ 0 };
+    std::atomic<uint32_t> gWingmanBody{ 0 };  // the friend's own car (a traffic car built as theirs)
+    std::atomic<bool> gNextTrafficIsFriend{ false };
+    std::atomic<std::chrono::steady_clock::time_point> gFriendCarSeen{ std::chrono::steady_clock::time_point{} };
     std::atomic<uint32_t> gPlayerCarKey{ 0 }, gRemoteCarKey{ 0 };
     extern std::atomic<uint32_t> gPuppetBody;
     void noteTraffic(uint32_t body);
@@ -326,7 +328,7 @@ PPC_FUNC(sub_82253440)
             if (next <= f || next >= 0x7E000000) break;
             uint32_t ra = nfsc::guest::load32(next - 8);
             if (ra == 0x825330C0) { player = true; break; }
-            if (ra == 0x8211D028) { gWingmanBody = body; break; }
+            if (ra == 0x8211D028) break;  // the cop manager's car (not drawn until a chase): not used
             f = next;
         }
     }
@@ -342,6 +344,13 @@ PPC_FUNC(sub_82253440)
             if (next <= f || next >= 0x7E000000) break;
             if (nfsc::guest::load32(next - 8) == 0x82118128)
             {
+                // The traffic car built with the friend's car key and parts (sub_821150A8 hook) is theirs.
+                if (gNextTrafficIsFriend.exchange(false))
+                {
+                    gWingmanBody = body;
+                    nfsc::log("netplay: the friend's own car is traffic body %08X", body);
+                    break;
+                }
                 noteTraffic(body);
                 break;
             }
@@ -831,10 +840,11 @@ PPC_FUNC(sub_82266A80)
     if (body == gWingmanBody.load())
     {
         wingmanSeen = now;
+        gFriendCarSeen = now;
         if (gPuppetBody.load() != body)
         {
             gPuppetBody = body;
-            nfsc::log("netplay: the other player's car is the crew wingman's (body %08X)", body);
+            nfsc::log("netplay: showing the friend on their own car (body %08X)", body);
         }
     }
     else if (now - wingmanSeen < std::chrono::seconds(1))
@@ -1324,28 +1334,42 @@ PPC_FUNC(sub_821150A8)
     nfsc::guest::setBase(base);
     uint32_t lr = uint32_t(ctx.lr);
     if (lr == 0x82533090) nfsc::netplay::takeMyParts(ctx.r6.u32, ctx.r9.u32, ctx.r10.u32);
-    if (lr == 0x8211CFFC)
+    // Traffic (lr 82118100, r9 = r10 = 0): when the friend has no car of their own on the road, build the
+    // next traffic car as the friend's car (their key and parts); the next traffic body is theirs. If that
+    // makes the traffic code rebuild cars in a loop (more than 8 in 5 s), stop.
+    if (lr == 0x82118100)
     {
-        // Only the parts: handing over the friend's car key too made the wingman code reject the car and
-        // rebuild it every frame. The car record swap (tuning.cpp) already loads the friend's model.
-        // If the wingman still gets rebuilt in a loop (more than 8 times in 5 s), stop giving parts.
+        using namespace nfsc::netplay;
         static std::vector<std::chrono::steady_clock::time_point> recent;
         static bool gaveUp = false;
         auto now = std::chrono::steady_clock::now();
-        recent.push_back(now);
-        while (!recent.empty() && now - recent.front() > std::chrono::seconds(5)) recent.erase(recent.begin());
-        if (!gaveUp && recent.size() > 8)
+        uint32_t mine = gWingmanBody.load();
+        bool need = !mine || now - gFriendCarSeen.load() > std::chrono::seconds(2);
+        static auto askedAt = std::chrono::steady_clock::time_point{};
+        if (gNextTrafficIsFriend.load() && now - askedAt > std::chrono::seconds(3)) gNextTrafficIsFriend = false;
+        if (need && !gaveUp && !gNextTrafficIsFriend.load())
         {
-            gaveUp = true;
-            nfsc::log("netplay: the wingman car keeps being rebuilt; showing it without the friend's parts");
-        }
-        uint32_t key = ctx.r6.u32, flags = ctx.r9.u32, record = ctx.r10.u32;
-        if (!gaveUp && nfsc::netplay::giveFriendParts(key, flags, record))
-        {
-            static int told = 0;
-            if (told++ < 5) nfsc::log("netplay: the wingman car is built with the friend's parts (friend's car %08X, wingman key %08X)", key, ctx.r6.u32);
-            ctx.r9.u32 = flags;
-            ctx.r10.u32 = record;
+            uint32_t key = ctx.r6.u32, flags = ctx.r9.u32, record = ctx.r10.u32;
+            if (giveFriendParts(key, flags, record))
+            {
+                recent.push_back(now);
+                while (!recent.empty() && now - recent.front() > std::chrono::seconds(5)) recent.erase(recent.begin());
+                if (recent.size() > 8)
+                {
+                    gaveUp = true;
+                    nfsc::log("netplay: traffic keeps rebuilding the friend's car; using plain traffic cars");
+                }
+                else
+                {
+                    nfsc::log("netplay: building a traffic car as the friend's car %08X with their parts (was %08X)", key, ctx.r6.u32);
+                    ctx.r6.u32 = key;
+                    ctx.r9.u32 = flags;
+                    ctx.r10.u32 = record;
+                    gWingmanBody = 0;
+                    gNextTrafficIsFriend = true;
+                    askedAt = now;
+                }
+            }
         }
     }
     static const bool logArgs = [] { const char* e = std::getenv("NFSC_CAR_ARGS"); return e && *e == '1'; }();

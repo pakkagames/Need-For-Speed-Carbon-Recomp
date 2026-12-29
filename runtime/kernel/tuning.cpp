@@ -584,7 +584,11 @@ PPC_FUNC(sub_82192B60)
         }
         if (whose && whose[0] == 'p') nfsc::netplay::gPlayerCarKey = key;
         uint32_t friendKey = nfsc::netplay::gRemoteCarKey.load();
-        if (whose && whose[0] == 'w' && friendKey && friendKey != key)
+        // The 8211D028 path turned out to be the cop manager's car (BB9B2938 = "copmidsize"), built ahead of
+        // a chase and not drawn otherwise; the friend's car now comes from traffic (netplay.cpp). The old swap
+        // stays behind NFSC_NET_COP_SWAP=1.
+        static const bool copSwap = [] { const char* e = std::getenv("NFSC_NET_COP_SWAP"); return e && *e == '1'; }();
+        if (copSwap && whose && whose[0] == 'w' && friendKey && friendKey != key)
         {
             PPCContext saved = ctx;
             ctx.r4.u64 = friendKey;
