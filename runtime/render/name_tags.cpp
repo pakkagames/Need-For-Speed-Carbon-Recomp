@@ -17,6 +17,7 @@
 #include <cstring>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace nfsc::netplay { bool FriendTag(float& x, float& y, float& z, std::string& name); }
 
@@ -38,6 +39,54 @@ namespace nfsc::render::nametags
             float f;
             std::memcpy(&f, &raw, 4);
             return f;
+        }
+
+        // NFSC_TAG_SNAP_AT="t1,t2,...": at those times (seconds after the window opens) copy what the screen
+        // shows over the game window, this overlay included, to <NFSC_FRAMES_DIR>/tagsnap_<t>.bmp. The test
+        // screenshots are the game's own picture, so they can't show the tags.
+        void snap(HWND game, int when)
+        {
+            RECT rc{};
+            GetClientRect(game, &rc);
+            POINT o{ 0, 0 };
+            ClientToScreen(game, &o);
+            int w = rc.right, h = rc.bottom;
+            if (w <= 0 || h <= 0) return;
+            HDC screen = GetDC(nullptr);
+            HDC mem = CreateCompatibleDC(screen);
+            BITMAPINFO bi{};
+            bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+            bi.bmiHeader.biWidth = w;
+            bi.bmiHeader.biHeight = h;  // bottom-up, as a BMP file wants
+            bi.bmiHeader.biPlanes = 1;
+            bi.bmiHeader.biBitCount = 32;
+            bi.bmiHeader.biCompression = BI_RGB;
+            void* bits = nullptr;
+            HBITMAP bmp = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+            if (bmp && bits)
+            {
+                HGDIOBJ old = SelectObject(mem, bmp);
+                BitBlt(mem, 0, 0, w, h, screen, o.x, o.y, SRCCOPY | CAPTUREBLT);
+                GdiFlush();
+                const char* dir = std::getenv("NFSC_FRAMES_DIR");
+                std::string path = std::string(dir && *dir ? dir : ".") + "\\tagsnap_" + std::to_string(when) + ".bmp";
+                if (std::FILE* f = std::fopen(path.c_str(), "wb"))
+                {
+                    BITMAPFILEHEADER fh{};
+                    fh.bfType = 0x4D42;
+                    fh.bfOffBits = sizeof fh + sizeof bi.bmiHeader;
+                    fh.bfSize = fh.bfOffBits + uint32_t(w) * h * 4;
+                    std::fwrite(&fh, sizeof fh, 1, f);
+                    std::fwrite(&bi.bmiHeader, sizeof bi.bmiHeader, 1, f);
+                    std::fwrite(bits, 4, size_t(w) * h, f);
+                    std::fclose(f);
+                    nfsc::log("tag: screen copy saved to %s", path.c_str());
+                }
+                SelectObject(mem, old);
+                DeleteObject(bmp);
+            }
+            DeleteDC(mem);
+            ReleaseDC(nullptr, screen);
         }
 
         void run()
@@ -79,8 +128,22 @@ namespace nfsc::render::nametags
             std::string drawn;
             bool shown = false;
 
+            std::vector<int> snaps;
+            if (const char* t = std::getenv("NFSC_TAG_SNAP_AT"))
+                for (const char* q = t; *q;)
+                {
+                    char* end;
+                    long v = std::strtol(q, &end, 10);
+                    if (end == q) break;
+                    snaps.push_back(int(v));
+                    q = *end == ',' ? end + 1 : end;
+                }
+            const auto opened = std::chrono::steady_clock::now();
+            size_t nextSnap = 0;
             for (;;)
             {
+                if (nextSnap < snaps.size() && std::chrono::steady_clock::now() - opened >= std::chrono::seconds(snaps[nextSnap]))
+                    snap(game, snaps[nextSnap++]);
                 MSG msg;
                 while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
                 std::this_thread::sleep_for(std::chrono::milliseconds(16));
