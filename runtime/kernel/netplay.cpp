@@ -993,3 +993,84 @@ namespace
     }
     struct DumpStart { DumpStart() { if (std::getenv("NFSC_DUMP_RANGE")) std::thread(dumpRange).detach(); } } gDumpStart;
 }
+
+// NFSC_DIFF_AT=<t1>,<t2>,<t3>: find the memory that changes with one setting. Snapshot committed guest memory
+// at t1, keep the words unchanged a second later; at t2 (after the setting changed) keep the ones that changed
+// and stay so a second later; at t3 (after it was changed back) keep the ones back at their t1 value. Logs
+// what's left with the words around it.
+namespace
+{
+    void diffRun()
+    {
+        const char* e = std::getenv("NFSC_DIFF_AT");
+        if (!e) return;
+        double t[3] = {};
+        if (std::sscanf(e, "%lf,%lf,%lf", &t[0], &t[1], &t[2]) != 3) return;
+        auto start = std::chrono::steady_clock::now();
+        auto until = [&](double s) { std::this_thread::sleep_until(start + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(s))); };
+        uint8_t* base = nfsc::guest::base();
+        struct Region { uint32_t at; std::vector<uint32_t> words; std::vector<uint8_t> stable; };
+        std::vector<Region> regions;
+        until(t[0]);
+        for (auto r : { std::pair<uint32_t, uint32_t>{ 0x40000000, 0x7F000000 }, { 0xA0000000, 0xC0000000 } })
+        {
+            uint64_t a = r.first;
+            while (a < r.second)
+            {
+                MEMORY_BASIC_INFORMATION mi{};
+                if (!VirtualQuery(base + a, &mi, sizeof mi)) break;
+                uint64_t s0 = uint64_t(static_cast<uint8_t*>(mi.BaseAddress) - base), s1 = s0 + mi.RegionSize;
+                if (mi.State == MEM_COMMIT && (mi.Protect & (PAGE_READWRITE | PAGE_READONLY | PAGE_EXECUTE_READWRITE)) && !(mi.Protect & PAGE_GUARD))
+                {
+                    Region g;
+                    g.at = uint32_t(std::max<uint64_t>(s0, a));
+                    size_t n = size_t((std::min<uint64_t>(s1, r.second) - g.at) / 4);
+                    g.words.assign(reinterpret_cast<uint32_t*>(base + g.at), reinterpret_cast<uint32_t*>(base + g.at) + n);
+                    regions.push_back(std::move(g));
+                }
+                a = s1;
+            }
+        }
+        until(t[0] + 1);
+        size_t stable = 0;
+        for (auto& g : regions)
+        {
+            g.stable.assign(g.words.size(), 0);
+            const uint32_t* live = reinterpret_cast<uint32_t*>(base + g.at);
+            for (size_t i = 0; i < g.words.size(); i++)
+                if (live[i] == g.words[i]) { g.stable[i] = 1; ++stable; }
+        }
+        nfsc::log("diff: %zu regions, %zu stable words", regions.size(), stable);
+        struct Cand { uint32_t at, before, after; };
+        std::vector<Cand> cands;
+        until(t[1]);
+        for (auto& g : regions)
+        {
+            const uint32_t* live = reinterpret_cast<uint32_t*>(base + g.at);
+            for (size_t i = 0; i < g.words.size(); i++)
+                if (g.stable[i] && live[i] != g.words[i]) cands.push_back({ uint32_t(g.at + i * 4), g.words[i], live[i] });
+        }
+        nfsc::log("diff: %zu words changed with the setting", cands.size());
+        until(t[1] + 1);
+        std::vector<Cand> kept;
+        for (auto& c : cands)
+            if (*reinterpret_cast<uint32_t*>(base + c.at) == c.after) kept.push_back(c);
+        nfsc::log("diff: %zu of them stayed changed", kept.size());
+        until(t[2]);
+        std::vector<Cand> back;
+        for (auto& c : kept)
+            if (*reinterpret_cast<uint32_t*>(base + c.at) == c.before) back.push_back(c);
+        nfsc::log("diff: %zu went back when the setting went back", back.size());
+        int shown = 0;
+        for (auto& c : back)
+        {
+            if (shown++ >= 150) break;
+            uint32_t a = c.at & ~15u;
+            nfsc::log("diff: %08X %08X -> %08X | %08X: %08X %08X %08X %08X | %08X %08X %08X %08X", c.at, _byteswap_ulong(c.before),
+                _byteswap_ulong(c.after), a, nfsc::guest::load32(a - 16), nfsc::guest::load32(a - 12), nfsc::guest::load32(a - 8),
+                nfsc::guest::load32(a - 4), nfsc::guest::load32(a), nfsc::guest::load32(a + 4), nfsc::guest::load32(a + 8),
+                nfsc::guest::load32(a + 12));
+        }
+    }
+    struct DiffStart { DiffStart() { if (std::getenv("NFSC_DIFF_AT")) std::thread(diffRun).detach(); } } gDiffStart;
+}
