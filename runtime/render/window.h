@@ -11,4 +11,6 @@ namespace nfsc::render::window
     void SettingsChanged();
     // Saves the next painted picture with its overlay as a BMP (only when the overlay draws something).
     void RequestCapture(const std::string& path);
+    // The game window (HWND on Windows; null before it opens).
+    void* Handle();
 }

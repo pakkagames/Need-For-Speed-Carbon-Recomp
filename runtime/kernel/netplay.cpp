@@ -413,6 +413,7 @@ namespace nfsc::netplay
             uint32_t carKey;   // host byte order
             uint32_t flags;    // the r9 value that went with the record
             uint8_t record[kPartsBytes];  // guest byte order, copied as is
+            char name[32];     // the sender's name (shown over their car), NUL-terminated
         };
         PartsPacket gMyParts{}, gRemoteParts{};
         bool gHaveMyParts = false, gHaveRemoteParts = false;
@@ -1368,6 +1369,44 @@ namespace
 // NFSC_NET_PARTS=0 turns the wingman side off. NFSC_CAR_ARGS=1 logs the calls.
 namespace nfsc::netplay
 {
+    // The name shown over our car on the friends' screens: NFSC_GAMERTAG, else "name=" in netplay.ini, else
+    // "Player".
+    std::string myName()
+    {
+        static const std::string name = [] {
+            if (const char* e = std::getenv("NFSC_GAMERTAG"); e && *e) return std::string(e);
+            std::string n;
+            if (std::FILE* f = _wfopen((files::DataDir() / "netplay.ini").c_str(), L"r"))
+            {
+                char line[256];
+                while (std::fgets(line, sizeof line, f))
+                {
+                    std::string l = line;
+                    while (!l.empty() && (l.back() == '\n' || l.back() == '\r' || l.back() == ' ')) l.pop_back();
+                    if (l.rfind("name=", 0) == 0) n = l.substr(5);
+                }
+                std::fclose(f);
+            }
+            return n.empty() ? std::string("Player") : n;
+        }();
+        return name;
+    }
+    // For the name tags (render/name_tags.cpp): where the friend's car is (world, z up) and their name.
+    bool FriendTag(float& x, float& y, float& z, std::string& name)
+    {
+        uint32_t body = gWingmanBody.load();
+        if (!body || !guest::base()) return false;
+        if (std::chrono::steady_clock::now() - gFriendCarSeen.load() > std::chrono::seconds(1)) return false;
+        {
+            std::lock_guard l(gStateLock);
+            if (!gHaveRemote || std::chrono::steady_clock::now() - gRemoteAt > std::chrono::seconds(2)) return false;
+            name = gHaveRemoteParts && gRemoteParts.name[0] ? std::string(gRemoteParts.name, strnlen(gRemoteParts.name, sizeof gRemoteParts.name)) : std::string("Friend");
+        }
+        x = f32(body + 0x40);
+        y = f32(body + 0x44);
+        z = f32(body + 0x48);
+        return true;
+    }
     void takeMyParts(uint32_t key, uint32_t flags, uint32_t record)
     {
         uint8_t* b = guest::base();
@@ -1379,6 +1418,7 @@ namespace nfsc::netplay
         gMyParts.carKey = key;
         gMyParts.flags = flags;
         std::memcpy(gMyParts.record, b + record, kPartsBytes);
+        std::snprintf(gMyParts.name, sizeof gMyParts.name, "%s", myName().c_str());
         // NFSC_NET_PARTS_TEST="slot=hex,...": change 16-bit slots in the copy that is sent (a test without
         // shop menus; slot 78 = hood, 0CBA = Beast on the RX-8).
         if (const char* t = std::getenv("NFSC_NET_PARTS_TEST"))

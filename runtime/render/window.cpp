@@ -18,6 +18,7 @@
 
 #include "settings.h"
 #include "video_menu.h"
+#include "name_tags.h"
 #include "xenia/nfsc_stats.h"
 
 namespace nfsc::gpu::d3d12 { bool Requested(); }  // kernel/gpu.h
@@ -260,10 +261,13 @@ namespace nfsc::render::window
         }
     }
 
+    void* Handle() { return gWindow; }
+
     void Show(const uint32_t* rgba, uint32_t width, uint32_t height, uint32_t stride)
     {
         static std::once_flag started;
-        std::call_once(started, [] { std::thread(thread).detach(); });
+        std::call_once(started, [] { std::thread(thread).detach(); nametags::Start(); });
+        nametags::FrameSize(width, height);
         videomenu::DetectVideoPage(rgba, width, height, stride);
         if (gPresentChild)
         {
