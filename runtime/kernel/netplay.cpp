@@ -1214,8 +1214,11 @@ PPC_FUNC(sub_821150A8)
     if (show)
     {
         nfsc::log("car-args: #%d lr %08X r3 %08X r4 %08X r5 %08X r6 %08X r7 %08X r8 %08X r9 %08X", calls, lr, r[3], r[4], r[5], r[6], r[7], r[8], r[9]);
-        auto dump = [](const char* what, uint32_t at, int words) {
+        auto dump = [base](const char* what, uint32_t at, int words) {
             if (at < 0x40000000 || at >= 0xC0000000) return;
+            MEMORY_BASIC_INFORMATION mi{};
+            if (!VirtualQuery(base + at, &mi, sizeof mi) || mi.State != MEM_COMMIT ||
+                static_cast<uint8_t*>(mi.BaseAddress) + mi.RegionSize < base + at + words * 4) return;
             for (int i = 0; i < words; i += 8)
             {
                 char line[256];
@@ -1225,18 +1228,26 @@ PPC_FUNC(sub_821150A8)
             }
         };
         dump("r4", r[4] - 80, 48);
-        // r7+0xA0: car key, slot count, pointer to the 16-bit part numbers (FFFF = empty slot).
-        if (r[7] >= 0x40000000) dump("parts", nfsc::guest::load32(r[7] + 0xA8), 256);
-        for (int i = 6; i <= 9; i++)
-        {
-            char what[8];
-            std::snprintf(what, sizeof what, "r%d", i);
-            dump(what, r[i], 64);
-        }
     }
     __imp__sub_821150A8(ctx, base);
     if (show)
     {
+        auto dump = [base](const char* what, uint32_t at, int words) {
+            if (at < 0x40000000 || at >= 0xC0000000) return;
+            MEMORY_BASIC_INFORMATION mi{};
+            if (!VirtualQuery(base + at, &mi, sizeof mi) || mi.State != MEM_COMMIT ||
+                static_cast<uint8_t*>(mi.BaseAddress) + mi.RegionSize < base + at + words * 4) return;
+            for (int i = 0; i < words; i += 8)
+            {
+                char line[256];
+                int n = std::snprintf(line, sizeof line, "car-args:   %s %08X:", what, at + i * 4);
+                for (int k = 0; k < 8; k++) n += std::snprintf(line + n, sizeof line - n, " %08X", nfsc::guest::load32(at + (i + k) * 4));
+                nfsc::log("%s", line);
+            }
+        };
+        // After the call. r7+0xA0: car key, slot count, pointer to the 16-bit part numbers (FFFF = empty).
+        dump("r7", r[7], 48);
+        dump("parts", nfsc::guest::load32(r[7] + 0xA8), 256);
         uint32_t ret = ctx.r3.u32;
         nfsc::log("car-args: returned %08X -> %08X %08X", ret, nfsc::guest::load32(ret), nfsc::guest::load32(ret + 4));
     }
