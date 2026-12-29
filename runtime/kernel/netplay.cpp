@@ -979,24 +979,41 @@ namespace
     {
         const char* r = std::getenv("NFSC_DUMP_RANGE");
         const char* t = std::getenv("NFSC_FIND_AT");
-        if (!r || !t) return;
-        std::this_thread::sleep_for(std::chrono::duration<double>(std::atof(t) + 2));
-        // Ranges "from-to" separated by ';'.
-        for (const char* p = r; *p;)
-        {
-            char* end;
-            uint32_t from = uint32_t(std::strtoul(p, &end, 16));
-            if (end == p) break;
-            uint32_t to = from + 0x1000;
-            if (*end == '-') to = uint32_t(std::strtoul(end + 1, &end, 16));
-            for (uint32_t a = from & ~15u; a < to; a += 32)
+        const char* ts = std::getenv("NFSC_DUMP_AT");  // "t1,t2,...": dump at each of these times instead
+        if (!r || (!t && !ts)) return;
+        std::vector<double> times;
+        if (ts)
+            for (const char* q = ts; *q;)
             {
-                char line[256];
-                int n = std::snprintf(line, sizeof line, "dump: %08X", a);
-                for (int i = 0; i < 8; i++) n += std::snprintf(line + n, sizeof line - n, " %08X", nfsc::guest::load32(a + i * 4));
-                nfsc::log("%s", line);
+                char* e;
+                double v = std::strtod(q, &e);
+                if (e == q) break;
+                times.push_back(v);
+                q = *e == ',' ? e + 1 : e;
             }
-            p = *end == ';' ? end + 1 : end;
+        else
+            times.push_back(std::atof(t) + 2);
+        auto start = std::chrono::steady_clock::now();
+        for (double when : times)
+        {
+            std::this_thread::sleep_until(start + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(when)));
+            // Ranges "from-to" separated by ';'.
+            for (const char* p = r; *p;)
+            {
+                char* end;
+                uint32_t from = uint32_t(std::strtoul(p, &end, 16));
+                if (end == p) break;
+                uint32_t to = from + 0x1000;
+                if (*end == '-') to = uint32_t(std::strtoul(end + 1, &end, 16));
+                for (uint32_t a = from & ~15u; a < to; a += 32)
+                {
+                    char line[256];
+                    int n = std::snprintf(line, sizeof line, "dump@%.0f: %08X", when, a);
+                    for (int i = 0; i < 8; i++) n += std::snprintf(line + n, sizeof line - n, " %08X", nfsc::guest::load32(a + i * 4));
+                    nfsc::log("%s", line);
+                }
+                p = *end == ';' ? end + 1 : end;
+            }
         }
     }
     struct DumpStart { DumpStart() { if (std::getenv("NFSC_DUMP_RANGE")) std::thread(dumpRange).detach(); } } gDumpStart;
