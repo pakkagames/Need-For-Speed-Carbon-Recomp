@@ -922,3 +922,25 @@ namespace
     }
     struct FindStart { FindStart() { if (std::getenv("NFSC_FIND_VALUE")) std::thread(findValues).detach(); } } gFindStart;
 }
+
+// NFSC_DUMP_RANGE=<hex from>-<hex to> at NFSC_FIND_AT seconds: dump those guest words (16 per line).
+namespace
+{
+    void dumpRange()
+    {
+        const char* r = std::getenv("NFSC_DUMP_RANGE");
+        const char* t = std::getenv("NFSC_FIND_AT");
+        if (!r || !t) return;
+        char* end;
+        uint32_t from = uint32_t(std::strtoul(r, &end, 16)), to = *end == '-' ? uint32_t(std::strtoul(end + 1, nullptr, 16)) : from + 0x1000;
+        std::this_thread::sleep_for(std::chrono::duration<double>(std::atof(t) + 2));
+        for (uint32_t a = from & ~15u; a < to; a += 32)
+        {
+            char line[256];
+            int n = std::snprintf(line, sizeof line, "dump: %08X", a);
+            for (int i = 0; i < 8; i++) n += std::snprintf(line + n, sizeof line - n, " %08X", nfsc::guest::load32(a + i * 4));
+            nfsc::log("%s", line);
+        }
+    }
+    struct DumpStart { DumpStart() { if (std::getenv("NFSC_DUMP_RANGE")) std::thread(dumpRange).detach(); } } gDumpStart;
+}
