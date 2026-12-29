@@ -386,6 +386,14 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   profile, firewall rules and SSDP service; not yet seen run.)
 - Later, for the relay server (option 3): the user asked to look for a free cloud tier that's worth it, or
   a really cheap but good server.
+- The friend's own car model (2026-12-28): car records (pvehicle) are looked up from 82114D10; the player's
+  through 825330C0 (key D6334437 in the test save), the free roam crew wingman's through 8211D028 (BB9B2938).
+  The packet now carries the sender's record key; the receiver loads its wingman with the friend's record
+  (if this game has it; else the wingman keeps its own) and shows the friend on the wingman's body (made
+  through 8211D028), falling back to a traffic car with no wingman. Verified with two copies: "the wingman's
+  car is the friend's (record D6334437 instead of BB9B2938)"; the friend copy shows a second RX-8 beside
+  it that then drives off. The paint and parts are the record's stock ones (black), not the friend's own.
+  The friend must be connected before free roam loads (the wingman is chosen then).
 - Next: a car that's sure to stay loaded (or make one: traffic far from the local player may be culled),
   the other player's own car model instead of a traffic car, stop its AI, names over cars, connecting over
   the internet (a relay or direct with port forwarding), more than two players.
