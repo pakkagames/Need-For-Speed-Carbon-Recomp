@@ -535,3 +535,7 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   off to the right (= -x, west) at 292 s, and gone behind the buildings after that. So the drawn car does
   follow the network position. (Why NFSC_NET_TEST_AHEAD/FACE had no visible effect on it is not known.)
   Copy 1 shows copy 2 the same way (puppet body A0AC3130). Hood and paint still not seen up close.
+- Close-up attempts (2026-12-29 13:36, 13:54): scripted driving can't aim the camera at the friend's car:
+  copy 1 turning (steerleft went toward +x, hidden behind copy 2's own car in its view), then copy 2
+  turning round (its camera then faced another street). Hood/paint still to be seen; easiest in a real
+  session, or with a camera helper.
