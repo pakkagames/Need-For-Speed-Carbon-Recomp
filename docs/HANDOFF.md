@@ -451,6 +451,11 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   word shows up next to the wingman's body (A0ABEE0C). Not yet seen on screen (the camera faces your own car),
   and paint is not checked yet (it should be in the same record: after the part numbers there's a block like
   01000000 00001C46 00001C4D 3F800000 3F800000 ...). NFSC_NET_PARTS=0 turns it off.
+  NOT VISIBLE (2026-12-29): with the wingman as the puppet (body A0ABDEE0, written every frame, 38 log lines),
+  nothing shows on screen at any test offset (NFSC_NET_TEST_AHEAD=-1, NFSC_NET_TEST_SIDE=3.5,-3.5,6,-6 cycling
+  every 20 s, NFSC_NET_TEST_FACE=1 turns it round). Traffic-body puppets did show (12 m ahead, earlier). So
+  the wingman is either not drawn while it is "away" or drawn from another matrix. Guessed paint slots for
+  the test: 91 and 109 (1C46 -> 1C47; paint parts look generic, 0x1Cxx, unlike the RX-8's 0x0Bxx-0x0Dxx).
   (Old) Next: a netplay packet with the list, and write the friend's list into the wingman's car when it loads
   (find the wingman's equivalent call; car-args only saw the player at lr 82533090 and traffic at 82118100).
   (Old note) Better next step: find the parts by code, not by diffing: the function that turns the save's customization
