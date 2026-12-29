@@ -377,8 +377,11 @@ namespace nfsc::netplay
     // one of them; if the game stops updating it (the car was taken away), another one is used.
     std::map<uint32_t, std::chrono::steady_clock::time_point> gTraffic;
     std::mutex gTrafficLock;
+    std::atomic<uint32_t> gFirstTraffic{ 0 };
     void noteTraffic(uint32_t body)
     {
+        uint32_t none = 0;
+        gFirstTraffic.compare_exchange_strong(none, body);
         std::lock_guard l(gTrafficLock);
         gTraffic[body] = std::chrono::steady_clock::time_point{};
     }
@@ -834,6 +837,36 @@ PPC_FUNC(sub_82266A80)
     }
     if (!body) return;
     auto now = std::chrono::steady_clock::now();
+    // NFSC_NET_TEST_CONTROL=<side metres>: a test. Put the first plain traffic car NFSC_NET_TEST_AHEAD metres
+    // ahead of our car and this far to the side (turned round with NFSC_NET_TEST_FACE=1), to see whether a
+    // plain traffic car shows where the friend's car doesn't.
+    static const float control = [] { const char* e = std::getenv("NFSC_NET_TEST_CONTROL"); return e ? float(std::atof(e)) : 0.0f; }();
+    if (control != 0 && body == gFirstTraffic.load() && body != gWingmanBody.load() && gPlayerBody.load())
+    {
+        static const float ahead = [] { const char* e = std::getenv("NFSC_NET_TEST_AHEAD"); return e ? float(std::atof(e)) : 12.0f; }();
+        static const bool face = [] { const char* e = std::getenv("NFSC_NET_TEST_FACE"); return e && *e == '1'; }();
+        uint32_t me = gPlayerBody.load();
+        uint8_t m[64];
+        std::memcpy(m, nfsc::guest::base() + me + 0x10, 64);
+        for (int k = 0; k < 3; k++)
+        {
+            float p = f32(me + 0x40 + k * 4) + f32(me + 0x10 + k * 4) * ahead + f32(me + 0x20 + k * 4) * control;
+            uint32_t raw;
+            std::memcpy(&raw, &p, 4);
+            raw = __builtin_bswap32(raw);
+            std::memcpy(m + 48 + k * 4, &raw, 4);
+        }
+        if (face)
+            for (int row = 0; row < 2; row++)
+                for (int k = 0; k < 3; k++) m[row * 16 + k * 4] ^= 0x80;
+        std::memcpy(nfsc::guest::base() + body + 0x10, m, 64);
+        std::memset(nfsc::guest::base() + body + 0x50, 0, 16);
+        uint32_t sim = nfsc::guest::load32(self + 40);
+        if (sim) std::memcpy(nfsc::guest::base() + sim, m, 64);
+        static int told = 0;
+        if (told++ == 0) nfsc::log("netplay: test: plain traffic car %08X placed beside the friend's car", body);
+        return;
+    }
     // The crew wingman (loaded as the friend's car when a friend is connected) shows the friend; traffic
     // cars only when there's no wingman.
     static auto wingmanSeen = std::chrono::steady_clock::time_point{};
