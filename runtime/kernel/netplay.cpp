@@ -1078,17 +1078,17 @@ namespace
         // A table of part pointers: before and after both point into the same 1 MB, and so do the words on
         // either side, which didn't change.
         {
-            auto near = [](uint32_t a, uint32_t b) { return a >> 20 == b >> 20 && a >= 0x40000000; };
+            auto sameMb = [](uint32_t a, uint32_t b) { return a >> 20 == b >> 20 && a >= 0x40000000; };
             std::vector<Cand> tables;
             for (auto& c : back)
             {
                 uint32_t b = _byteswap_ulong(c.before), a = _byteswap_ulong(c.after);
-                if (!near(a, b)) continue;
+                if (!sameMb(a, b)) continue;
                 int neighbours = 0;
                 for (int d : { -8, -4, 4, 8 })
                 {
                     uint32_t n = nfsc::guest::load32(c.at + d);
-                    if (near(n, b)) ++neighbours;
+                    if (sameMb(n, b)) ++neighbours;
                 }
                 if (neighbours >= 3) tables.push_back(c);
             }
