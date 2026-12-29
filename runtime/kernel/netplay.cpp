@@ -1562,14 +1562,14 @@ PPC_FUNC(sub_82117FD8)
 // column 3). Logs up to 80 per scan with the player's position in that view space.
 namespace
 {
-    float bef(const uint8_t* p)
+    float camBef(const uint8_t* p)
     {
         uint32_t raw = (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | p[3];
         float f;
         std::memcpy(&f, &raw, 4);
         return f;
     }
-    float f32be(uint32_t a) { return bef(nfsc::guest::base() + a); }
+    float f32be(uint32_t a) { return camBef(nfsc::guest::base() + a); }
     void camScan()
     {
         const char* e = std::getenv("NFSC_CAM_SCAN_AT");
@@ -1606,7 +1606,7 @@ namespace
                         {
                             const uint8_t* p = base + m;
                             float f[16];
-                            for (int i = 0; i < 16; i++) f[i] = bef(p + i * 4);
+                            for (int i = 0; i < 16; i++) f[i] = camBef(p + i * 4);
                             auto len = [&](int r0) { return f[r0] * f[r0] + f[r0 + 1] * f[r0 + 1] + f[r0 + 2] * f[r0 + 2]; };
                             auto dot = [&](int r0, int r1) { return f[r0] * f[r1] + f[r0 + 1] * f[r1 + 1] + f[r0 + 2] * f[r1 + 2]; };
                             bool unit = std::fabs(len(0) - 1) < 0.02f && std::fabs(len(4) - 1) < 0.02f && std::fabs(len(8) - 1) < 0.02f;
