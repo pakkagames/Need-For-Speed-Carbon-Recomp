@@ -993,28 +993,46 @@ namespace
             }
         else
             times.push_back(std::atof(t) + 2);
+        // Parse the ranges once.
+        std::vector<std::pair<uint32_t, uint32_t>> ranges;
+        for (const char* p = r; *p;)
+        {
+            char* end;
+            uint32_t from = uint32_t(std::strtoul(p, &end, 16));
+            if (end == p) break;
+            uint32_t to = from + 0x1000;
+            if (*end == '-') to = uint32_t(std::strtoul(end + 1, &end, 16));
+            ranges.push_back({ from & ~31u, to });
+            p = *end == ';' ? end + 1 : end;
+        }
+        // Copy the words at each time (logging is slow), then log: everything for one time, or with several
+        // times only the 32-byte lines that differ between them.
+        std::vector<std::vector<uint32_t>> snaps;
         auto start = std::chrono::steady_clock::now();
         for (double when : times)
         {
             std::this_thread::sleep_until(start + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(when)));
-            // Ranges "from-to" separated by ';'.
-            for (const char* p = r; *p;)
+            std::vector<uint32_t> w;
+            for (auto& g : ranges)
+                for (uint32_t a = g.first; a < g.second; a += 4) w.push_back(nfsc::guest::load32(a));
+            snaps.push_back(std::move(w));
+        }
+        size_t i = 0, shown = 0;
+        for (auto& g : ranges)
+            for (uint32_t a = g.first; a < g.second; a += 32, i += 8)
             {
-                char* end;
-                uint32_t from = uint32_t(std::strtoul(p, &end, 16));
-                if (end == p) break;
-                uint32_t to = from + 0x1000;
-                if (*end == '-') to = uint32_t(std::strtoul(end + 1, &end, 16));
-                for (uint32_t a = from & ~15u; a < to; a += 32)
+                bool differs = snaps.size() == 1;
+                for (size_t s = 1; s < snaps.size() && !differs; s++)
+                    for (int k = 0; k < 8 && i + k < snaps[0].size(); k++) differs |= snaps[s][i + k] != snaps[0][i + k];
+                if (!differs || shown++ >= 1500) continue;
+                for (size_t s = 0; s < snaps.size(); s++)
                 {
                     char line[256];
-                    int n = std::snprintf(line, sizeof line, "dump@%.0f: %08X", when, a);
-                    for (int i = 0; i < 8; i++) n += std::snprintf(line + n, sizeof line - n, " %08X", nfsc::guest::load32(a + i * 4));
+                    int n = std::snprintf(line, sizeof line, "dump@%.0f: %08X", times[s], a);
+                    for (int k = 0; k < 8 && i + k < snaps[s].size(); k++) n += std::snprintf(line + n, sizeof line - n, " %08X", snaps[s][i + k]);
                     nfsc::log("%s", line);
                 }
-                p = *end == ';' ? end + 1 : end;
             }
-        }
     }
     struct DumpStart { DumpStart() { if (std::getenv("NFSC_DUMP_RANGE")) std::thread(dumpRange).detach(); } } gDumpStart;
 }
