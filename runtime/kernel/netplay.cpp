@@ -1197,3 +1197,45 @@ namespace
     }
     struct DiffStart { DiffStart() { if (std::getenv("NFSC_DIFF_AT")) std::thread(diffRun).detach(); } } gDiffStart;
 }
+
+// NFSC_CAR_ARGS=1: log what the free-roam player car loader (sub_82532BE8) hands to sub_821150A8 just before
+// it creates the car (r4 = an object inside the car's record, r6-r9 = setup values), with the memory each
+// pointer leads to, and the 8 bytes it returns. Looking for the saved customization (parts and paint).
+extern "C" PPC_FUNC(__imp__sub_821150A8);
+PPC_FUNC(sub_821150A8)
+{
+    static const bool on = [] { const char* e = std::getenv("NFSC_CAR_ARGS"); return e && *e == '1'; }();
+    if (!on) { __imp__sub_821150A8(ctx, base); return; }
+    nfsc::guest::setBase(base);
+    uint32_t r[10] = { 0, 0, 0, ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, ctx.r7.u32, ctx.r8.u32, ctx.r9.u32 };
+    uint32_t lr = uint32_t(ctx.lr);
+    static int calls = 0;
+    bool show = calls++ < 6;
+    if (show)
+    {
+        nfsc::log("car-args: #%d lr %08X r3 %08X r4 %08X r5 %08X r6 %08X r7 %08X r8 %08X r9 %08X", calls, lr, r[3], r[4], r[5], r[6], r[7], r[8], r[9]);
+        auto dump = [](const char* what, uint32_t at, int words) {
+            if (at < 0x40000000 || at >= 0xC0000000) return;
+            for (int i = 0; i < words; i += 8)
+            {
+                char line[256];
+                int n = std::snprintf(line, sizeof line, "car-args:   %s %08X:", what, at + i * 4);
+                for (int k = 0; k < 8; k++) n += std::snprintf(line + n, sizeof line - n, " %08X", nfsc::guest::load32(at + (i + k) * 4));
+                nfsc::log("%s", line);
+            }
+        };
+        dump("r4", r[4] - 80, 160);
+        for (int i = 6; i <= 9; i++)
+        {
+            char what[8];
+            std::snprintf(what, sizeof what, "r%d", i);
+            dump(what, r[i], 64);
+        }
+    }
+    __imp__sub_821150A8(ctx, base);
+    if (show)
+    {
+        uint32_t ret = ctx.r3.u32;
+        nfsc::log("car-args: returned %08X -> %08X %08X", ret, nfsc::guest::load32(ret), nfsc::guest::load32(ret + 4));
+    }
+}
