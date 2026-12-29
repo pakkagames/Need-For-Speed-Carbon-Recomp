@@ -1131,6 +1131,30 @@ namespace
             }
             if (!line.empty()) nfsc::log("diff: blocks%s", line.c_str());
         }
+        // What a list of parts should look like: a pointer that moves a little within the parts database, or
+        // a 16-bit part number that changes by a little (the other half of the word unchanged).
+        {
+            std::map<uint32_t, int> count;
+            for (auto& c : back) count[c.at >> 16]++;
+            int ptrs = 0, idx = 0;
+            for (auto& c : back)
+            {
+                uint32_t b = _byteswap_ulong(c.before), a = _byteswap_ulong(c.after);
+                uint32_t d = a > b ? a - b : b - a;
+                bool ptr = b >= 0x40000000 && a >= 0x40000000 && d < 0x100000 && count[c.at >> 16] <= 400;
+                bool half = ((a ^ b) & 0xFFFF0000) == 0 || ((a ^ b) & 0x0000FFFF) == 0;
+                uint32_t hb = ((a ^ b) & 0xFFFF0000) ? b >> 16 : b & 0xFFFF, ha = ((a ^ b) & 0xFFFF0000) ? a >> 16 : a & 0xFFFF;
+                bool index = half && !ptr && (ha > hb ? ha - hb : hb - ha) < 0x800 && b != 0 && count[c.at >> 16] <= 400 && (a >> 24) != 0x3F && (a >> 24) != 0xBF && (a >> 24) != 0x40 && (a >> 24) != 0xC0;
+                if ((ptr && ptrs++ < 120) || (index && idx++ < 120))
+                {
+                    uint32_t q = c.at & ~15u;
+                    nfsc::log("diff-%s: %08X %08X -> %08X | %08X: %08X %08X %08X %08X | %08X %08X %08X %08X", ptr ? "ptr" : "idx", c.at, b, a, q,
+                        nfsc::guest::load32(q - 16), nfsc::guest::load32(q - 12), nfsc::guest::load32(q - 8), nfsc::guest::load32(q - 4),
+                        nfsc::guest::load32(q), nfsc::guest::load32(q + 4), nfsc::guest::load32(q + 8), nfsc::guest::load32(q + 12));
+                }
+            }
+            nfsc::log("diff: %d pointer moves, %d part-number changes", ptrs, idx);
+        }
         // A table of part pointers: before and after both point into the same 1 MB, and so do the words on
         // either side, which didn't change.
         {
