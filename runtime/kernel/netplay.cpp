@@ -1101,12 +1101,21 @@ namespace
                 if (neighbours >= 3) tables.push_back(c);
             }
             nfsc::log("diff: %zu look like an entry in a table of pointers", tables.size());
-            back = tables;
+            // Then the quiet places: 64 KB blocks where 12 or fewer words changed (render data changes in
+            // thousands; a record of settings in a few).
+            std::map<uint32_t, int> count;
+            for (auto& c : back) count[c.at >> 16]++;
+            std::vector<Cand> quiet = tables;
+            for (auto& c : back)
+                if (count[c.at >> 16] <= 12 && std::find_if(tables.begin(), tables.end(), [&](const Cand& t) { return t.at == c.at; }) == tables.end())
+                    quiet.push_back(c);
+            nfsc::log("diff: %zu in quiet places", quiet.size());
+            back = quiet;
         }
         int shown = 0;
         for (auto& c : back)
         {
-            if (shown++ >= 150) break;
+            if (shown++ >= 300) break;
             uint32_t a = c.at & ~15u;
             nfsc::log("diff: %08X %08X -> %08X | %08X: %08X %08X %08X %08X | %08X %08X %08X %08X", c.at, _byteswap_ulong(c.before),
                 _byteswap_ulong(c.after), a, nfsc::guest::load32(a - 16), nfsc::guest::load32(a - 12), nfsc::guest::load32(a - 8),
