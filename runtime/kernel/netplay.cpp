@@ -1299,11 +1299,24 @@ PPC_FUNC(sub_821150A8)
     if (lr == 0x82533090) nfsc::netplay::takeMyParts(ctx.r6.u32, ctx.r9.u32, ctx.r10.u32);
     if (lr == 0x8211CFFC)
     {
-        uint32_t key = ctx.r6.u32, flags = ctx.r9.u32, record = ctx.r10.u32;
-        if (nfsc::netplay::giveFriendParts(key, flags, record))
+        // Only the parts: handing over the friend's car key too made the wingman code reject the car and
+        // rebuild it every frame. The car record swap (tuning.cpp) already loads the friend's model.
+        // If the wingman still gets rebuilt in a loop (more than 8 times in 5 s), stop giving parts.
+        static std::vector<std::chrono::steady_clock::time_point> recent;
+        static bool gaveUp = false;
+        auto now = std::chrono::steady_clock::now();
+        recent.push_back(now);
+        while (!recent.empty() && now - recent.front() > std::chrono::seconds(5)) recent.erase(recent.begin());
+        if (!gaveUp && recent.size() > 8)
         {
-            nfsc::log("netplay: the wingman car is built as the friend's car %08X with their parts (was %08X)", key, ctx.r6.u32);
-            ctx.r6.u32 = key;
+            gaveUp = true;
+            nfsc::log("netplay: the wingman car keeps being rebuilt; showing it without the friend's parts");
+        }
+        uint32_t key = ctx.r6.u32, flags = ctx.r9.u32, record = ctx.r10.u32;
+        if (!gaveUp && nfsc::netplay::giveFriendParts(key, flags, record))
+        {
+            static int told = 0;
+            if (told++ < 5) nfsc::log("netplay: the wingman car is built with the friend's parts (friend's car %08X, wingman key %08X)", key, ctx.r6.u32);
             ctx.r9.u32 = flags;
             ctx.r10.u32 = record;
         }
