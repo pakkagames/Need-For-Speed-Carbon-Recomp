@@ -1,4 +1,4 @@
-param([switch]$NoPause)
+param([switch]$NoPause, [switch]$BuildOnly)
 # Start from the system's own environment, so repeated runs from the watcher don't keep growing PATH
 # (the Visual Studio setup below appends to it each run).
 $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
@@ -256,6 +256,13 @@ try {
             "== SSDP and UPnP services" | Out-File $diag -Append
             Get-Service SSDPSRV, upnphost -ErrorAction SilentlyContinue | Format-Table Name, Status, StartType -AutoSize | Out-String | Out-File $diag -Append
         } catch { "diag failed: $_" | Out-File $diag -Append }
+    }
+
+    # -BuildOnly (the friend setup kit): stop after the build, without the test run.
+    if ($BuildOnly) {
+        Step "DONE (built, not run)"
+        try { Stop-Transcript | Out-Null } catch {}
+        return
     }
 
     # ---- 6. Run ----
