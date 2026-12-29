@@ -558,19 +558,21 @@ namespace nfsc::tuning
 // parts looked up while making them. Every car goes through the same code, so the first lookup from each call
 // chain after a load is the player's: it gets a private copy of the part with the tuning, and the same chain
 // again (the other cars, the same model included) gets the shared stock part. NFSC_TUNING_LOOKUPS=1 logs it.
+namespace nfsc::netplay
+{
+    extern std::atomic<uint32_t> gPlayerCarKey, gRemoteCarKey;
+}
+
 PPC_FUNC(sub_82192B60)
 {
     uint32_t cls = ctx.r3.u32, key = ctx.r4.u32, lr = uint32_t(ctx.lr);
-    __imp__sub_82192B60(ctx, base);
-    uint32_t found = ctx.r3.u32;
-    // NFSC_NET_TRACE=1: log the car records (pvehicle) looked up for the player's car (825330C0) and the free
-    // roam crew wingman (8211D028), to learn where a car's model is chosen.
-    static const bool netTrace = [] { const char* e = std::getenv("NFSC_NET_TRACE"); return e && *e == '1'; }();
-    if (netTrace && cls == 0x4A97EC8F && found)
+    // Car records (pvehicle): which car is the player's (825330C0 on the stack) or the free roam crew
+    // wingman's (8211D028). With a friend connected (netplay.cpp), the wingman is loaded as the friend's car.
+    const char* whose = nullptr;
+    if (cls == 0x4A97EC8F && lr == 0x82114D10)
     {
         nfsc::guest::setBase(base);
         uint32_t sp = ctx.r1.u32;
-        const char* whose = nullptr;
         for (int i = 0; i < 24 && sp >= 0x70000000 && sp < 0x7E000000; i++)
         {
             uint32_t next = nfsc::guest::load32(sp);
@@ -580,11 +582,28 @@ PPC_FUNC(sub_82192B60)
             if (ra == 0x8211D028) { whose = "wingman"; break; }
             sp = next;
         }
-        static int logged = 0;
-        if (whose && logged++ < 60)
-            nfsc::log("netplay: car record %08X -> %08X for the %s, from %08X; stack %s", key, found, whose, lr,
-                nfsc::guest::Backtrace(ctx.r1.u32, 12).c_str());
+        if (whose && whose[0] == 'p') nfsc::netplay::gPlayerCarKey = key;
+        uint32_t friendKey = nfsc::netplay::gRemoteCarKey.load();
+        if (whose && whose[0] == 'w' && friendKey && friendKey != key)
+        {
+            PPCContext saved = ctx;
+            ctx.r4.u64 = friendKey;
+            __imp__sub_82192B60(ctx, base);
+            if (ctx.r3.u32)
+            {
+                nfsc::log("netplay: the wingman's car is the friend's (record %08X instead of %08X)", friendKey, key);
+                return;
+            }
+            nfsc::log("netplay: the friend's car record %08X isn't in this game; the wingman keeps %08X", friendKey, key);
+            ctx = saved;
+        }
     }
+    __imp__sub_82192B60(ctx, base);
+    uint32_t found = ctx.r3.u32;
+    static const bool netTrace = [] { const char* e = std::getenv("NFSC_NET_TRACE"); return e && *e == '1'; }();
+    static int recordsLogged = 0;
+    if (netTrace && whose && found && recordsLogged++ < 20)
+        nfsc::log("netplay: car record %08X -> %08X for the %s", key, found, whose);
     if (!found || !key || lr < 0x8249C000 || lr >= 0x8249E000) return;
     static const bool off = [] { const char* e = std::getenv("NFSC_TUNING_OFF"); return e && *e == '1'; }();
     if (off) return;

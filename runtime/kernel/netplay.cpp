@@ -231,6 +231,8 @@ namespace
 namespace nfsc::netplay
 {
     std::atomic<uint32_t> gPlayerBody{ 0 };
+    std::atomic<uint32_t> gWingmanBody{ 0 };
+    std::atomic<uint32_t> gPlayerCarKey{ 0 }, gRemoteCarKey{ 0 };
     extern std::atomic<uint32_t> gPuppetBody;
     void noteTraffic(uint32_t body);
 
@@ -323,6 +325,7 @@ PPC_FUNC(sub_82253440)
             if (next <= f || next >= 0x7E000000) break;
             uint32_t ra = nfsc::guest::load32(next - 8);
             if (ra == 0x825330C0) { player = true; break; }
+            if (ra == 0x8211D028) { gWingmanBody = body; break; }
             f = next;
         }
     }
@@ -379,6 +382,7 @@ namespace nfsc::netplay
             uint32_t seq;
             uint8_t matrix[64];
             uint8_t velocity[16];
+            uint32_t carKey;  // the sender's car record (pvehicle key), host byte order
         };
         Packet gRemote{};
         bool gHaveRemote = false;
@@ -413,6 +417,11 @@ namespace nfsc::netplay
                 if (!gHaveRemote) nfsc::log("netplay: first car state from the other copy");
                 gRemote = p;
                 gHaveRemote = true;
+                if (p.carKey && gRemoteCarKey.load() != p.carKey)
+                {
+                    gRemoteCarKey = p.carKey;
+                    nfsc::log("netplay: the friend drives car record %08X", p.carKey);
+                }
                 gRemoteAt = std::chrono::steady_clock::now();
                 if (++logged % 150 == 0)
                 {
@@ -754,6 +763,7 @@ namespace nfsc::netplay
             p.seq = ++seq;
             std::memcpy(p.matrix, guest::base() + body + 0x10, 64);
             std::memcpy(p.velocity, guest::base() + body + 0x50, 16);
+            p.carKey = gPlayerCarKey.load();
             sendto(gSocket, reinterpret_cast<const char*>(&p), sizeof p, 0, reinterpret_cast<sockaddr*>(&gPeer), sizeof gPeer);
 #endif
         }
@@ -778,6 +788,21 @@ PPC_FUNC(sub_82266A80)
     }
     if (!body) return;
     auto now = std::chrono::steady_clock::now();
+    // The crew wingman (loaded as the friend's car when a friend is connected) shows the friend; traffic
+    // cars only when there's no wingman.
+    static auto wingmanSeen = std::chrono::steady_clock::time_point{};
+    if (body == gWingmanBody.load())
+    {
+        wingmanSeen = now;
+        if (gPuppetBody.load() != body)
+        {
+            gPuppetBody = body;
+            nfsc::log("netplay: the other player's car is the crew wingman's (body %08X)", body);
+        }
+    }
+    else if (now - wingmanSeen < std::chrono::seconds(1))
+        return;
+    else
     {
         std::lock_guard l(gTrafficLock);
         auto it = gTraffic.find(body);
