@@ -979,7 +979,7 @@ namespace
     {
         const char* r = std::getenv("NFSC_DUMP_RANGE");
         const char* t = std::getenv("NFSC_FIND_AT");
-        const char* ts = std::getenv("NFSC_DUMP_AT");  // "t1,t2,...": dump at each of these times instead
+        const char* ts = std::getenv("NFSC_RANGE_AT");  // "t1,t2,...": dump at each of these times instead
         if (!r || (!t && !ts)) return;
         std::vector<double> times;
         if (ts)
