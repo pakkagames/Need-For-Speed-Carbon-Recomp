@@ -1008,10 +1008,10 @@ namespace
         if (std::sscanf(e, "%lf,%lf,%lf", &t[0], &t[1], &t[2]) != 3) return;
         auto start = std::chrono::steady_clock::now();
         auto until = [&](double s) { std::this_thread::sleep_until(start + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(s))); };
-        uint8_t* base = nfsc::guest::base();
         struct Region { uint32_t at; std::vector<uint32_t> words; std::vector<uint8_t> stable; };
         std::vector<Region> regions;
         until(t[0]);
+        uint8_t* base = nfsc::guest::base();  // (set once the game is running, not at startup)
         for (auto r : { std::pair<uint32_t, uint32_t>{ 0x40000000, 0x7F000000 }, { 0xA0000000, 0xC0000000 } })
         {
             uint64_t a = r.first;
