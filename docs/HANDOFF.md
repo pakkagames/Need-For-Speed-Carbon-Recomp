@@ -409,8 +409,16 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   and two sparse records 0x11B4 bytes apart, each starting with rx8 then 00010000 / 00020000 and otherwise
   zero (A15BA640, A15BB7F4): maybe per-slot garage or ride records, not yet understood. NFSC_FIND_CARLIST=1
   (with NFSC_FIND_VALUE / NFSC_FIND_AT) finds the list, what points at it and dumps the owner's targets.
-  Next ideas: a write trap on the player's car's paint in the customization shop (change colour, see what
-  changes), or diff memory before and after changing one part in the shop.
+  Customization shop route (test save): ...a@175, right@195, right@199, a@204 (Customization; starts on
+  PERFORMANCE), right@214, right@220 (AFTERMARKET), a@226 (Parts menu on HOOD, list on STOCK; BEAST below).
+  Memory diff tool: NFSC_DIFF_AT=t1,t2,t3 (one full snapshot + a stable-word bitmap; changed at t2 and
+  steady, back at t3; then clusters per 64 KB, pointer-table entries, and the changes in quiet blocks).
+  Hood Stock -> Beast -> Stock (down@236, up@243, NFSC_DIFF_AT=232,239,247): ~3,800-47,000 words change
+  and go back (render data and allocator churn). False leads so far: B5BAF710 (allocator pools at
+  82C63420.., not parts), B57DA6D4 7AF/1EBB (sound system ids; "sound\PFData\CB_Mus_0.mus" nearby).
+  Next: diff a purchase instead of a preview (Beast hood into the cart and bought: the saved
+  customization record and the cash, 10200 = 0x27D8, change and don't change back), first screenshot the
+  cart / purchase screens to make the route.
 - Next: a car that's sure to stay loaded (or make one: traffic far from the local player may be culled),
   the other player's own car model instead of a traffic car, stop its AI, names over cars, connecting over
   the internet (a relay or direct with port forwarding), more than two players.
