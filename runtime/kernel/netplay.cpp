@@ -1554,3 +1554,95 @@ PPC_FUNC(sub_82117FD8)
     if (logOn && logged++ < 40)
         nfsc::log("traffic: asked %08X build %u -> car %08X%s", asked, mayBuild, ctx.r3.u32, mine ? " (the friend's)" : "");
 }
+
+// NFSC_CAM_SCAN_AT=<t>[,<t>...]: find the camera's view matrix (for name tags over cars). At each time, walk
+// guest memory for 4x4 float matrices (guest byte order) whose rotation rows are unit length and orthogonal,
+// and that put the player's car 2-25 m from the origin when used as a world-to-view transform: row-vector
+// convention (D3D: v = p * M, translation in row 3) or column-vector convention (v = M * p, translation in
+// column 3). Logs up to 80 per scan with the player's position in that view space.
+namespace
+{
+    float bef(const uint8_t* p)
+    {
+        uint32_t raw = (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | p[3];
+        float f;
+        std::memcpy(&f, &raw, 4);
+        return f;
+    }
+    float f32be(uint32_t a) { return bef(nfsc::guest::base() + a); }
+    void camScan()
+    {
+        const char* e = std::getenv("NFSC_CAM_SCAN_AT");
+        if (!e) return;
+        std::vector<double> times;
+        for (const char* q = e; *q;)
+        {
+            char* end;
+            double v = std::strtod(q, &end);
+            if (end == q) break;
+            times.push_back(v);
+            q = *end == ',' ? end + 1 : end;
+        }
+        auto start = std::chrono::steady_clock::now();
+        for (double when : times)
+        {
+            std::this_thread::sleep_until(start + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(when)));
+            uint8_t* base = nfsc::guest::base();
+            uint32_t body = nfsc::netplay::gPlayerBody.load();
+            if (!base || !body) { nfsc::log("cam-scan: no player car yet"); continue; }
+            float px = f32be(body + 0x40), py = f32be(body + 0x44), pz = f32be(body + 0x48);
+            nfsc::log("cam-scan @%.0f: player at (%.1f %.1f %.1f)", when, px, py, pz);
+            int hits = 0;
+            for (auto r : { std::pair<uint32_t, uint32_t>{ 0x40000000, 0x7F000000 }, { 0xA0000000, 0xC0000000 }, { 0x82000000, 0x83000000 } })
+                for (uint32_t a = r.first; a < r.second && hits < 80;)
+                {
+                    MEMORY_BASIC_INFORMATION mi{};
+                    if (!VirtualQuery(base + a, &mi, sizeof mi)) break;
+                    uint32_t regionEnd = uint32_t(std::min<uint64_t>(uint64_t(static_cast<uint8_t*>(mi.BaseAddress) - base) + mi.RegionSize, r.second));
+                    if (regionEnd <= a) break;
+                    bool ok = mi.State == MEM_COMMIT && (mi.Protect & (PAGE_READWRITE | PAGE_READONLY | PAGE_EXECUTE_READWRITE)) && !(mi.Protect & PAGE_GUARD);
+                    if (ok)
+                        for (uint32_t m = (a + 15) & ~15u; m + 64 <= regionEnd && hits < 80; m += 16)
+                        {
+                            const uint8_t* p = base + m;
+                            float f[16];
+                            for (int i = 0; i < 16; i++) f[i] = bef(p + i * 4);
+                            auto len = [&](int r0) { return f[r0] * f[r0] + f[r0 + 1] * f[r0 + 1] + f[r0 + 2] * f[r0 + 2]; };
+                            auto dot = [&](int r0, int r1) { return f[r0] * f[r1] + f[r0 + 1] * f[r1 + 1] + f[r0 + 2] * f[r1 + 2]; };
+                            bool unit = std::fabs(len(0) - 1) < 0.02f && std::fabs(len(4) - 1) < 0.02f && std::fabs(len(8) - 1) < 0.02f;
+                            if (!unit) continue;
+                            if (std::fabs(dot(0, 4)) > 0.02f || std::fabs(dot(0, 8)) > 0.02f || std::fabs(dot(4, 8)) > 0.02f) continue;
+                            // Row-vector: w of rows 0-2 ~ 0, row 3 = translation with w ~ 1.
+                            if (std::fabs(f[3]) < 0.01f && std::fabs(f[7]) < 0.01f && std::fabs(f[11]) < 0.01f && std::fabs(f[15] - 1) < 0.01f)
+                            {
+                                float vx = px * f[0] + py * f[4] + pz * f[8] + f[12];
+                                float vy = px * f[1] + py * f[5] + pz * f[9] + f[13];
+                                float vz = px * f[2] + py * f[6] + pz * f[10] + f[14];
+                                float d = std::sqrt(vx * vx + vy * vy + vz * vz);
+                                if (d > 2 && d < 25)
+                                {
+                                    hits++;
+                                    nfsc::log("cam-scan:   %08X row-vector  player in view (%.2f %.2f %.2f) dist %.1f  t=(%.1f %.1f %.1f)", m, vx, vy, vz, d, f[12], f[13], f[14]);
+                                }
+                            }
+                            // Column-vector: row 3 = (0 0 0 1), translation in column 3.
+                            else if (std::fabs(f[12]) < 0.01f && std::fabs(f[13]) < 0.01f && std::fabs(f[14]) < 0.01f && std::fabs(f[15] - 1) < 0.01f)
+                            {
+                                float vx = f[0] * px + f[1] * py + f[2] * pz + f[3];
+                                float vy = f[4] * px + f[5] * py + f[6] * pz + f[7];
+                                float vz = f[8] * px + f[9] * py + f[10] * pz + f[11];
+                                float d = std::sqrt(vx * vx + vy * vy + vz * vz);
+                                if (d > 2 && d < 25)
+                                {
+                                    hits++;
+                                    nfsc::log("cam-scan:   %08X column-vector player in view (%.2f %.2f %.2f) dist %.1f", m, vx, vy, vz, d);
+                                }
+                            }
+                        }
+                    a = regionEnd;
+                }
+            nfsc::log("cam-scan @%.0f: %d matrices", when, hits);
+        }
+    }
+    struct CamScanStart { CamScanStart() { if (std::getenv("NFSC_CAM_SCAN_AT")) std::thread(camScan).detach(); } } gCamScanStart;
+}
