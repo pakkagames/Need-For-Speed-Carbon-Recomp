@@ -416,6 +416,13 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   Hood Stock -> Beast -> Stock (down@236, up@243, NFSC_DIFF_AT=232,239,247): ~3,800-47,000 words change
   and go back (render data and allocator churn). False leads so far: B5BAF710 (allocator pools at
   82C63420.., not parts), B57DA6D4 7AF/1EBB (sound system ids; "sound\PFData\CB_Mus_0.mus" nearby).
+  Purchase flow (screenshots): parts list -> A adds to cart; Start opens the Shopping Cart (AutoZone list of
+  slots: category, description, price; A "Order Parts", X remove, Y remove all); A asks "Are you sure you
+  want to purchase all of these parts?" with Cancel highlighted (down then A for OK). Note: the test save
+  (dev/test-content) keeps changes between runs: its cash went 10,200 -> 7,400 and the Beast hood shows as
+  owned (price 0), and the shop reopened on WHEELS, so menu routes drift; reset the test save before
+  relying on a route. Also, the wingman's pvehicle record (BB9B2938) isn't the vehicle key of car list
+  entry 0x8B (7076AC12), so the wingman may not come from the car list at all.
   Next: diff a purchase instead of a preview (Beast hood into the cart and bought: the saved
   customization record and the cash, 10200 = 0x27D8, change and don't change back), first screenshot the
   cart / purchase screens to make the route.
