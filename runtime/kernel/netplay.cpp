@@ -876,6 +876,12 @@ PPC_FUNC(sub_82266A80)
             raw = __builtin_bswap32(raw);
             std::memcpy(matrix + 48 + k * 4, &raw, 4);
         }
+        // NFSC_NET_TEST_FACE=1: turn it round to face us (negate the forward and side rows; big-endian floats,
+        // so the sign is the top bit of each float's first byte), to see its front, hood and paint.
+        static const bool face = [] { const char* e = std::getenv("NFSC_NET_TEST_FACE"); return e && *e == '1'; }();
+        if (face)
+            for (int row = 0; row < 2; row++)
+                for (int k = 0; k < 3; k++) matrix[row * 16 + k * 4] ^= 0x80;
     }
     // NFSC_NET_TEST_AHEAD=<metres>: test the display by putting the other car that far ahead of our own
     // (rotation row 0 is the car's forward direction), facing the same way.
