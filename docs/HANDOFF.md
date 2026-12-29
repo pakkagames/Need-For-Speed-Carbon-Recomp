@@ -394,6 +394,17 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   car is the friend's (record D6334437 instead of BB9B2938)"; the friend copy shows a second RX-8 beside
   it that then drives off. The paint and parts are the record's stock ones (black), not the friend's own.
   The friend must be connected before free roam loads (the wingman is chosen then).
+- Paint and parts (in progress, 2026-12-28): the car record keys are Attrib hashes of the car names
+  ("rx8" = D6334437, "chevelle" = 03E07E4E), so the record is the stock car; the look comes from the save.
+  The save's car list (FECarRecord, 0x14 bytes: handle, FE key, vehicle key, filter bits, customization
+  index byte, career handle byte, AAAA) was at A1593CA4 (200 entries) in one free roam run: the player's
+  career car is entry 0x8A (rx8, filter 000F0002, customization 0x1F, career handle 00); the crew wingman's
+  is 0x8B (7076AC12, filter 000F0080, customization 0x20). The customization records (installed parts,
+  paint) aren't right after the car list. A read trap on the player's customization byte (A159477C) the
+  next run caught nothing (probably a different heap layout; that run was also shorter). Tools: netplay.cpp
+  NFSC_FIND_VALUE=<hex,...> + NFSC_FIND_AT=<s> (find words), NFSC_DUMP_RANGE=<from>-<to> (dump).
+  Next: find the customization table (search for the car list's address, or trap the list when the
+  player's car loads), then send the friend's record and write it into the wingman's before free roam loads.
 - Next: a car that's sure to stay loaded (or make one: traffic far from the local player may be culled),
   the other player's own car model instead of a traffic car, stop its AI, names over cars, connecting over
   the internet (a relay or direct with port forwarding), more than two players.
