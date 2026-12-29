@@ -1254,6 +1254,23 @@ namespace nfsc::netplay
         gMyParts.carKey = key;
         gMyParts.flags = flags;
         std::memcpy(gMyParts.record, b + record, kPartsBytes);
+        // NFSC_NET_PARTS_TEST="slot=hex,...": change 16-bit slots in the copy that is sent (a test without
+        // shop menus; slot 78 = hood, 0CBA = Beast on the RX-8).
+        if (const char* t = std::getenv("NFSC_NET_PARTS_TEST"))
+            for (const char* q = t; *q;)
+            {
+                char* e;
+                unsigned long slot = std::strtoul(q, &e, 10);
+                if (e == q || *e != '=') break;
+                unsigned long v = std::strtoul(e + 1, &e, 16);
+                if (slot * 2 + 1 < kPartsBytes)
+                {
+                    gMyParts.record[slot * 2] = uint8_t(v >> 8);
+                    gMyParts.record[slot * 2 + 1] = uint8_t(v);
+                    nfsc::log("netplay: test: sent slot %lu = %04lX", slot, v);
+                }
+                q = *e == ',' ? e + 1 : e;
+            }
         gHaveMyParts = true;
         nfsc::log("netplay: my car's parts noted (car %08X)", key);
     }
