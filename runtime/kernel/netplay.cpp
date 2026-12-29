@@ -1224,7 +1224,9 @@ PPC_FUNC(sub_821150A8)
                 nfsc::log("%s", line);
             }
         };
-        dump("r4", r[4] - 80, 160);
+        dump("r4", r[4] - 80, 48);
+        // r7+0xA0: car key, slot count, pointer to the 16-bit part numbers (FFFF = empty slot).
+        if (r[7] >= 0x40000000) dump("parts", nfsc::guest::load32(r[7] + 0xA8), 256);
         for (int i = 6; i <= 9; i++)
         {
             char what[8];
