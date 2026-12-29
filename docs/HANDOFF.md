@@ -497,3 +497,23 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   setting changed at once (indices 1-6, 14-34) -> builds, loads and races normally.
 - Not checked: pursuits / cops spawned mid-race (they would only count if made through 82480034 by a call
   chain not yet seen since the load); the other settings one by one.
+
+## One car per friend (2026-12-29)
+- CORRECTION: the "free roam wingman" (built through sub_8211CE30, lr 8211D028 / 8211CFFC, key BB9B2938) is
+  the cop manager's car: BB9B2938 = attrib key of "copmidsize"; the caller sub_8211CC68 asks for
+  "copmidsize" (manager B6014110, vtable 82067DC4) and gets 0 back. It is built ahead of a chase and not
+  drawn, which is why the friend's car never showed when puppeted. sub_8211CE30(r3 = manager, r4 = car
+  name) hashes the name with the attrib hash (sub_8218FF78) to the car key. The record swap for it in
+  tuning.cpp is now behind NFSC_NET_COP_SWAP=1, and netplay no longer uses that body.
+- Now: the first traffic car built while the friend has no car on the road (sub_821150A8 at lr 82118100)
+  gets the friend's car key in r6 and their parts in r9/r10, and the next traffic body (82118128 chain) is
+  the friend's (gNextTrafficIsFriend; puppet preference via gWingmanBody). Works without a crash or a
+  rebuild loop ("building a traffic car as the friend's car D6334437 with their parts (was 7DBE89DD)"),
+  and the body is updated every frame (11,400 frames), but it is NOT drawn either: the friend copy parked
+  at the start with NFSC_NET_TEST_AHEAD=12 shows an empty road. Traffic cars are built into a pool at
+  free roam start and drawn only once the traffic manager puts them on the road; the earlier visible tests
+  borrowed a car that was already on the road. Next: find how the traffic manager activates a pooled car
+  (or wait until ours is activated and only then puppet it), or spawn on the road ourselves.
+- Test helpers: NFSC_NET_TEST_AHEAD / NFSC_NET_TEST_SIDE ("a,b,..." metres, cycling every 20 s) /
+  NFSC_NET_TEST_FACE=1 (turned to face us); NFSC_SPAWN_LOG=1 logs sub_8211CE30; NFSC_SPAWN_TEST=<name>
+  spawns an extra car through it (not reached: the game's only call returned 0).
