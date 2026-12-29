@@ -955,6 +955,18 @@ namespace
                     }
                 }
             nfsc::log("carlist: %d pointers to it", refs);
+            // The object holding the list (vtable at list-0x20) has two pointers just before it; dump what
+            // they point at (likely the customization records).
+            uint32_t p1 = nfsc::guest::load32(list - 0x1C), p2 = nfsc::guest::load32(list - 0x18);
+            uint32_t lo = std::min(p1, p2), hi = std::max(p1, p2) + 0x400;
+            if (lo >= 0xA0000000 && hi < 0xC0000000 && hi - lo < 0x10000)
+                for (uint32_t a = lo & ~31u; a < hi; a += 32)
+                {
+                    char line[256];
+                    int n = std::snprintf(line, sizeof line, "custdump: %08X", a);
+                    for (int i = 0; i < 8; i++) n += std::snprintf(line + n, sizeof line - n, " %08X", nfsc::guest::load32(a + i * 4));
+                    nfsc::log("%s", line);
+                }
         }
     }
     struct FindStart { FindStart() { if (std::getenv("NFSC_FIND_VALUE")) std::thread(findValues).detach(); } } gFindStart;
