@@ -865,3 +865,60 @@ PPC_FUNC(sub_82266A80)
     static int shown = 0;
     if (++shown % 300 == 1) nfsc::log("netplay: showing the other car on traffic body %08X (%d frames)", body, shown);
 }
+
+// NFSC_FIND_VALUE=<hex>[,<hex>...] and NFSC_FIND_AT=<seconds>: at that time, find every aligned word in
+// committed guest memory (and the image's data) holding one of those values and dump the words around it.
+// Used to find the car's customization (paint, parts) from the car record key.
+namespace
+{
+    void findValues()
+    {
+        const char* v = std::getenv("NFSC_FIND_VALUE");
+        const char* t = std::getenv("NFSC_FIND_AT");
+        if (!v || !t) return;
+        std::vector<uint32_t> wanted;
+        for (const char* p = v; *p;)
+        {
+            char* end;
+            uint32_t x = uint32_t(std::strtoul(p, &end, 16));
+            if (end == p) break;
+            wanted.push_back(x);
+            p = *end == ',' ? end + 1 : end;
+        }
+        std::this_thread::sleep_for(std::chrono::duration<double>(std::atof(t)));
+        uint8_t* base = nfsc::guest::base();
+        std::vector<std::pair<uint32_t, uint32_t>> ranges;
+        for (auto r : { std::pair<uint32_t, uint32_t>{ 0x40000000, 0x7F000000 }, { 0xA0000000, 0xC0000000 }, { 0x82000000, 0x83000000 } })
+        {
+            uint64_t a = r.first;
+            while (a < r.second)
+            {
+                MEMORY_BASIC_INFORMATION mi{};
+                if (!VirtualQuery(base + a, &mi, sizeof mi)) break;
+                uint64_t start = uint64_t(static_cast<uint8_t*>(mi.BaseAddress) - base), end = start + mi.RegionSize;
+                if (mi.State == MEM_COMMIT && (mi.Protect & (PAGE_READWRITE | PAGE_READONLY | PAGE_EXECUTE_READWRITE)) && !(mi.Protect & PAGE_GUARD))
+                    ranges.push_back({ uint32_t(std::max<uint64_t>(start, a)), uint32_t(std::min<uint64_t>(end, r.second) - std::max<uint64_t>(start, a)) });
+                a = end;
+            }
+        }
+        int hits = 0;
+        for (auto& r : ranges)
+            for (uint32_t off = 0; off + 4 <= r.second && hits < 40; off += 4)
+            {
+                uint32_t x = nfsc::guest::load32(r.first + off);
+                if (std::find(wanted.begin(), wanted.end(), x) == wanted.end()) continue;
+                ++hits;
+                uint32_t at = r.first + off;
+                nfsc::log("find: %08X holds %08X", at, x);
+                for (int row = -4; row < 8; row++)
+                {
+                    uint32_t a = at + row * 16;
+                    if (a < r.first || a + 16 > r.first + r.second) continue;
+                    nfsc::log("find:   %08X  %08X %08X %08X %08X", a, nfsc::guest::load32(a), nfsc::guest::load32(a + 4),
+                        nfsc::guest::load32(a + 8), nfsc::guest::load32(a + 12));
+                }
+            }
+        nfsc::log("find: %d places", hits);
+    }
+    struct FindStart { FindStart() { if (std::getenv("NFSC_FIND_VALUE")) std::thread(findValues).detach(); } } gFindStart;
+}
