@@ -44,49 +44,50 @@ namespace nfsc::render::nametags
         // NFSC_TAG_SNAP_AT="t1,t2,...": at those times (seconds after the window opens) copy what the screen
         // shows over the game window, this overlay included, to <NFSC_FRAMES_DIR>/tagsnap_<t>.bmp. The test
         // screenshots are the game's own picture, so they can't show the tags.
-        void snap(HWND game, int when)
+        // The tag as last drawn: its picture (premultiplied 0xAARRGGBB, W x H) and where its centre goes in the
+        // game picture's own pixels.
+        struct LastTag { std::vector<uint32_t> bits; int w = 0, h = 0; float fx = 0, fy = 0; bool on = false; };
+        LastTag gLast;
+
+        void snap(int when)
         {
-            RECT rc{};
-            GetClientRect(game, &rc);
-            POINT o{ 0, 0 };
-            ClientToScreen(game, &o);
-            int w = rc.right, h = rc.bottom;
-            if (w <= 0 || h <= 0) return;
-            HDC screen = GetDC(nullptr);
-            HDC mem = CreateCompatibleDC(screen);
-            BITMAPINFO bi{};
-            bi.bmiHeader.biSize = sizeof bi.bmiHeader;
-            bi.bmiHeader.biWidth = w;
-            bi.bmiHeader.biHeight = h;  // bottom-up, as a BMP file wants
-            bi.bmiHeader.biPlanes = 1;
-            bi.bmiHeader.biBitCount = 32;
-            bi.bmiHeader.biCompression = BI_RGB;
-            void* bits = nullptr;
-            HBITMAP bmp = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
-            if (bmp && bits)
+            std::vector<uint32_t> frame;
+            uint32_t fw = 0, fh = 0;
+            if (!window::CopyFrame(frame, fw, fh) || !fw || !fh) { nfsc::log("tag: no frame to copy"); return; }
+            // Blend the tag over the frame (the frame is 0x00RRGGBB).
+            if (gLast.on)
+                for (int y = 0; y < gLast.h; y++)
+                    for (int x = 0; x < gLast.w; x++)
+                    {
+                        int X = int(gLast.fx) - gLast.w / 2 + x, Y = int(gLast.fy) - gLast.h / 2 + y;
+                        if (X < 0 || Y < 0 || X >= int(fw) || Y >= int(fh)) continue;
+                        uint32_t t = gLast.bits[size_t(y) * gLast.w + x], a = t >> 24;
+                        if (!a) continue;
+                        uint32_t& d = frame[size_t(Y) * fw + X];
+                        auto ch = [&](int sh) { return ((t >> sh) & 0xFF) + ((d >> sh) & 0xFF) * (255 - a) / 255; };
+                        d = (std::min<uint32_t>(ch(16), 255) << 16) | (std::min<uint32_t>(ch(8), 255) << 8) | std::min<uint32_t>(ch(0), 255);
+                    }
+            const char* dir = std::getenv("NFSC_FRAMES_DIR");
+            std::string path = std::string(dir && *dir ? dir : ".") + "\\tagsnap_" + std::to_string(when) + ".bmp";
+            if (std::FILE* f = std::fopen(path.c_str(), "wb"))
             {
-                HGDIOBJ old = SelectObject(mem, bmp);
-                BitBlt(mem, 0, 0, w, h, screen, o.x, o.y, SRCCOPY | CAPTUREBLT);
-                GdiFlush();
-                const char* dir = std::getenv("NFSC_FRAMES_DIR");
-                std::string path = std::string(dir && *dir ? dir : ".") + "\\tagsnap_" + std::to_string(when) + ".bmp";
-                if (std::FILE* f = std::fopen(path.c_str(), "wb"))
-                {
-                    BITMAPFILEHEADER fh{};
-                    fh.bfType = 0x4D42;
-                    fh.bfOffBits = sizeof fh + sizeof bi.bmiHeader;
-                    fh.bfSize = fh.bfOffBits + uint32_t(w) * h * 4;
-                    std::fwrite(&fh, sizeof fh, 1, f);
-                    std::fwrite(&bi.bmiHeader, sizeof bi.bmiHeader, 1, f);
-                    std::fwrite(bits, 4, size_t(w) * h, f);
-                    std::fclose(f);
-                    nfsc::log("tag: screen copy saved to %s", path.c_str());
-                }
-                SelectObject(mem, old);
-                DeleteObject(bmp);
+                BITMAPINFOHEADER ih{};
+                ih.biSize = sizeof ih;
+                ih.biWidth = LONG(fw);
+                ih.biHeight = -LONG(fh);  // top-down
+                ih.biPlanes = 1;
+                ih.biBitCount = 32;
+                ih.biCompression = BI_RGB;
+                BITMAPFILEHEADER fhd{};
+                fhd.bfType = 0x4D42;
+                fhd.bfOffBits = sizeof fhd + sizeof ih;
+                fhd.bfSize = fhd.bfOffBits + fw * fh * 4;
+                std::fwrite(&fhd, sizeof fhd, 1, f);
+                std::fwrite(&ih, sizeof ih, 1, f);
+                std::fwrite(frame.data(), 4, frame.size(), f);
+                std::fclose(f);
+                nfsc::log("tag: game frame with the tag %s saved to %s", gLast.on ? "drawn in" : "(none showing)", path.c_str());
             }
-            DeleteDC(mem);
-            ReleaseDC(nullptr, screen);
         }
 
         void run()
@@ -143,7 +144,7 @@ namespace nfsc::render::nametags
             for (;;)
             {
                 if (nextSnap < snaps.size() && std::chrono::steady_clock::now() - opened >= std::chrono::seconds(snaps[nextSnap]))
-                    snap(game, snaps[nextSnap++]);
+                    snap(snaps[nextSnap++]);
                 MSG msg;
                 while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
                 std::this_thread::sleep_for(std::chrono::milliseconds(16));
@@ -198,6 +199,7 @@ namespace nfsc::render::nametags
                 }
                 if (!show)
                 {
+                    gLast.on = false;
                     if (shown) { ShowWindow(tag, SW_HIDE); shown = false; }
                     continue;
                 }
@@ -246,6 +248,12 @@ namespace nfsc::render::nametags
                         bits[i] = (a << 24) | (c << 16) | (c << 8) | c;
                     }
                 }
+                gLast.bits.assign(bits, bits + size_t(W) * H);
+                gLast.w = W;
+                gLast.h = H;
+                gLast.fx = (sx - dx) * fw / dw;
+                gLast.fy = (sy - dy) * fh / dh;
+                gLast.on = true;
                 POINT at{ origin.x + int(sx) - W / 2, origin.y + int(sy) - H / 2 };
                 SIZE size{ W, H };
                 POINT src{ 0, 0 };

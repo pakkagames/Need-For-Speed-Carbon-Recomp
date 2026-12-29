@@ -1,6 +1,7 @@
 #pragma once
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace nfsc::render::window
 {
@@ -13,4 +14,6 @@ namespace nfsc::render::window
     void RequestCapture(const std::string& path);
     // The game window (HWND on Windows; null before it opens).
     void* Handle();
+    // A copy of the next frame shown (0x00RRGGBB, top-down); waits up to a second.
+    bool CopyFrame(std::vector<uint32_t>& out, uint32_t& width, uint32_t& height);
 }

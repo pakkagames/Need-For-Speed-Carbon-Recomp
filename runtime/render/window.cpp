@@ -263,6 +263,37 @@ namespace nfsc::render::window
 
     void* Handle() { return gWindow; }
 
+    namespace
+    {
+        std::mutex gCopyLock;
+        std::atomic<bool> gWantCopy{ false };
+        bool gCopyReady = false;
+        std::vector<uint32_t> gCopy;
+        uint32_t gCopyW = 0, gCopyH = 0;
+    }
+    bool CopyFrame(std::vector<uint32_t>& out, uint32_t& width, uint32_t& height)
+    {
+        {
+            std::lock_guard l(gCopyLock);
+            gCopyReady = false;
+        }
+        gWantCopy = true;
+        for (int i = 0; i < 100; i++)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            std::lock_guard l(gCopyLock);
+            if (gCopyReady)
+            {
+                out = gCopy;
+                width = gCopyW;
+                height = gCopyH;
+                return true;
+            }
+        }
+        gWantCopy = false;
+        return false;
+    }
+
     void Show(const uint32_t* rgba, uint32_t width, uint32_t height, uint32_t stride)
     {
         static std::once_flag started;
@@ -292,6 +323,14 @@ namespace nfsc::render::window
                 uint32_t p = src[x];
                 dst[x] = ((p & 0xFF) << 16) | (p & 0xFF00) | ((p >> 16) & 0xFF);
             }
+        }
+        if (gWantCopy.exchange(false))
+        {
+            std::lock_guard l(gCopyLock);
+            gCopy = gBack;
+            gCopyW = width;
+            gCopyH = height;
+            gCopyReady = true;
         }
         {
             std::lock_guard lock(gLock);
