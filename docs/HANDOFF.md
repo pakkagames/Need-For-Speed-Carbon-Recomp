@@ -418,11 +418,25 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   82C63420.., not parts), B57DA6D4 7AF/1EBB (sound system ids; "sound\PFData\CB_Mus_0.mus" nearby).
   Purchase flow (screenshots): parts list -> A adds to cart; Start opens the Shopping Cart (AutoZone list of
   slots: category, description, price; A "Order Parts", X remove, Y remove all); A asks "Are you sure you
-  want to purchase all of these parts?" with Cancel highlighted (down then A for OK). Note: the test save
-  (dev/test-content) keeps changes between runs: its cash went 10,200 -> 7,400 and the Beast hood shows as
-  owned (price 0), and the shop reopened on WHEELS, so menu routes drift; reset the test save before
-  relying on a route. Also, the wingman's pvehicle record (BB9B2938) isn't the vehicle key of car list
-  entry 0x8B (7076AC12), so the wingman may not come from the car list at all.
+  want to purchase all of these parts?" with Cancel highlighted (down then A for OK).   Correction: the test save is copied fresh for each run (every run starts at 10,200 cash with the hood in
+  the cart unbought); the menus just open on whichever category is highlighted.
+  What buying the Beast hood changes (NFSC_DIFF_AT=248,263; route ends start@246,a@252,down@255,a@258):
+  cash at A15B7D88 (0x27D8 -> 0x1CE8, in the save's player block: 00000003 21AAAAAA <cash> 00000005); a record
+  at A15B8320 tagged with the career car handle 0x8A gains the 16-bit price 0x0AF0 and a count 0 -> 1 (money
+  spent on this car, not the parts); a (key16, index16) table at A15AB3A0 (the shop's item list, rebuilt).
+  Nothing changes in A1594C00-A15A0000 (after the car list) at the preview or the purchase, so the parts
+  aren't kept there. The purchase doesn't write a parts list at all: the shop edits the car's live parts
+  during the preview and keeps them.
+  Preview diff (NFSC_DIFF_AT=232,239,248, down@236 up@243) with part-pointer/part-number filters: outside UI
+  lists (A12E/A12F, stack 7015) only four pointers move, 4000A67C / 400136B4 / 400233B4 / 40036DD4, into
+  0x80-byte render records at 82C8xxxx (mesh header, size, vertex pointers, 8 texture pointers, 20000002
+  00000001 0000EA6B). A write trap on 4000A67C shows sub_826D9370 stepping it through the list every frame
+  (render-list walker; stack 8250A278 82509AD0 824EDBE4 8246947C 8251BFEC 824EFA44 824F0430 824E9A60
+  8250ACA4 82452D34), so it's a "current mesh" field, not the part choice.
+  Better next step: find the parts by code, not by diffing: the function that turns the save's customization
+  into the car's part list (MW's FECustomizationRecord::WriteRecordIntoRide / RideInfo::SetPart). Look for a
+  routine called from the player car loader 825330C0 that loops over ~0x8B slots, and trap the car's
+  part-table writes there.
   Next: diff a purchase instead of a preview (Beast hood into the cart and bought: the saved
   customization record and the cash, 10200 = 0x27D8, change and don't change back), first screenshot the
   cart / purchase screens to make the route.
