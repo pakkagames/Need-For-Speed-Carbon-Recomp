@@ -238,6 +238,8 @@ namespace nfsc::netplay
     std::atomic<std::chrono::steady_clock::time_point> gFriendCarSeen{ std::chrono::steady_clock::time_point{} };
     std::atomic<uint32_t> gPlayerCarKey{ 0 }, gRemoteCarKey{ 0 };
     extern std::atomic<uint32_t> gPuppetBody;
+    extern std::mutex gTrafficLock;
+    extern std::set<uint32_t> gFriendBodies;
     void noteTraffic(uint32_t body);
 
     namespace
@@ -348,8 +350,11 @@ PPC_FUNC(sub_82253440)
                 // The traffic car built with the friend's car key and parts (sub_821150A8 hook) is theirs.
                 if (gNextTrafficIsFriend.exchange(false))
                 {
-                    gWingmanBody = body;
-                    nfsc::log("netplay: the friend's own car is traffic body %08X", body);
+                    {
+                        std::lock_guard l(gTrafficLock);
+                        gFriendBodies.insert(body);
+                    }
+                    nfsc::log("netplay: built the friend's car as traffic body %08X (waits until traffic puts it on the road)", body);
                     break;
                 }
                 noteTraffic(body);
@@ -379,6 +384,7 @@ namespace nfsc::netplay
     std::map<uint32_t, std::chrono::steady_clock::time_point> gTraffic;
     std::mutex gTrafficLock;
     std::atomic<uint32_t> gFirstTraffic{ 0 };
+    std::set<uint32_t> gFriendBodies;  // traffic bodies built as the friend's car (guarded by gTrafficLock)
     void noteTraffic(uint32_t body)
     {
         uint32_t none = 0;
@@ -838,6 +844,31 @@ PPC_FUNC(sub_82266A80)
     }
     if (!body) return;
     auto now = std::chrono::steady_clock::now();
+    // The friend's cars wait in the traffic pool at the map origin until traffic puts one on the road. Show
+    // the friend on one that is on the road; let go of it if traffic takes it back (back at the origin).
+    {
+        bool friendCar;
+        {
+            std::lock_guard l(gTrafficLock);
+            friendCar = gFriendBodies.count(body) != 0;
+        }
+        if (friendCar)
+        {
+            bool onRoad = std::fabs(f32(body + 0x40)) + std::fabs(f32(body + 0x44)) > 50.0f;
+            uint32_t cur = gWingmanBody.load();
+            if (onRoad && cur != body && (!cur || now - gFriendCarSeen.load() > std::chrono::seconds(1)))
+            {
+                gWingmanBody = body;
+                gFriendCarSeen = now;
+                nfsc::log("netplay: traffic put the friend's car on the road (body %08X at %.0f %.0f)", body, f32(body + 0x40), f32(body + 0x44));
+            }
+            else if (!onRoad && cur == body)
+            {
+                gWingmanBody = 0;
+                nfsc::log("netplay: traffic took the friend's car %08X back", body);
+            }
+        }
+    }
     // NFSC_TRAFFIC_WATCH=1: a test. Log every traffic car's (and the friend's car's) position every 10 s and
     // don't move any of them, to see when the game puts pooled cars on the road.
     static const bool watch = [] { const char* e = std::getenv("NFSC_TRAFFIC_WATCH"); return e && *e == '1'; }();
