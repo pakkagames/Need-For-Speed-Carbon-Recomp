@@ -6,6 +6,7 @@
 #include "guest.h"
 #include "../log.h"
 #include "files.h"
+#include "objects.h"
 
 #include <algorithm>
 #include <chrono>
@@ -384,6 +385,18 @@ namespace nfsc::netplay
             uint8_t velocity[16];
             uint32_t carKey;  // the sender's car record (pvehicle key), host byte order
         };
+        // The car's customization record (16-bit part numbers, FFFF = empty slot; paint is parts too), as the
+        // car loader hands it to sub_821150A8 (r10, with r9 = 0x4B). Sent about once a second.
+        constexpr uint32_t kPartsBytes = 0x41C;
+        struct PartsPacket
+        {
+            char magic[4];     // "NFSP"
+            uint32_t carKey;   // host byte order
+            uint32_t flags;    // the r9 value that went with the record
+            uint8_t record[kPartsBytes];  // guest byte order, copied as is
+        };
+        PartsPacket gMyParts{}, gRemoteParts{};
+        bool gHaveMyParts = false, gHaveRemoteParts = false;
         Packet gRemote{};
         bool gHaveRemote = false;
         std::chrono::steady_clock::time_point gRemoteAt;
@@ -400,11 +413,22 @@ namespace nfsc::netplay
             int logged = 0;
             for (;;)
             {
-                Packet p;
+                static uint8_t buf[2048];
                 sockaddr_in from{};
                 int fromLen = sizeof from;
-                int n = recvfrom(gSocket, reinterpret_cast<char*>(&p), sizeof p, 0, reinterpret_cast<sockaddr*>(&from), &fromLen);
-                if (n != int(sizeof p) || std::memcmp(p.magic, "NFSN", 4)) continue;
+                int n = recvfrom(gSocket, reinterpret_cast<char*>(buf), sizeof buf, 0, reinterpret_cast<sockaddr*>(&from), &fromLen);
+                if (n == int(sizeof(PartsPacket)) && !std::memcmp(buf, "NFSP", 4))
+                {
+                    std::lock_guard l(gStateLock);
+                    bool changed = !gHaveRemoteParts || std::memcmp(&gRemoteParts, buf, sizeof gRemoteParts);
+                    std::memcpy(&gRemoteParts, buf, sizeof gRemoteParts);
+                    gHaveRemoteParts = true;
+                    if (changed) nfsc::log("netplay: the friend's parts (car %08X) arrived", gRemoteParts.carKey);
+                    continue;
+                }
+                Packet p;
+                if (n != int(sizeof p) || std::memcmp(buf, "NFSN", 4)) continue;
+                std::memcpy(&p, buf, sizeof p);
                 std::lock_guard l(gStateLock);
                 // Hosting (no peer set): answer whoever sends to us.
                 if (gLearnPeer && (gPeer.sin_addr.s_addr != from.sin_addr.s_addr || gPeer.sin_port != from.sin_port))
@@ -765,6 +789,19 @@ namespace nfsc::netplay
             std::memcpy(p.velocity, guest::base() + body + 0x50, 16);
             p.carKey = gPlayerCarKey.load();
             sendto(gSocket, reinterpret_cast<const char*>(&p), sizeof p, 0, reinterpret_cast<sockaddr*>(&gPeer), sizeof gPeer);
+            static auto lastParts = now - std::chrono::hours(1);
+            if (now - lastParts >= std::chrono::seconds(1))
+            {
+                lastParts = now;
+                PartsPacket parts;
+                bool have;
+                {
+                    std::lock_guard l(gStateLock);
+                    have = gHaveMyParts;
+                    parts = gMyParts;
+                }
+                if (have) sendto(gSocket, reinterpret_cast<const char*>(&parts), sizeof parts, 0, reinterpret_cast<sockaddr*>(&gPeer), sizeof gPeer);
+            }
 #endif
         }
     }
@@ -1198,57 +1235,66 @@ namespace
     struct DiffStart { DiffStart() { if (std::getenv("NFSC_DIFF_AT")) std::thread(diffRun).detach(); } } gDiffStart;
 }
 
-// NFSC_CAR_ARGS=1: log what the free-roam player car loader (sub_82532BE8) hands to sub_821150A8 just before
-// it creates the car (r4 = an object inside the car's record, r6-r9 = setup values), with the memory each
-// pointer leads to, and the 8 bytes it returns. Looking for the saved customization (parts and paint).
+// sub_821150A8 sets up the parameters a car is built from. The free-roam player car loader (sub_82532BE8,
+// lr 82533090) passes the car key (r6), 0x4B (r9) and the car's customization record (r10: 16-bit part
+// numbers, FFFF = empty; paint is parts too). The free-roam wingman (sub_8211CE30, lr 8211CFFC) passes
+// r9 = r10 = 0 (no customization). Netplay: keep the player's record to send, and give the wingman the
+// friend's car key and record, so the friend's car shows with their parts and paint.
+// NFSC_NET_PARTS=0 turns the wingman side off. NFSC_CAR_ARGS=1 logs the calls.
+namespace nfsc::netplay
+{
+    void takeMyParts(uint32_t key, uint32_t flags, uint32_t record)
+    {
+        uint8_t* b = guest::base();
+        MEMORY_BASIC_INFORMATION mi{};
+        if (record < 0x40000000 || !VirtualQuery(b + record, &mi, sizeof mi) || mi.State != MEM_COMMIT ||
+            static_cast<uint8_t*>(mi.BaseAddress) + mi.RegionSize < b + record + kPartsBytes) return;
+        std::lock_guard l(gStateLock);
+        std::memcpy(gMyParts.magic, "NFSP", 4);
+        gMyParts.carKey = key;
+        gMyParts.flags = flags;
+        std::memcpy(gMyParts.record, b + record, kPartsBytes);
+        gHaveMyParts = true;
+        nfsc::log("netplay: my car's parts noted (car %08X)", key);
+    }
+    bool giveFriendParts(uint32_t& key, uint32_t& flags, uint32_t& record)
+    {
+        static const bool off = [] { const char* e = std::getenv("NFSC_NET_PARTS"); return e && *e == '0'; }();
+        if (off) return false;
+        std::lock_guard l(gStateLock);
+        if (!gHaveRemoteParts || !gRemoteParts.carKey) return false;
+        static uint32_t buf = 0;
+        if (!buf) buf = kernel::AllocateObject(kPartsBytes + 4);
+        if (!buf) return false;
+        std::memcpy(guest::base() + buf, gRemoteParts.record, kPartsBytes);
+        key = gRemoteParts.carKey;
+        flags = gRemoteParts.flags;
+        record = buf;
+        return true;
+    }
+}
+
 extern "C" PPC_FUNC(__imp__sub_821150A8);
 PPC_FUNC(sub_821150A8)
 {
-    static const bool on = [] { const char* e = std::getenv("NFSC_CAR_ARGS"); return e && *e == '1'; }();
-    if (!on) { __imp__sub_821150A8(ctx, base); return; }
     nfsc::guest::setBase(base);
-    uint32_t r[10] = { 0, 0, 0, ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, ctx.r7.u32, ctx.r8.u32, ctx.r9.u32 };
     uint32_t lr = uint32_t(ctx.lr);
+    if (lr == 0x82533090) nfsc::netplay::takeMyParts(ctx.r6.u32, ctx.r9.u32, ctx.r10.u32);
+    if (lr == 0x8211CFFC)
+    {
+        uint32_t key = ctx.r6.u32, flags = ctx.r9.u32, record = ctx.r10.u32;
+        if (nfsc::netplay::giveFriendParts(key, flags, record))
+        {
+            nfsc::log("netplay: the wingman car is built as the friend's car %08X with their parts (was %08X)", key, ctx.r6.u32);
+            ctx.r6.u32 = key;
+            ctx.r9.u32 = flags;
+            ctx.r10.u32 = record;
+        }
+    }
+    static const bool logArgs = [] { const char* e = std::getenv("NFSC_CAR_ARGS"); return e && *e == '1'; }();
     static int calls = 0;
-    bool show = calls++ < 6;
-    if (show)
-    {
-        nfsc::log("car-args: #%d lr %08X r3 %08X r4 %08X r5 %08X r6 %08X r7 %08X r8 %08X r9 %08X", calls, lr, r[3], r[4], r[5], r[6], r[7], r[8], r[9]);
-        auto dump = [base](const char* what, uint32_t at, int words) {
-            if (at < 0x40000000 || at >= 0xC0000000) return;
-            MEMORY_BASIC_INFORMATION mi{};
-            if (!VirtualQuery(base + at, &mi, sizeof mi) || mi.State != MEM_COMMIT ||
-                static_cast<uint8_t*>(mi.BaseAddress) + mi.RegionSize < base + at + words * 4) return;
-            for (int i = 0; i < words; i += 8)
-            {
-                char line[256];
-                int n = std::snprintf(line, sizeof line, "car-args:   %s %08X:", what, at + i * 4);
-                for (int k = 0; k < 8; k++) n += std::snprintf(line + n, sizeof line - n, " %08X", nfsc::guest::load32(at + (i + k) * 4));
-                nfsc::log("%s", line);
-            }
-        };
-        dump("r4", r[4] - 80, 48);
-    }
+    if (logArgs && calls++ < 12)
+        nfsc::log("car-args: #%d lr %08X r3 %08X r4 %08X r5 %08X r6 %08X r7 %08X r8 %08X r9 %08X r10 %08X", calls, lr,
+            ctx.r3.u32, ctx.r4.u32, ctx.r5.u32, ctx.r6.u32, ctx.r7.u32, ctx.r8.u32, ctx.r9.u32, ctx.r10.u32);
     __imp__sub_821150A8(ctx, base);
-    if (show)
-    {
-        auto dump = [base](const char* what, uint32_t at, int words) {
-            if (at < 0x40000000 || at >= 0xC0000000) return;
-            MEMORY_BASIC_INFORMATION mi{};
-            if (!VirtualQuery(base + at, &mi, sizeof mi) || mi.State != MEM_COMMIT ||
-                static_cast<uint8_t*>(mi.BaseAddress) + mi.RegionSize < base + at + words * 4) return;
-            for (int i = 0; i < words; i += 8)
-            {
-                char line[256];
-                int n = std::snprintf(line, sizeof line, "car-args:   %s %08X:", what, at + i * 4);
-                for (int k = 0; k < 8; k++) n += std::snprintf(line + n, sizeof line - n, " %08X", nfsc::guest::load32(at + (i + k) * 4));
-                nfsc::log("%s", line);
-            }
-        };
-        // After the call. r7+0xA0: car key, slot count, pointer to the 16-bit part numbers (FFFF = empty).
-        dump("r7", r[7], 48);
-        dump("parts", nfsc::guest::load32(r[7] + 0xA8), 256);
-        uint32_t ret = ctx.r3.u32;
-        nfsc::log("car-args: returned %08X -> %08X %08X", ret, nfsc::guest::load32(ret), nfsc::guest::load32(ret + 4));
-    }
 }
