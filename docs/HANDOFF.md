@@ -517,3 +517,15 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
 - Test helpers: NFSC_NET_TEST_AHEAD / NFSC_NET_TEST_SIDE ("a,b,..." metres, cycling every 20 s) /
   NFSC_NET_TEST_FACE=1 (turned to face us); NFSC_SPAWN_LOG=1 logs sub_8211CE30; NFSC_SPAWN_TEST=<name>
   spawns an extra car through it (not reached: the game's only call returned 0).
+- WORKING (2026-12-29 11:53): the friend's car shows on the road. sub_82117FD8(r3 = traffic manager, r4 =
+  car key, r5 = may build) is how traffic gets a car; a request is look up (r5 = 0) -> build (r5 = 1) ->
+  take (r5 = 0) for the same key. When the friend has no car on the road, one whole request is taken over
+  (r4 = the friend's key in each call; parts given in sub_821150A8 while it builds). Cars wait in the pool
+  at the map origin until traffic puts them on the road; the friend is shown only on a friend car that is
+  on the road (|x| + |y| > 50), and let go when it goes back to the origin. Log: "traffic put the friend's
+  car on the road (body A14AC010 at 3295 68)"; the friend copy, parked at the start with
+  NFSC_NET_TEST_AHEAD=12, shows a red RX-8 on the road ahead in all five screenshots. Oddities: it sits
+  further than 12 m and shows its back although NFSC_NET_TEST_FACE=1 (the drawn position/turn may come from
+  another matrix for traffic, or traffic moves it after our write). Hood and paint not confirmed yet (seen
+  from behind; the paint test 1C46 -> 1C47 may be a similar red). NFSC_TRAFFIC_LOG=1 logs the requests,
+  NFSC_TRAFFIC_WATCH=1 logs where traffic cars are without moving them, NFSC_NET_FRIEND_CAR=0 turns it off.
