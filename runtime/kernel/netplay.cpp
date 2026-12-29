@@ -1021,12 +1021,19 @@ namespace
         for (auto& g : ranges)
             for (uint32_t a = g.first; a < g.second; a += 32, i += 8)
             {
-                bool differs = snaps.size() == 1;
+                bool small = g.second - g.first <= 0x800;  // small ranges: shown in full (first time only)
+                bool differs = snaps.size() == 1 || small;
                 for (size_t s = 1; s < snaps.size() && !differs; s++)
                     for (int k = 0; k < 8 && i + k < snaps[0].size(); k++) differs |= snaps[s][i + k] != snaps[0][i + k];
                 if (!differs || shown++ >= 1500) continue;
                 for (size_t s = 0; s < snaps.size(); s++)
                 {
+                    if (small && s > 0)
+                    {
+                        bool same = true;
+                        for (int k = 0; k < 8 && i + k < snaps[0].size(); k++) same &= snaps[s][i + k] == snaps[0][i + k];
+                        if (same) continue;
+                    }
                     char line[256];
                     int n = std::snprintf(line, sizeof line, "dump@%.0f: %08X", times[s], a);
                     for (int k = 0; k < 8 && i + k < snaps[s].size(); k++) n += std::snprintf(line + n, sizeof line - n, " %08X", snaps[s][i + k]);
