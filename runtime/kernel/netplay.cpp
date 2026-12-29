@@ -1476,33 +1476,48 @@ PPC_FUNC(sub_82117FD8)
     static const bool logOn = [] { const char* e = std::getenv("NFSC_TRAFFIC_LOG"); return e && *e == '1'; }();
     uint32_t asked = ctx.r4.u32, mayBuild = ctx.r5.u32 & 0xFF;
     auto now = std::chrono::steady_clock::now();
+    // A request is a few calls in a row for the same type: look for a free one (r5 = 0), build one (r5 = 1),
+    // take it (r5 = 0). Once we take a request over, ask for the friend's car in each of its calls, until a
+    // car comes back from a look-up call (the one the traffic code then puts on the road).
+    static uint32_t hijacked = 0;
+    static auto hijackedAt = std::chrono::steady_clock::time_point{};
+    if (hijacked && now - hijackedAt > std::chrono::seconds(2)) hijacked = 0;
     bool mine = false;
-    if (!off && asked && !gNextTrafficIsFriend.load())
+    uint32_t friendKey = 0;
+    bool haveParts;
+    {
+        std::lock_guard l(gStateLock);
+        haveParts = gHaveRemoteParts;
+        friendKey = gRemoteParts.carKey;
+    }
+    if (!off && asked && haveParts && friendKey && asked != friendKey)
     {
         bool need = !gWingmanBody.load() || now - gFriendCarSeen.load() > std::chrono::seconds(2);
         static auto lastAsk = std::chrono::steady_clock::time_point{};
-        bool haveParts;
-        uint32_t friendKey;
-        {
-            std::lock_guard l(gStateLock);
-            haveParts = gHaveRemoteParts;
-            friendKey = gRemoteParts.carKey;
-        }
-        if (need && haveParts && friendKey && now - lastAsk > std::chrono::seconds(3))
+        if (!hijacked && need && now - lastAsk > std::chrono::seconds(3))
         {
             lastAsk = now;
-            mine = true;
-            ctx.r4.u32 = friendKey;
-            gWingmanBody = 0;
+            hijacked = asked;
+            hijackedAt = now;
             nfsc::log("netplay: traffic asked for %08X; asking for the friend's car %08X instead", asked, friendKey);
         }
+        if (hijacked == asked)
+        {
+            mine = true;
+            ctx.r4.u32 = friendKey;
+        }
     }
-    gFriendRequest = mine;
+    gFriendRequest = mine && mayBuild;
     __imp__sub_82117FD8(ctx, base);
     gFriendRequest = false;
+    if (mine && !mayBuild && ctx.r3.u32)
+    {
+        nfsc::log("netplay: traffic takes the friend's car %08X", ctx.r3.u32);
+        hijacked = 0;
+    }
     // If the friend's car was built, its body was noted while building (sub_82253440 hook clears the flag).
     // A flag still set means no body came: clear it so a later request can try again.
-    if (mine && gNextTrafficIsFriend.exchange(false))
+    if (mine && mayBuild && gNextTrafficIsFriend.exchange(false))
         nfsc::log("netplay: the friend's traffic car was built but no body came with it");
     static int logged = 0;
     if (logOn && logged++ < 40)
