@@ -919,6 +919,43 @@ namespace
                 }
             }
         nfsc::log("find: %d places", hits);
+        // NFSC_FIND_CARLIST=1: find the save's car list (FECarRecord, 0x14 bytes) from the player's record
+        // (handle 0x8A, rx8, rx8), then what points at the list, with the words around each.
+        if (std::getenv("NFSC_FIND_CARLIST"))
+        {
+            uint32_t list = 0;
+            for (auto& r : ranges)
+                for (uint32_t off = 0; off + 12 <= r.second && !list; off += 4)
+                {
+                    uint32_t a = r.first + off;
+                    if (nfsc::guest::load32(a) == 0x8A && nfsc::guest::load32(a + 4) == 0xD6334437 && nfsc::guest::load32(a + 8) == 0xD6334437)
+                        list = a - 0x8A * 0x14;
+                }
+            nfsc::log("carlist: base %08X", list);
+            if (!list) return;
+            for (int row = -16; row < 2; row++)
+            {
+                uint32_t a = list + row * 16;
+                nfsc::log("carlist: before %08X  %08X %08X %08X %08X", a, nfsc::guest::load32(a), nfsc::guest::load32(a + 4),
+                    nfsc::guest::load32(a + 8), nfsc::guest::load32(a + 12));
+            }
+            int refs = 0;
+            for (auto& r : ranges)
+                for (uint32_t off = 0; off + 4 <= r.second && refs < 20; off += 4)
+                {
+                    uint32_t a = r.first + off, x = nfsc::guest::load32(a);
+                    if (x < list - 0x400 || x > list + 0x40) continue;
+                    ++refs;
+                    nfsc::log("carlist: %08X points to %08X (list %+d)", a, x, int(x - list));
+                    for (int row = -6; row < 10; row++)
+                    {
+                        uint32_t b = (a & ~15u) + row * 16;
+                        nfsc::log("carlist:   %08X  %08X %08X %08X %08X", b, nfsc::guest::load32(b), nfsc::guest::load32(b + 4),
+                            nfsc::guest::load32(b + 8), nfsc::guest::load32(b + 12));
+                    }
+                }
+            nfsc::log("carlist: %d pointers to it", refs);
+        }
     }
     struct FindStart { FindStart() { if (std::getenv("NFSC_FIND_VALUE")) std::thread(findValues).detach(); } } gFindStart;
 }
