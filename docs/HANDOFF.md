@@ -438,7 +438,11 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   16-bit part numbers (FFFF = empty slot) at A0B5BF10 (heap block, header 00220000 00000440 0000042C), the
   only copy in memory (NFSC_FIND_VALUE=0BEE0BEF). Stock RX-8 starts 0BE7 FFFF x21 0BE8 0BEE 0BEF 0BF0 ...
   The numbers index the parts database, so they're the same on both PCs: what netplay should send.
-  NFSC_CAR_ARGS=1 logs the call. Next: confirm a bought part changes it, then find which slot is which.
+  NFSC_CAR_ARGS=1 logs the call. CONFIRMED: after buying the Beast hood and driving into free roam, exactly one
+  number changed: short 78 of the list (byte +0x9C) 0x0CB9 -> 0x0CBA, so slot 78 is the hood and part numbers
+  run in shop order. The shop's (number|0x8000 flag, item) table at A15AB3A0 uses the same numbers.
+  Next: a netplay packet with the list, and write the friend's list into the wingman's car when it loads
+  (find the wingman's equivalent call; car-args only saw the player at lr 82533090 and traffic at 82118100).
   (Old note) Better next step: find the parts by code, not by diffing: the function that turns the save's customization
   into the car's part list (MW's FECustomizationRecord::WriteRecordIntoRide / RideInfo::SetPart). Look for a
   routine called from the player car loader 825330C0 that loops over ~0x8B slots, and trap the car's
