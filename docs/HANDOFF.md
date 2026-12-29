@@ -552,3 +552,8 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   The name is the sender's NFSC_GAMERTAG or "name=" in netplay.ini (default "Player"), sent in the parts
   packet. NFSC_TAG_LOG=1 logs where the tag goes in the game picture's pixels; NFSC_NAME_TAGS=0 turns it off.
   The test screenshots (game frames) don't include this window, so the drawn tag itself is not seen yet.
+- SEEN (2026-12-29 16:40): NFSC_TAG_SNAP_AT=255,265,275,290 (friend copy) saves the game's own frame with the
+  tag drawn in at the overlay's position (window::CopyFrame; a screen copy showed whatever window was on top).
+  "Host 41 m" sits right above the friend's red RX-8 at 41 m; with the friend still at the shared start,
+  "Host 4 m" floats above our own car. The tag in these saved frames is drawn at the window's scale, so it
+  looks small on the 2560x1440 frame; on screen the font is the window height / 36.
