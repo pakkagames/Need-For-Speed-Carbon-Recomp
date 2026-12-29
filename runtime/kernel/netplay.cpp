@@ -890,12 +890,33 @@ PPC_FUNC(sub_82266A80)
     {
         uint32_t me = gPlayerBody.load();
         std::memcpy(matrix, nfsc::guest::base() + me + 0x10, 64);
+        // NFSC_NET_TEST_SIDE="a,b,...": also that many metres to the side (rotation row 1), cycling through
+        // the values every 20 s.
+        static const std::vector<float> sides = [] {
+            std::vector<float> v;
+            if (const char* e = std::getenv("NFSC_NET_TEST_SIDE"))
+                for (const char* q = e; *q;)
+                {
+                    char* end;
+                    float f = std::strtof(q, &end);
+                    if (end == q) break;
+                    v.push_back(f);
+                    q = *end == ',' ? end + 1 : end;
+                }
+            return v;
+        }();
+        float side = 0;
+        if (!sides.empty())
+        {
+            auto secs = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+            side = sides[size_t(secs / 20) % sides.size()];
+        }
         for (int k = 0; k < 3; k++)
         {
             uint32_t raw = nfsc::guest::load32(me + 0x40 + k * 4);
             float p;
             std::memcpy(&p, &raw, 4);
-            p += f32(me + 0x10 + k * 4) * ahead;
+            p += f32(me + 0x10 + k * 4) * ahead + f32(me + 0x20 + k * 4) * side;
             std::memcpy(&raw, &p, 4);
             raw = __builtin_bswap32(raw);
             std::memcpy(matrix + 48 + k * 4, &raw, 4);
