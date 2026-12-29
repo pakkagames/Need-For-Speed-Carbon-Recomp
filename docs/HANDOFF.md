@@ -441,7 +441,17 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   NFSC_CAR_ARGS=1 logs the call. CONFIRMED: after buying the Beast hood and driving into free roam, exactly one
   number changed: short 78 of the list (byte +0x9C) 0x0CB9 -> 0x0CBA, so slot 78 is the hood and part numbers
   run in shop order. The shop's (number|0x8000 flag, item) table at A15AB3A0 uses the same numbers.
-  Next: a netplay packet with the list, and write the friend's list into the wingman's car when it loads
+  DONE (netplay parts): each copy keeps its own record from the player car call (sub_821150A8 at lr 82533090:
+  r6 key, r9 0x4B, r10 record, 0x41C bytes copied) and sends it about once a second ("NFSP" packet). The
+  free roam wingman (sub_8211CE30, call at lr 8211CFFC, passes r9 = r10 = 0) gets the friend's record in
+  r9/r10 (a guest buffer from kernel::AllocateObject). Only the parts: also swapping r6 to the friend's key
+  made the wingman code reject the car and rebuild it every frame (4,689 times); a guard stops giving parts
+  if the wingman is rebuilt more than 8 times in 5 s. Verified with two copies and NFSC_NET_PARTS_TEST=78=0CBA
+  (the sender's copy gets the Beast hood): copy 2 built the wingman once, no loop, no crash, and the 0CBA0CDA
+  word shows up next to the wingman's body (A0ABEE0C). Not yet seen on screen (the camera faces your own car),
+  and paint is not checked yet (it should be in the same record: after the part numbers there's a block like
+  01000000 00001C46 00001C4D 3F800000 3F800000 ...). NFSC_NET_PARTS=0 turns it off.
+  (Old) Next: a netplay packet with the list, and write the friend's list into the wingman's car when it loads
   (find the wingman's equivalent call; car-args only saw the player at lr 82533090 and traffic at 82118100).
   (Old note) Better next step: find the parts by code, not by diffing: the function that turns the save's customization
   into the car's part list (MW's FECustomizationRecord::WriteRecordIntoRide / RideInfo::SetPart). Look for a
