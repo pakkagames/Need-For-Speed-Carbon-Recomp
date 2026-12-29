@@ -403,8 +403,14 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   paint) aren't right after the car list. A read trap on the player's customization byte (A159477C) the
   next run caught nothing (probably a different heap layout; that run was also shorter). Tools: netplay.cpp
   NFSC_FIND_VALUE=<hex,...> + NFSC_FIND_AT=<s> (find words), NFSC_DUMP_RANGE=<from>-<to> (dump).
-  Next: find the customization table (search for the car list's address, or trap the list when the
-  player's car loads), then send the friend's record and write it into the wingman's before free roam loads.
+  The list sits in an object at list-0x14 (vtable 8206FF44) with two pointers at list-0x10 / list-0x0C
+  (A15B9378, A15BE270), heap blocks with allocator headers (prev, next, 00220000, sizes) around it. The
+  region they point into holds linked nodes (vtables 820B6300 / 8206FE30: hash, FFFFFFFF, ..., next, prev)
+  and two sparse records 0x11B4 bytes apart, each starting with rx8 then 00010000 / 00020000 and otherwise
+  zero (A15BA640, A15BB7F4): maybe per-slot garage or ride records, not yet understood. NFSC_FIND_CARLIST=1
+  (with NFSC_FIND_VALUE / NFSC_FIND_AT) finds the list, what points at it and dumps the owner's targets.
+  Next ideas: a write trap on the player's car's paint in the customization shop (change colour, see what
+  changes), or diff memory before and after changing one part in the shop.
 - Next: a car that's sure to stay loaded (or make one: traffic far from the local player may be culled),
   the other player's own car model instead of a traffic car, stop its AI, names over cars, connecting over
   the internet (a relay or direct with port forwarding), more than two players.
