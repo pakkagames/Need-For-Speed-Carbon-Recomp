@@ -433,7 +433,13 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   00000001 0000EA6B). A write trap on 4000A67C shows sub_826D9370 stepping it through the list every frame
   (render-list walker; stack 8250A278 82509AD0 824EDBE4 8246947C 8251BFEC 824EFA44 824F0430 824E9A60
   8250ACA4 82452D34), so it's a "current mesh" field, not the part choice.
-  Better next step: find the parts by code, not by diffing: the function that turns the save's customization
+  FOUND (2026-12-29): the player car loader sub_82532BE8 calls sub_821150A8(r6 = car key, r7/r8 = setup on
+  the stack) right before building the car (lr 82533090). In free roam the car's part list is a block of
+  16-bit part numbers (FFFF = empty slot) at A0B5BF10 (heap block, header 00220000 00000440 0000042C), the
+  only copy in memory (NFSC_FIND_VALUE=0BEE0BEF). Stock RX-8 starts 0BE7 FFFF x21 0BE8 0BEE 0BEF 0BF0 ...
+  The numbers index the parts database, so they're the same on both PCs: what netplay should send.
+  NFSC_CAR_ARGS=1 logs the call. Next: confirm a bought part changes it, then find which slot is which.
+  (Old note) Better next step: find the parts by code, not by diffing: the function that turns the save's customization
   into the car's part list (MW's FECustomizationRecord::WriteRecordIntoRide / RideInfo::SetPart). Look for a
   routine called from the player car loader 825330C0 that loops over ~0x8B slots, and trap the car's
   part-table writes there.
