@@ -837,6 +837,29 @@ PPC_FUNC(sub_82266A80)
     }
     if (!body) return;
     auto now = std::chrono::steady_clock::now();
+    // NFSC_TRAFFIC_WATCH=1: a test. Log every traffic car's (and the friend's car's) position every 10 s and
+    // don't move any of them, to see when the game puts pooled cars on the road.
+    static const bool watch = [] { const char* e = std::getenv("NFSC_TRAFFIC_WATCH"); return e && *e == '1'; }();
+    if (watch)
+    {
+        bool friendCar = body == gWingmanBody.load();
+        bool traffic;
+        {
+            std::lock_guard l(gTrafficLock);
+            traffic = gTraffic.count(body) != 0;
+        }
+        if (!friendCar && !traffic) return;
+        static std::mutex wl;
+        static std::map<uint32_t, std::chrono::steady_clock::time_point> lastLog;
+        std::lock_guard l(wl);
+        auto& t = lastLog[body];
+        if (now - t < std::chrono::seconds(10)) return;
+        t = now;
+        float vx = f32(body + 0x50), vy = f32(body + 0x54), vz = f32(body + 0x58);
+        nfsc::log("traffic-watch: %s %08X at (%.1f %.1f %.1f) %.0f mph", friendCar ? "FRIEND" : "car", body,
+            f32(body + 0x40), f32(body + 0x44), f32(body + 0x48), std::sqrt(vx * vx + vy * vy + vz * vz) * 2.237f);
+        return;
+    }
     // NFSC_NET_TEST_CONTROL=<side metres>: a test. Put the first plain traffic car NFSC_NET_TEST_AHEAD metres
     // ahead of our car and this far to the side (turned round with NFSC_NET_TEST_FACE=1), to see whether a
     // plain traffic car shows where the friend's car doesn't.
