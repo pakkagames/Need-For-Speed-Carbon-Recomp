@@ -223,7 +223,9 @@ try {
         $fwd = { param($x) $x.Replace('\', '/') }
         $toolchainArgs = @("-DCMAKE_LINKER=$(& $fwd (Join-Path $llvmBin 'lld-link.exe'))", "-DCMAKE_AR=$(& $fwd (Join-Path $llvmBin 'llvm-lib.exe'))",
                            "-DCMAKE_RC_COMPILER=$(& $fwd (Join-Path $llvmBin 'llvm-rc.exe'))", "-DCMAKE_MT=$(& $fwd (Join-Path $llvmBin 'llvm-mt.exe'))",
-                           "-DPython3_EXECUTABLE=$(& $fwd $pythonExe)")
+                           "-DPython3_EXECUTABLE=$(& $fwd $pythonExe)",
+                           # xwin leaves out the debug C runtime (libcmtd etc.); CMake's test builds use Release too.
+                           "-DCMAKE_TRY_COMPILE_CONFIGURATION=Release")
         $clangCl = & $fwd $clangCl
         Add-Content $Log "Portable tools: cmake $($cmakeExe.FullName), ninja $ninjaDir, python $pythonExe, git $gitPath"
     } else {
