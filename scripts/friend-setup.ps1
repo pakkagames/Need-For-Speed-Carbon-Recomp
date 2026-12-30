@@ -6,13 +6,14 @@
 #      every player builds from their own copy
 #   2. asks you to accept Microsoft's licence for the C++ library and Windows SDK files the build downloads
 #      (nothing is installed; skipped when Visual Studio's C++ tools are already there)
-#   3. extracts the disc image with extract-xiso (downloaded from its GitHub releases)
+#   3. reads default.xex (the game's program) out of the disc image; the game reads the rest from the image
 #   4. gets the project source (nfsc-src.zip next to this script, or the repo's main branch from GitHub)
 #   5. builds the game (dev\nfsc-build.ps1 -BuildOnly: LLVM, FFmpeg, XenonRecomp, the recompile, nfsc.exe)
 #   6. asks for your name and whether you host or join, and writes nfsc-data\netplay.ini
-#   7. writes "Play Need for Speed Carbon.bat"
-# Everything stays in this folder; the build takes a while the first time (30-60 minutes).
-param([string]$Iso = "")
+#   7. writes "Play Need for Speed Carbon.bat" and puts "NFSC Launcher.exe" here
+# Everything stays in this folder; the first build takes about 5-15 minutes (downloads plus building).
+# "NFSC Launcher.exe" runs this with -FromLauncher (and -Rebuild after an update).
+param([string]$Iso = "", [switch]$FromLauncher, [switch]$Rebuild)
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 $Root = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -31,6 +32,42 @@ function Ask($question, $default = "") {
     if ([string]::IsNullOrWhiteSpace($a)) { return $default } else { return $a.Trim() }
 }
 function YesNo($question) { return (Ask "$question (y/n)" "y") -match '^[Yy]' }
+
+# Reads one file out of an Xbox 360 disc image (XDVDFS). The game partition is at one of these offsets.
+function Export-FromIso($isoPath, $name, $outPath) {
+    $fs = [System.IO.File]::OpenRead($isoPath)
+    try {
+        $read = { param($at, $n) $b = New-Object byte[] $n; $fs.Position = $at; [void]$fs.Read($b, 0, $n); ,$b }
+        $base = $null
+        foreach ($p in @(0xFD90000, 0x2080000, 0x18300000, 0)) {
+            if ($p + 0x10024 -gt $fs.Length) { continue }
+            $h = & $read ($p + 0x10000) 0x24
+            if ([System.Text.Encoding]::ASCII.GetString($h, 0, 20) -eq "MICROSOFT*XBOX*MEDIA") { $base = $p; break }
+        }
+        if ($null -eq $base) { throw "This doesn't look like an Xbox 360 disc image." }
+        $rootSector = [BitConverter]::ToUInt32($h, 20); $rootSize = [BitConverter]::ToUInt32($h, 24)
+        $dir = & $read ($base + [int64]$rootSector * 2048) $rootSize
+        $i = 0
+        while ($i + 14 -le $dir.Length) {
+            $left = [BitConverter]::ToUInt16($dir, $i)
+            if ($left -eq 0xFFFF) { $i = ([math]::Floor($i / 2048) + 1) * 2048; continue }  # sector padding
+            $len = $dir[$i + 13]
+            $entry = [System.Text.Encoding]::ASCII.GetString($dir, $i + 14, $len)
+            if ($entry -ieq $name) {
+                $sector = [BitConverter]::ToUInt32($dir, $i + 4); $size = [BitConverter]::ToUInt32($dir, $i + 8)
+                $fs.Position = $base + [int64]$sector * 2048
+                $out = [System.IO.File]::Create($outPath)
+                try {
+                    $buf = New-Object byte[] 1048576; $left = [int64]$size
+                    while ($left -gt 0) { $n = $fs.Read($buf, 0, [int][math]::Min($buf.Length, $left)); if ($n -le 0) { break }; $out.Write($buf, 0, $n); $left -= $n }
+                } finally { $out.Close() }
+                return
+            }
+            $i += [int]([math]::Ceiling((14 + $len) / 4) * 4)
+        }
+        throw "$name isn't in this disc image. Is it Need for Speed Carbon for Xbox 360 (USA)?"
+    } finally { $fs.Close() }
+}
 
 Say "`nNeed for Speed Carbon (recompiled) - friend setup`n" Cyan
 Say "You need your own disc image (.iso) of Need for Speed Carbon for Xbox 360 (USA). Nothing of the game"
@@ -66,31 +103,16 @@ try {
         $env:NFSC_ACCEPT_MSVC_LICENSE = "1"
     }
 
-    # ---- 3. Extract the disc image ----
+    # ---- 3. default.xex from the disc image ----
+    # Only the game's program is taken out (for the recompile); the game reads everything else straight from
+    # the image while playing, so nothing else is copied.
     if (-not (Test-Path (Join-Path $GameDir "default.xex"))) {
-        $xiso = Get-ChildItem -Path (Join-Path $Tools "extract-xiso") -Recurse -Filter extract-xiso.exe -ErrorAction SilentlyContinue | Select-Object -First 1
-        if (-not $xiso) {
-            Say "`nDownloading extract-xiso (from its GitHub releases)..."
-            $rel = Invoke-RestMethod "https://api.github.com/repos/XboxDev/extract-xiso/releases/latest" -Headers @{ "User-Agent" = "nfsc-friend-setup" }
-            $asset = $rel.assets | Where-Object { $_.name -match 'win.*64|x64.*win|windows' -and $_.name -match '\.zip$' } | Select-Object -First 1
-            if (-not $asset) { $asset = $rel.assets | Where-Object { $_.name -match 'win' } | Select-Object -First 1 }
-            if (-not $asset) { throw "Couldn't find a Windows download of extract-xiso. Get it from https://github.com/XboxDev/extract-xiso/releases, put extract-xiso.exe in $Tools\extract-xiso and run this again." }
-            $zip = Join-Path $Tools "extract-xiso.zip"
-            Invoke-WebRequest $asset.browser_download_url -OutFile $zip
-            Expand-Archive $zip (Join-Path $Tools "extract-xiso") -Force
-            Remove-Item $zip
-            $xiso = Get-ChildItem -Path (Join-Path $Tools "extract-xiso") -Recurse -Filter extract-xiso.exe | Select-Object -First 1
-        }
-        Say "Extracting the disc image (a few minutes)..."
+        Say "Reading default.xex from the disc image..."
         New-Item -ItemType Directory -Force -Path $GameDir | Out-Null
-        & $xiso.FullName -x $Iso -d $GameDir
-        if (-not (Test-Path (Join-Path $GameDir "default.xex"))) {
-            # Some versions put it in a subfolder named after the image.
-            $inner = Get-ChildItem -Path $GameDir -Recurse -Filter default.xex | Select-Object -First 1
-            if (-not $inner) { throw "default.xex wasn't found after extracting. Is this the Xbox 360 USA disc image?" }
-            Get-ChildItem $inner.Directory.FullName | Move-Item -Destination $GameDir -Force
-        }
+        Export-FromIso $Iso "default.xex" (Join-Path $GameDir "default.xex")
     }
+    New-Item -ItemType Directory -Force -Path (Join-Path $Root "nfsc-data") | Out-Null
+    Set-Content -Path (Join-Path $Root "nfsc-data\iso-path.txt") -Value $Iso -Encoding UTF8
     Say "Game files: $GameDir" Green
 
     # ---- 4. The project source ----
@@ -119,8 +141,9 @@ try {
     Say "Source: ok" Green
 
     # ---- 5. Build ----
-    if (-not (Test-Path (Join-Path $Root "nfsc-src\build\nfsc.exe")) -or (YesNo "The game is already built. Build it again (after an update)?")) {
-        Say "`nBuilding the game. The first time takes 30-60 minutes; the log is dev\logs\nfsc-build.log.`n" Cyan
+    $built = Test-Path (Join-Path $Root "nfsc-src\build\nfsc.exe")
+    if (-not $built -or $Rebuild -or (-not $FromLauncher -and (YesNo "The game is already built. Build it again (after an update)?"))) {
+        Say "`nBuilding the game. The first time takes about 5-15 minutes; the log is dev\logs\nfsc-build.log.`n" Cyan
         & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Dev "nfsc-build.ps1") -NoPause -BuildOnly
         $status = Get-Content (Join-Path $Dev "logs\nfsc-build-status.txt") -ErrorAction SilentlyContinue | Select-Object -Last 1
         if (-not (Test-Path (Join-Path $Root "nfsc-src\build\nfsc.exe")) -or $status -match "FAILED") {
@@ -128,11 +151,15 @@ try {
         }
     }
     Say "Game built." Green
+    $launcher = Join-Path $Dev "NFSC Launcher.exe"
+    if ((Test-Path $launcher) -and -not $FromLauncher) { Copy-Item $launcher (Join-Path $Root "NFSC Launcher.exe") -Force }
 
     # ---- 6. Online settings ----
     $data = Join-Path $Root "nfsc-data"
     New-Item -ItemType Directory -Force -Path $data | Out-Null
     $ini = Join-Path $data "netplay.ini"
+    if ((Test-Path $ini) -and ($FromLauncher -or -not (YesNo "Change your name or online settings?"))) { $skipOnline = $true }
+    if (-not $skipOnline) {
     Say "`nOnline free roam with a friend:" Cyan
     $name = Ask "Your name (shown over your car)" $env:USERNAME
     Say "One player hosts, the other joins the host."
@@ -151,9 +178,11 @@ try {
     }
     $lines | Set-Content -Path $ini -Encoding ASCII
     Say "Saved $ini" Green
+    }
 
     # ---- 7. Play ----
-    Say "`nAll set. Start the game with 'Play Need for Speed Carbon.bat' in this folder, and drive into free roam." Cyan
+    if ($FromLauncher) { Say "`nAll set, starting the game." Cyan; exit 0 }
+    Say "`nAll set. Start the game with 'NFSC Launcher.exe' (or 'Play Need for Speed Carbon.bat') in this folder." Cyan
     Say "To change your name or the host later, edit nfsc-data\netplay.ini (or run this setup again)."
 } catch {
     Say "`nSetup stopped: $($_.Exception.Message)" Red
