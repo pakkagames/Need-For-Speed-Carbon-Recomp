@@ -1225,7 +1225,10 @@ PPC_FUNC(sub_82266A80)
     }
     if (owner)
     {
-        bool onRoad = std::fabs(f32(body + 0x40)) + std::fabs(f32(body + 0x44)) > 50.0f;
+        // NFSC_NET_PUPPET_POOLED=1: a test. Show the friend on their car as soon as it's built, without waiting
+        // for traffic to put it on the road.
+        static const bool pooled = [] { const char* e = std::getenv("NFSC_NET_PUPPET_POOLED"); return e && *e == '1'; }();
+        bool onRoad = pooled || std::fabs(f32(body + 0x40)) + std::fabs(f32(body + 0x44)) > 50.0f;
         std::lock_guard l(gStateLock);
         auto r = gRemotes.find(owner);
         if (r != gRemotes.end())
@@ -1986,7 +1989,7 @@ PPC_FUNC(sub_82117FD8)
         nfsc::log("netplay: player %08X's traffic car was built but no body came with it", hijackFor);
     static int logged = 0;
     static const int logMax = [] { const char* e = std::getenv("NFSC_TRAFFIC_LOG"); return e && std::atoi(e) > 1 ? std::atoi(e) : 40; }();
-    if (logOn && logged++ < logMax)
+    if (logOn && (mine || logged++ < logMax))
         nfsc::log("traffic: asked %08X build %u -> car %08X%s", asked, mayBuild, ctx.r3.u32, mine ? " (the friend's)" : "");
 }
 
