@@ -218,10 +218,13 @@ try {
             $gitPath = Join-Path $gitDir "cmd"
         }
         $env:PATH = "$(Split-Path $cmakeExe.FullName);$ninjaDir;$gitPath;$llvmBin;$env:PATH"
-        # CMake finds llvm-rc and llvm-mt on PATH itself (passing their paths broke on the brackets in the
-        # folder name, in CMakeRCCompiler.cmake).
-        $toolchainArgs = @("-DCMAKE_LINKER=$(Join-Path $llvmBin 'lld-link.exe')", "-DCMAKE_AR=$(Join-Path $llvmBin 'llvm-lib.exe')",
-                           "-DPython3_EXECUTABLE=$pythonExe")
+        # Tool paths with forward slashes: CMake writes the resource compiler's path (found next to the
+        # compiler) into CMakeRCCompiler.cmake as it is, and a backslash there reads as an escape ("\U").
+        $fwd = { param($x) $x.Replace('\', '/') }
+        $toolchainArgs = @("-DCMAKE_LINKER=$(& $fwd (Join-Path $llvmBin 'lld-link.exe'))", "-DCMAKE_AR=$(& $fwd (Join-Path $llvmBin 'llvm-lib.exe'))",
+                           "-DCMAKE_RC_COMPILER=$(& $fwd (Join-Path $llvmBin 'llvm-rc.exe'))", "-DCMAKE_MT=$(& $fwd (Join-Path $llvmBin 'llvm-mt.exe'))",
+                           "-DPython3_EXECUTABLE=$(& $fwd $pythonExe)")
+        $clangCl = & $fwd $clangCl
         Add-Content $Log "Portable tools: cmake $($cmakeExe.FullName), ninja $ninjaDir, python $pythonExe, git $gitPath"
     } else {
         $vcvars = Join-Path $vs "VC\Auxiliary\Build\vcvars64.bat"
