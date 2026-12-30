@@ -1989,8 +1989,10 @@ PPC_FUNC(sub_82117FD8)
         nfsc::log("netplay: player %08X's traffic car was built but no body came with it", hijackFor);
     static int logged = 0;
     static const int logMax = [] { const char* e = std::getenv("NFSC_TRAFFIC_LOG"); return e && std::atoi(e) > 1 ? std::atoi(e) : 40; }();
+    static const auto t0 = std::chrono::steady_clock::now();
     if (logOn && (mine || logged++ < logMax))
-        nfsc::log("traffic: asked %08X build %u -> car %08X%s", asked, mayBuild, ctx.r3.u32, mine ? " (the friend's)" : "");
+        nfsc::log("traffic: %.1f s: asked %08X build %u -> car %08X%s", std::chrono::duration<double>(now - t0).count(), asked, mayBuild,
+                  ctx.r3.u32, mine ? " (the friend's)" : "");
 }
 
 // NFSC_CAM_SCAN_AT=<t>[,<t>...]: find the camera's view matrix (for name tags over cars). At each time, walk
