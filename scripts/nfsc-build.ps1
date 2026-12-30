@@ -268,8 +268,12 @@ try {
     Step "3/6 Building the recompiler tools"
     # The patches (what scripts/apply_patches.sh does, without needing sh).
     foreach ($patch in Get-ChildItem (Join-Path $Repo "patches") -Filter "xenonrecomp-*.patch") {
-        & git -C $xr apply --reverse --check $patch.FullName 2>$null
-        if ($LASTEXITCODE -eq 0) { Add-Content $Log "already applied: $($patch.Name)" }
+        # git's "patch failed" here just means "not applied yet"; Windows PowerShell must not stop on it.
+        $ErrorActionPreference = "Continue"
+        & git -C $xr apply --reverse --check $patch.FullName 2>&1 | Out-Null
+        $applied = $LASTEXITCODE -eq 0
+        $ErrorActionPreference = "Stop"
+        if ($applied) { Add-Content $Log "already applied: $($patch.Name)" }
         else { Run "git" @("-C", $xr, "apply", $patch.FullName); Add-Content $Log "applied: $($patch.Name)" }
     }
     $toolsBuild = Join-Path $Repo "build-tools$buildSuffix"
