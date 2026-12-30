@@ -149,7 +149,8 @@ try {
     if ($usePortable) {
         Step "Setting up the portable build tools"
         $winsdk = Join-Path $Tools "msvc-sdk"
-        if (-not (Test-Path (Join-Path $winsdk "crt\include"))) {
+        $sdkDone = Join-Path $winsdk "done.txt"
+        if (-not (Test-Path $sdkDone)) {
             if ($env:NFSC_ACCEPT_MSVC_LICENSE -ne "1") {
                 throw "The portable build downloads Microsoft's C++ library and Windows SDK, which needs agreeing to Microsoft's licence (https://go.microsoft.com/fwlink/?LinkId=2086102). Run the setup again and accept it, or install Visual Studio's C++ build tools."
             }
@@ -163,13 +164,21 @@ try {
                 Remove-Item $tgz
                 $xwin = Get-ChildItem -Path $xwinDir -Recurse -Filter xwin.exe | Select-Object -First 1
             }
+            if (Test-Path $winsdk) { Remove-Item $winsdk -Recurse -Force }  # a half-done earlier try
             Add-Content $Log "Downloading Microsoft's C++ library and Windows SDK (xwin; licence accepted by the user)"
-            Run $xwin.FullName @("--accept-license", "--cache-dir", (Join-Path $Tools "xwin-cache"), "splat", "--disable-symlinks", "--output", $winsdk)
+            # Visual Studio's own folder layout: no symlinks (Windows only lets admins or Developer Mode make them).
+            Run $xwin.FullName @("--accept-license", "--cache-dir", (Join-Path $Tools "xwin-cache"), "splat", "--use-winsysroot-style",
+                                 "--preserve-ms-arch-notation", "--disable-symlinks", "--output", $winsdk)
             Remove-Item (Join-Path $Tools "xwin-cache") -Recurse -Force -ErrorAction SilentlyContinue
+            "ok" | Set-Content $sdkDone
         }
-        $env:INCLUDE = (@("crt\include", "sdk\include\ucrt", "sdk\include\um", "sdk\include\shared", "sdk\include\winrt", "sdk\include\cppwinrt") |
-                        ForEach-Object { Join-Path $winsdk $_ }) -join ";"
-        $env:LIB = (@("crt\lib\x86_64", "sdk\lib\ucrt\x86_64", "sdk\lib\um\x86_64") | ForEach-Object { Join-Path $winsdk $_ }) -join ";"
+        # VC\Tools\MSVC\<version>\{include,lib\x64} and Windows Kits\10\{Include,Lib}\<version>\...
+        $msvc = Get-ChildItem (Join-Path $winsdk "VC\Tools\MSVC") -Directory | Sort-Object Name | Select-Object -Last 1
+        $kitInc = Get-ChildItem (Join-Path $winsdk "Windows Kits\10\Include") -Directory | Sort-Object Name | Select-Object -Last 1
+        $kitLib = Get-ChildItem (Join-Path $winsdk "Windows Kits\10\Lib") -Directory | Sort-Object Name | Select-Object -Last 1
+        if (-not $msvc -or -not $kitInc -or -not $kitLib) { throw "Microsoft's C++ library or Windows SDK files aren't where expected in $winsdk" }
+        $env:INCLUDE = (@((Join-Path $msvc.FullName "include")) + (@("ucrt", "um", "shared", "winrt", "cppwinrt") | ForEach-Object { Join-Path $kitInc.FullName $_ })) -join ";"
+        $env:LIB = (@((Join-Path $msvc.FullName "lib\x64")) + (@("ucrt\x64", "um\x64") | ForEach-Object { Join-Path $kitLib.FullName $_ })) -join ";"
         Add-Content $Log "INCLUDE=$env:INCLUDE"
         # CMake and Ninja
         $cmakeExe = Get-ChildItem -Path (Join-Path $Tools "cmake") -Recurse -Filter cmake.exe -ErrorAction SilentlyContinue | Select-Object -First 1
