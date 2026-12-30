@@ -2068,7 +2068,7 @@ PPC_FUNC(sub_82117FD8)
                 uint32_t fn = nfsc::guest::load32(nfsc::guest::load32(obj) + slot);
                 PPCContext c = ctx;
                 c.r3.u64 = obj;
-                PPC_LOOKUP_FUNC(base, fn)(c, base);
+                (PPC_LOOKUP_FUNC(base, fn))(c, base);
                 return c.r3.u32;
             };
             uint32_t o84 = nfsc::guest::load32(car + 84), o88 = nfsc::guest::load32(car + 88), o80 = nfsc::guest::load32(car + 80);
