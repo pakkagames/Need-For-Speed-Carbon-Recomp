@@ -437,6 +437,11 @@ namespace nfsc::netplay
             bool viaRelay = false;  // its last packet came through the relay
             uint32_t body = 0;      // its car on the road (0: none yet)
             std::chrono::steady_clock::time_point bodySeen{};
+            // A plain traffic car that shows the friend until their own car is ready (traffic waits about two
+            // minutes for a new car to load before it puts it on the road).
+            uint32_t standIn = 0;
+            std::chrono::steady_clock::time_point standInSeen{};
+            bool realShown(std::chrono::steady_clock::time_point now) const { return body && now - bodySeen < std::chrono::seconds(1); }
             std::string name() const
             {
                 return haveParts && parts.name[0] ? std::string(parts.name, strnlen(parts.name, sizeof parts.name)) : std::string("Friend");
@@ -1272,14 +1277,57 @@ PPC_FUNC(sub_82266A80)
             f32(body + 0x40), f32(body + 0x44), f32(body + 0x48), std::sqrt(vx * vx + vy * vy + vz * vz) * 2.237f);
         return;
     }
-    if (!owner) return;
+    if (!owner)
+    {
+        // A plain traffic car on the road: the stand-in for a friend whose own car isn't on the road yet.
+        bool isTraffic;
+        {
+            std::lock_guard l(gTrafficLock);
+            auto it = gTraffic.find(body);
+            isTraffic = it != gTraffic.end();
+            if (isTraffic) it->second = now;
+        }
+        if (!isTraffic) return;
+        static const bool standInsOn = [] { const char* e = std::getenv("NFSC_NET_STAND_IN"); return !(e && *e == '0'); }();
+        if (!standInsOn) return;
+        bool onRoad = std::fabs(f32(body + 0x40)) + std::fabs(f32(body + 0x44)) > 50.0f;
+        std::lock_guard l(gStateLock);
+        for (auto& [id, r] : gRemotes)
+            if (r.standIn == body) owner = id;
+        if (owner)
+        {
+            Remote& R = gRemotes[owner];
+            if (!onRoad || R.realShown(now))
+            {
+                R.standIn = 0;
+                nfsc::log("netplay: %.1f s: %s's stand-in %08X let go (%s)", secs(), R.name().c_str(), body, onRoad ? "their own car is on the road" : "traffic took it back");
+                return;
+            }
+            R.standInSeen = now;
+        }
+        else if (onRoad)
+        {
+            for (auto& [id, r] : gRemotes)
+                if (r.haveState && now - r.at < std::chrono::seconds(2) && !r.realShown(now) &&
+                    (!r.standIn || now - r.standInSeen > std::chrono::seconds(1)))
+                {
+                    r.standIn = body;
+                    r.standInSeen = now;
+                    owner = id;
+                    nfsc::log("netplay: %.1f s: traffic car %08X stands in for %s until their own car is ready", secs(), body, r.name().c_str());
+                    break;
+                }
+        }
+        if (!owner) return;
+    }
     // The friend's latest car state (moved on along its velocity below).
     Packet st;
     std::chrono::steady_clock::time_point at;
     {
         std::lock_guard l(gStateLock);
         auto r = gRemotes.find(owner);
-        if (r == gRemotes.end() || r->second.body != body || !r->second.haveState || now - r->second.at > std::chrono::seconds(2)) return;
+        if (r == gRemotes.end() || (r->second.body != body && r->second.standIn != body) || !r->second.haveState ||
+            now - r->second.at > std::chrono::seconds(2)) return;
         st = r->second.state;
         at = r->second.at;
     }
@@ -1760,9 +1808,10 @@ namespace nfsc::netplay
         std::lock_guard l(gStateLock);
         for (auto& [id, r] : gRemotes)
         {
-            if (!r.body || now - r.bodySeen > std::chrono::seconds(1)) continue;
+            uint32_t b = r.realShown(now) ? r.body : r.standIn && now - r.standInSeen < std::chrono::seconds(1) ? r.standIn : 0;
+            if (!b) continue;
             if (!r.haveState || now - r.at > std::chrono::seconds(2)) continue;
-            out.push_back({ f32(r.body + 0x40), f32(r.body + 0x44), f32(r.body + 0x48), r.name() });
+            out.push_back({ f32(b + 0x40), f32(b + 0x44), f32(b + 0x48), r.name() });
         }
     }
     void takeMyParts(uint32_t key, uint32_t flags, uint32_t record)
@@ -2010,8 +2059,8 @@ PPC_FUNC(sub_82117FD8)
     static auto hijackedAt = std::chrono::steady_clock::time_point{};
     static auto lastAsk = std::chrono::steady_clock::time_point{};
     if (hijacked && now - hijackedAt > std::chrono::seconds(2)) hijacked = 0;
-    // A friend whose car is built and waiting is asked for at every spawn (each is a chance for traffic to
-    // place it); building a new car waits 1.5 s between tries.
+    // A friend whose car is built and waiting (it loads for about two minutes; a stand-in shows them
+    // meanwhile) is asked for once a second; building a new car waits 1.5 s between tries.
     bool waiting = false;
     {
         std::vector<uint32_t> built;  // friends who have a car (copied first: gStateLock is taken before gTrafficLock elsewhere)
@@ -2026,7 +2075,7 @@ PPC_FUNC(sub_82117FD8)
             if (r != gRemotes.end() && (!r->second.body || now - r->second.bodySeen > std::chrono::seconds(2))) { waiting = true; break; }
         }
     }
-    if (!off && asked && !hijacked && now - lastAsk > (waiting ? std::chrono::milliseconds(150) : std::chrono::milliseconds(1500)))
+    if (!off && asked && !hijacked && now - lastAsk > (waiting ? std::chrono::milliseconds(1000) : std::chrono::milliseconds(1500)))
     {
         // The friend who has waited longest for a car on the road (and is still here) gets this one.
         std::lock_guard l(gStateLock);
