@@ -1940,6 +1940,59 @@ PPC_FUNC(sub_82119C68)
     }
 }
 
+// NFSC_REQ_TRACE=1: a test. For traffic requests that ask for a friend's car, log which of the helpers that
+// sub_82117CF8 calls were reached (and what each returned), to see where a friend's car stops on its way to
+// the road.
+namespace nfsc::netplay
+{
+    thread_local bool gReqTrace = false, gReqMine = false;
+    thread_local std::string gReqSteps;
+    bool reqTraceOn() { static const bool on = [] { const char* e = std::getenv("NFSC_REQ_TRACE"); return e && *e == '1'; }(); return on; }
+}
+#define NFSC_REQ_STEP(addr)                                                                     \
+    extern "C" PPC_FUNC(__imp__sub_##addr);                                                     \
+    PPC_FUNC(sub_##addr)                                                                        \
+    {                                                                                           \
+        __imp__sub_##addr(ctx, base);                                                           \
+        if (nfsc::netplay::gReqTrace)                                                           \
+        {                                                                                       \
+            char b[32];                                                                         \
+            std::snprintf(b, sizeof b, " %s=%X", #addr, ctx.r3.u32);                           \
+            nfsc::netplay::gReqSteps += b;                                                      \
+        }                                                                                       \
+    }
+NFSC_REQ_STEP(82117C50)
+NFSC_REQ_STEP(82117AB0)
+NFSC_REQ_STEP(82116DF0)
+NFSC_REQ_STEP(825EFFB0)
+NFSC_REQ_STEP(825F00B0)
+NFSC_REQ_STEP(823A6260)
+NFSC_REQ_STEP(82116E38)
+NFSC_REQ_STEP(82116E80)
+NFSC_REQ_STEP(822D5C88)
+NFSC_REQ_STEP(82116960)
+NFSC_REQ_STEP(82118EF8)
+extern "C" PPC_FUNC(__imp__sub_82117CF8);
+PPC_FUNC(sub_82117CF8)
+{
+    using namespace nfsc::netplay;
+    bool trace = reqTraceOn() && !gReqTrace;
+    if (trace)
+    {
+        gReqTrace = true;
+        gReqMine = false;
+        gReqSteps.clear();
+    }
+    __imp__sub_82117CF8(ctx, base);
+    if (trace)
+    {
+        gReqTrace = false;
+        static int logged = 0;
+        if (gReqMine && (logged++ < 30 || logged % 25 == 0))
+            nfsc::log("req-trace: %.1f s: friend request ->%s ; returned %X", secs(), gReqSteps.c_str(), ctx.r3.u32);
+    }
+}
+
 extern "C" PPC_FUNC(__imp__sub_82117FD8);
 PPC_FUNC(sub_82117FD8)
 {
@@ -1997,6 +2050,7 @@ PPC_FUNC(sub_82117FD8)
         }
     }
     bool mine = !off && hijacked && hijacked == asked;
+    if (mine) gReqMine = true;
     if (mine) ctx.r4.u32 = hijackKey;
     gFriendRequest = mine && mayBuild ? hijackFor : 0;
     __imp__sub_82117FD8(ctx, base);
