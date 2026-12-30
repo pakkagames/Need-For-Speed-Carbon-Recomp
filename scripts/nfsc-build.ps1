@@ -131,7 +131,8 @@ try {
     $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
     $vs = if (Test-Path $vswhere) { & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath } else { "" }
     $portableFile = Join-Path $Dev "portable.txt"
-    $forced = $Portable -or ($env:NFSC_PORTABLE -eq "1") -or (Test-Path $portableFile)
+    # dev\portable.txt with "portable=yes" forces the portable build (a test on a PC that has Visual Studio).
+    $forced = $Portable -or ($env:NFSC_PORTABLE -eq "1") -or ((Test-Path $portableFile) -and (Select-String -Path $portableFile -Pattern '^\s*portable\s*=\s*yes' -Quiet))
     # dev\portable.txt with a line "accept-msvc-license=yes" records that the user accepted Microsoft's licence.
     if ((Test-Path $portableFile) -and (Select-String -Path $portableFile -Pattern '^\s*accept-msvc-license\s*=\s*yes' -Quiet)) { $env:NFSC_ACCEPT_MSVC_LICENSE = "1" }
     $usePortable = $forced -or (-not $vs)

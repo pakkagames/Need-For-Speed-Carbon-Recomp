@@ -557,3 +557,23 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   "Host 41 m" sits right above the friend's red RX-8 at 41 m; with the friend still at the shared start,
   "Host 4 m" floats above our own car. The tag in these saved frames is drawn at the window's scale, so it
   looks small on the 2560x1440 frame; on screen the font is the window height / 36.
+
+## Portable build and friend setup (2026-12-29)
+- nfsc-build.ps1 -BuildOnly (no test run) and a portable mode (-Portable, NFSC_PORTABLE=1, "portable=yes" in
+  dev\portable.txt, or no Visual Studio C++ tools): Microsoft's C++ library and Windows SDK via xwin (only with
+  NFSC_ACCEPT_MSVC_LICENSE=1 or "accept-msvc-license=yes"; splat --use-winsysroot-style --preserve-ms-arch-notation
+  --disable-symlinks, since symlinks need admin), portable CMake / Ninja from GitHub, embeddable Python 3.12.8,
+  MinGit if there's no git; INCLUDE/LIB point at the xwin folders; tool paths with forward slashes (CMake wrote
+  the RC path with backslashes into CMakeRCCompiler.cmake: "\U" escape); CMAKE_TRY_COMPILE_CONFIGURATION=Release
+  (xwin has no debug CRT). On a PC with Visual Studio the forced portable build goes to build-p / build-tools-p.
+  Patches are applied with git apply in PowerShell (no sh).
+- fxc: the Windows SDK build tools NuGet packages (10.0.26100-28000) don't have it. third_party/xenia-gpu/
+  prebuilt-shaders.zip (Xenia's own shaders compiled with fxc, BSD) is used when fxc isn't found, or with
+  XENIA_USE_PREBUILT_SHADERS=ON ("prebuilt-shaders=yes" in dev\portable.txt). A build with fxc writes the
+  shaders it compiled to dev\xenia-shaders.zip (repack with forward slashes before committing).
+- Tested on the user's PC (forced portable, prebuilt shaders): tools set up in ~1 min (xwin ~1 GB), nfsc.exe
+  built from scratch in 2.8 min (693 steps), test run rendered normally. Not yet tried on a PC without
+  Visual Studio or the Windows SDK.
+- scripts/friend-setup.ps1 + "Friend Setup.bat": picks the disc image, asks for Microsoft's licence (when there's
+  no Visual Studio), extracts with extract-xiso, takes nfsc-src.zip from its folder (or the repo's main branch),
+  builds with -BuildOnly, writes nfsc-data\netplay.ini (name, host or join) and the Play bat. docs/PLAY-ONLINE.md.
