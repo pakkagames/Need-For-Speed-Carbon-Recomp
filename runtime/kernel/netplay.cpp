@@ -7,6 +7,7 @@
 #include "../log.h"
 #include "files.h"
 #include "objects.h"
+#include "../net/relay_core.h"
 
 #include <algorithm>
 #include <chrono>
@@ -22,6 +23,7 @@
 #include <mutex>
 #include <set>
 #include <map>
+#include <random>
 
 #if defined(_WIN32)
 #ifndef NOMINMAX
@@ -403,6 +405,7 @@ namespace nfsc::netplay
             uint8_t matrix[64];
             uint8_t velocity[16];
             uint32_t carKey;  // the sender's car record (pvehicle key), host byte order
+            uint32_t flags;   // 1: the sender gets our packets directly (else we send through the relay too)
         };
         // The car's customization record (16-bit part numbers, FFFF = empty slot; paint is parts too), as the
         // car loader hands it to sub_821150A8 (r10, with r9 = 0x4B). Sent about once a second.
@@ -427,6 +430,87 @@ namespace nfsc::netplay
         bool gNetOn = false;
         bool gLearnPeer = false;
 
+        // Join codes and the relay. With "relay=server:port" in netplay.ini the host makes up a room code
+        // (6 letters) and both players meet at the relay, which tells each where the other is (they then try
+        // to reach each other directly) and forwards their packets while that doesn't work. Without a relay the
+        // host's code (10 letters) is its public address and port, from the router (UPnP).
+        sockaddr_in gRelay{};
+        bool gUseRelay = false;
+        char gCode[relay::kCodeLen] = {};
+        std::chrono::steady_clock::time_point gLastDirect{}, gLastAny{}, gFirstContact{};
+        std::mutex gStatusLock;
+        std::string gJoinCode;      // shown while hosting and nobody has joined yet
+        bool gDropDirect = false;   // NFSC_NET_TEST_NO_DIRECT=1: pretend the routers block direct packets
+        std::atomic<bool> gFriendHearsUs{ false };  // the friend's last packet said ours reach it directly
+
+        const char kCodeChars[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";  // Crockford's base 32 (no I, L, O, U)
+
+        std::string normalizeCode(const std::string& in)
+        {
+            std::string out;
+            for (char c : in)
+            {
+                c = char(std::toupper(uint8_t(c)));
+                if (c == 'O') c = '0';
+                if (c == 'I' || c == 'L') c = '1';
+                if (std::strchr(kCodeChars, c) && c) out += c;
+            }
+            return out;
+        }
+
+        std::string ipCode(uint32_t ipHost, uint16_t port)
+        {
+            uint64_t v = (uint64_t(ipHost) << 16) | port;
+            std::string c(10, '0');
+            for (int i = 9; i >= 0; i--) { c[i] = kCodeChars[v & 31]; v >>= 5; }
+            return c.substr(0, 5) + "-" + c.substr(5);
+        }
+
+        bool decodeIpCode(const std::string& code, sockaddr_in& out)
+        {
+            if (code.size() != 10) return false;
+            uint64_t v = 0;
+            for (char c : code) v = (v << 5) | uint64_t(std::strchr(kCodeChars, c) - kCodeChars);
+            out = {};
+            out.sin_family = AF_INET;
+            out.sin_addr.s_addr = htonl(uint32_t(v >> 16));
+            out.sin_port = htons(uint16_t(v & 0xFFFF));
+            return out.sin_port != 0;
+        }
+
+        void setJoinCode(const std::string& code)
+        {
+            {
+                std::lock_guard l(gStatusLock);
+                gJoinCode = code;
+            }
+            nfsc::log("netplay: join code %s (give it to your friend)", code.c_str());
+            if (std::FILE* f = _wfopen((files::DataDir() / "join-code.txt").c_str(), L"w"))
+            {
+                std::fprintf(f, "%s\n", code.c_str());
+                std::fclose(f);
+            }
+        }
+
+        // Sends one game packet to the friend: directly, and through the relay too while nothing has come
+        // back directly for 3 s.
+        void sendOut(const void* data, size_t n)
+        {
+            if (gPeer.sin_port)
+                sendto(gSocket, static_cast<const char*>(data), int(n), 0, reinterpret_cast<sockaddr*>(&gPeer), sizeof gPeer);
+            if (gUseRelay && (!gFriendHearsUs.load() || std::chrono::steady_clock::now() - gLastDirect > std::chrono::seconds(3)))
+            {
+                uint8_t buf[2048];
+                std::memcpy(buf, "NFSF", 4);
+                std::memcpy(buf + 4, gCode, relay::kCodeLen);
+                std::memcpy(buf + 4 + relay::kCodeLen, data, n);
+                sendto(gSocket, reinterpret_cast<const char*>(buf), int(4 + relay::kCodeLen + n), 0,
+                       reinterpret_cast<sockaddr*>(&gRelay), sizeof gRelay);
+            }
+        }
+
+        bool sameAddr(const sockaddr_in& a, const sockaddr_in& b) { return a.sin_addr.s_addr == b.sin_addr.s_addr && a.sin_port == b.sin_port; }
+
         void receive()
         {
 #if defined(_WIN32)
@@ -437,6 +521,53 @@ namespace nfsc::netplay
                 sockaddr_in from{};
                 int fromLen = sizeof from;
                 int n = recvfrom(gSocket, reinterpret_cast<char*>(buf), sizeof buf, 0, reinterpret_cast<sockaddr*>(&from), &fromLen);
+                if (n <= 0) continue;
+                bool viaRelay = false;
+                if (gUseRelay && sameAddr(from, gRelay))
+                {
+                    if (n >= 5 && !std::memcmp(buf, "NFSL", 4))
+                    {
+                        // Where the relay sees us and the others in the room; the first other is the friend.
+                        int count = std::min<int>(buf[4], (n - 5) / 6);
+                        if (count >= 2)
+                        {
+                            sockaddr_in friendAt{};
+                            friendAt.sin_family = AF_INET;
+                            std::memcpy(&friendAt.sin_addr.s_addr, buf + 11, 4);
+                            std::memcpy(&friendAt.sin_port, buf + 15, 2);
+                            std::lock_guard l(gStateLock);
+                            if (!sameAddr(friendAt, gPeer) && std::chrono::steady_clock::now() - gLastDirect > std::chrono::seconds(3))
+                            {
+                                gPeer = friendAt;
+                                char ip[64];
+                                inet_ntop(AF_INET, &friendAt.sin_addr, ip, sizeof ip);
+                                nfsc::log("netplay: the relay says the friend is at %s:%u", ip, unsigned(ntohs(friendAt.sin_port)));
+                            }
+                        }
+                        continue;
+                    }
+                    if (n > int(4 + relay::kCodeLen) && !std::memcmp(buf, "NFSF", 4) && !std::memcmp(buf + 4, gCode, relay::kCodeLen))
+                    {
+                        n -= int(4 + relay::kCodeLen);
+                        std::memmove(buf, buf + 4 + relay::kCodeLen, size_t(n));
+                        viaRelay = true;
+                    }
+                    else
+                        continue;
+                }
+                else if (gDropDirect)
+                    continue;
+                {
+                    auto now = std::chrono::steady_clock::now();
+                    std::lock_guard l(gStatusLock);
+                    if (!viaRelay) gLastDirect = now;
+                    if (gLastAny == std::chrono::steady_clock::time_point{} || now - gLastAny > std::chrono::seconds(10))
+                    {
+                        gFirstContact = now;
+                        nfsc::log("netplay: in contact with the friend (%s)", viaRelay ? "through the relay" : "directly");
+                    }
+                    gLastAny = now;
+                }
                 if (n == int(sizeof(PartsPacket)) && !std::memcmp(buf, "NFSP", 4))
                 {
                     std::lock_guard l(gStateLock);
@@ -451,13 +582,14 @@ namespace nfsc::netplay
                 std::memcpy(&p, buf, sizeof p);
                 std::lock_guard l(gStateLock);
                 // Hosting (no peer set): answer whoever sends to us.
-                if (gLearnPeer && (gPeer.sin_addr.s_addr != from.sin_addr.s_addr || gPeer.sin_port != from.sin_port))
+                if (gLearnPeer && !viaRelay && (gPeer.sin_addr.s_addr != from.sin_addr.s_addr || gPeer.sin_port != from.sin_port))
                 {
                     gPeer = from;
                     char ip[64];
                     inet_ntop(AF_INET, &from.sin_addr, ip, sizeof ip);
                     nfsc::log("netplay: a friend joined from %s:%u", ip, unsigned(ntohs(from.sin_port)));
                 }
+                gFriendHearsUs = (p.flags & 1) != 0;
                 if (!gHaveRemote) nfsc::log("netplay: first car state from the other copy");
                 gRemote = p;
                 gHaveRemote = true;
@@ -646,6 +778,19 @@ namespace nfsc::netplay
                     if (reply.find(" 200") != std::string::npos && reply.find(" 200") < 16)
                     {
                         nfsc::log("netplay: UPnP: the router now forwards UDP port %u to this PC", unsigned(port));
+                        char b2[512];
+                        std::snprintf(b2, sizeof b2,
+                            "<?xml version=\"1.0\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" "
+                            "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:GetExternalIPAddress xmlns:u=\"%s\">"
+                            "</u:GetExternalIPAddress></s:Body></s:Envelope>", service);
+                        std::string r2 = httpRequest(host, hport, "POST " + control + " HTTP/1.0\r\nHost: " + hostPort +
+                            "\r\nContent-Type: text/xml; charset=\"utf-8\"\r\nSOAPAction: \"" + service + "#GetExternalIPAddress\"\r\nContent-Length: " +
+                            std::to_string(std::strlen(b2)) + "\r\n\r\n" + b2);
+                        size_t i0 = r2.find("<NewExternalIPAddress>"), i1 = r2.find("</NewExternalIPAddress>");
+                        in_addr a{};
+                        if (!gUseRelay && i0 != std::string::npos && i1 != std::string::npos &&
+                            inet_pton(AF_INET, r2.substr(i0 + 21, i1 - i0 - 21).c_str(), &a) == 1)
+                            setJoinCode(ipCode(ntohl(a.s_addr), port));
                         return true;
                     }
                     nfsc::log("netplay: UPnP: the router refused the port (%s)", reply.substr(0, reply.find("\r\n")).c_str());
@@ -705,6 +850,15 @@ namespace nfsc::netplay
             if (SUCCEEDED(hr) && map)
             {
                 nfsc::log("netplay: UPnP: the router now forwards UDP port %u to this PC (%s)", unsigned(port), local);
+                BSTR ext = nullptr;
+                if (SUCCEEDED(map->get_ExternalIPAddress(&ext)) && ext)
+                {
+                    char ip[64] = {};
+                    std::wcstombs(ip, ext, sizeof ip - 1);
+                    in_addr a{};
+                    if (!gUseRelay && inet_pton(AF_INET, ip, &a) == 1) setJoinCode(ipCode(ntohl(a.s_addr), port));
+                    SysFreeString(ext);
+                }
                 map->Release();
             }
             else
@@ -725,7 +879,9 @@ namespace nfsc::netplay
             // "peer=friend.example.com:40001". With a port and no peer this copy hosts: it waits for a friend
             // and answers whoever connects (only the host needs the UDP port forwarded, which it asks the router
             // to do by UPnP unless NFSC_NET_UPNP=0 or "upnp=0").
-            std::string port, peer, upnp = "1";
+            std::string port, peer, upnp = "1", code, relayAt;
+            if (const char* e = std::getenv("NFSC_NET_CODE")) code = e;
+            if (const char* e = std::getenv("NFSC_NET_RELAY")) relayAt = e;
             if (const char* e = std::getenv("NFSC_NET_PORT")) port = e;
             if (const char* e = std::getenv("NFSC_NET_UPNP")) upnp = e;
             if (const char* e = std::getenv("NFSC_NET_PEER")) peer = e;
@@ -742,10 +898,13 @@ namespace nfsc::netplay
                         if (l.rfind("port=", 0) == 0) port = l.substr(5);
                         if (l.rfind("peer=", 0) == 0) peer = l.substr(5);
                         if (l.rfind("upnp=", 0) == 0) upnp = l.substr(5);
+                        if (l.rfind("code=", 0) == 0 && code.empty()) code = l.substr(5);
+                        if (l.rfind("relay=", 0) == 0 && relayAt.empty()) relayAt = l.substr(6);
                     }
                     std::fclose(f);
                 }
             }
+            if (port.empty() && !code.empty()) port = "0";  // joining by code: any free port
             if (port.empty()) return false;
             WSADATA wsa;
             WSAStartup(MAKEWORD(2, 2), &wsa);
@@ -758,6 +917,98 @@ namespace nfsc::netplay
             {
                 nfsc::log("netplay: can't listen on UDP port %s", port.c_str());
                 return false;
+            }
+            gDropDirect = [] { const char* e = std::getenv("NFSC_NET_TEST_NO_DIRECT"); return e && *e == '1'; }();
+            // NFSC_NET_TEST_RELAY_PORT: this copy also runs a relay (for the two-copy tests).
+            if (const char* e = std::getenv("NFSC_NET_TEST_RELAY_PORT"))
+            {
+                uint16_t rp = uint16_t(std::atoi(e));
+                std::thread([rp] {
+                    SOCKET rs = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+                    sockaddr_in a{};
+                    a.sin_family = AF_INET;
+                    a.sin_port = htons(rp);
+                    a.sin_addr.s_addr = htonl(INADDR_ANY);
+                    if (bind(rs, reinterpret_cast<sockaddr*>(&a), sizeof a) != 0) { nfsc::log("netplay: test relay can't use port %u", unsigned(rp)); return; }
+                    nfsc::log("netplay: test relay on UDP port %u", unsigned(rp));
+                    relay::Core core;
+                    uint8_t b[2048];
+                    for (;;)
+                    {
+                        sockaddr_in f{};
+                        int fl = sizeof f;
+                        int n = recvfrom(rs, reinterpret_cast<char*>(b), sizeof b, 0, reinterpret_cast<sockaddr*>(&f), &fl);
+                        if (n <= 0) continue;
+                        core.Handle(b, size_t(n), { f.sin_addr.s_addr, f.sin_port }, [&](const relay::Endpoint& to, const uint8_t* d, size_t len) {
+                            sockaddr_in t{};
+                            t.sin_family = AF_INET;
+                            t.sin_addr.s_addr = to.ip;
+                            t.sin_port = to.port;
+                            sendto(rs, reinterpret_cast<const char*>(d), int(len), 0, reinterpret_cast<sockaddr*>(&t), sizeof t);
+                        });
+                    }
+                }).detach();
+            }
+            if (!relayAt.empty())
+            {
+                size_t colon = relayAt.rfind(':');
+                std::string host = colon == std::string::npos ? relayAt : relayAt.substr(0, colon);
+                std::string service = colon == std::string::npos ? "40000" : relayAt.substr(colon + 1);
+                addrinfo hints{}, *res = nullptr;
+                hints.ai_family = AF_INET;
+                hints.ai_socktype = SOCK_DGRAM;
+                if (getaddrinfo(host.c_str(), service.c_str(), &hints, &res) == 0 && res)
+                {
+                    std::memcpy(&gRelay, res->ai_addr, sizeof gRelay);
+                    freeaddrinfo(res);
+                    gUseRelay = true;
+                }
+                else
+                    nfsc::log("netplay: can't find the relay %s", relayAt.c_str());
+            }
+            std::string joinCode = normalizeCode(code);
+            if (peer.empty() && joinCode.size() == 10)
+            {
+                // A code made from the host's address: no relay needed.
+                if (!decodeIpCode(joinCode, gPeer)) { nfsc::log("netplay: the join code %s isn't valid", code.c_str()); return false; }
+                char ip[64];
+                inet_ntop(AF_INET, &gPeer.sin_addr, ip, sizeof ip);
+                peer = std::string(ip) + ":" + std::to_string(ntohs(gPeer.sin_port));
+                gUseRelay = false;
+            }
+            else if (!joinCode.empty() || (peer.empty() && gUseRelay))
+            {
+                if (!gUseRelay) { nfsc::log("netplay: the join code %s needs a relay (relay= in netplay.ini)", code.c_str()); return false; }
+                if (joinCode.empty())
+                {
+                    // Hosting through the relay: make up a room code (NFSC_NET_TEST_HOST_CODE for tests).
+                    const char* fixed = std::getenv("NFSC_NET_TEST_HOST_CODE");
+                    joinCode = fixed ? normalizeCode(fixed) : std::string();
+                    std::random_device rd;
+                    while (joinCode.size() < 6) joinCode += kCodeChars[rd() % 32];
+                    setJoinCode(joinCode.substr(0, 3) + "-" + joinCode.substr(3));
+                    gLearnPeer = true;
+                }
+                std::memset(gCode, 0, sizeof gCode);
+                std::memcpy(gCode, joinCode.data(), std::min(joinCode.size(), sizeof gCode));
+                nfsc::log("netplay: meeting at the relay %s with code %s", relayAt.c_str(), joinCode.c_str());
+                std::thread([] {
+                    uint8_t hello[4 + relay::kCodeLen];
+                    std::memcpy(hello, "NFSR", 4);
+                    std::memcpy(hello + 4, gCode, relay::kCodeLen);
+                    for (;;)
+                    {
+                        sendto(gSocket, reinterpret_cast<const char*>(hello), sizeof hello, 0, reinterpret_cast<sockaddr*>(&gRelay), sizeof gRelay);
+                        std::this_thread::sleep_for(std::chrono::seconds(2));
+                    }
+                }).detach();
+                if (gLearnPeer && upnp != "0")
+                {
+                    uint16_t p = uint16_t(std::atoi(port.c_str()));
+                    std::thread([p] { openUpnp(p); }).detach();
+                }
+                std::thread(receive).detach();
+                return true;
             }
             if (peer.empty())
             {
@@ -796,7 +1047,7 @@ namespace nfsc::netplay
         void send(uint32_t body)
         {
 #if defined(_WIN32)
-            if (gLearnPeer && !gPeer.sin_port) return;  // hosting, nobody joined yet
+            if (!gPeer.sin_port) return;  // hosting and nobody joined yet, or the relay hasn't said where the friend is
             static uint32_t seq = 0;
             static auto last = std::chrono::steady_clock::now();
             auto now = std::chrono::steady_clock::now();
@@ -808,7 +1059,8 @@ namespace nfsc::netplay
             std::memcpy(p.matrix, guest::base() + body + 0x10, 64);
             std::memcpy(p.velocity, guest::base() + body + 0x50, 16);
             p.carKey = gPlayerCarKey.load();
-            sendto(gSocket, reinterpret_cast<const char*>(&p), sizeof p, 0, reinterpret_cast<sockaddr*>(&gPeer), sizeof gPeer);
+            p.flags = std::chrono::steady_clock::now() - gLastDirect < std::chrono::seconds(3) ? 1 : 0;
+            sendOut(&p, sizeof p);
             static auto lastParts = now - std::chrono::hours(1);
             if (now - lastParts >= std::chrono::seconds(1))
             {
@@ -820,7 +1072,7 @@ namespace nfsc::netplay
                     have = gHaveMyParts;
                     parts = gMyParts;
                 }
-                if (have) sendto(gSocket, reinterpret_cast<const char*>(&parts), sizeof parts, 0, reinterpret_cast<sockaddr*>(&gPeer), sizeof gPeer);
+                if (have) sendOut(&parts, sizeof parts);
             }
 #endif
         }
@@ -1390,6 +1642,29 @@ namespace nfsc::netplay
             return n.empty() ? std::string("Player") : n;
         }();
         return name;
+    }
+    // The line shown at the top of the screen (render/name_tags.cpp): the join code while hosting, who
+    // connected, or that contact was lost. Empty when there's nothing to say.
+    std::string StatusLine()
+    {
+        if (!gNetOn) return {};
+        auto now = std::chrono::steady_clock::now();
+        std::string name = "Your friend";
+        {
+            std::lock_guard l(gStateLock);
+            if (gHaveRemoteParts && gRemoteParts.name[0]) name = std::string(gRemoteParts.name, strnlen(gRemoteParts.name, sizeof gRemoteParts.name));
+        }
+        std::lock_guard l(gStatusLock);
+        bool contact = gLastAny != std::chrono::steady_clock::time_point{};
+        if (!contact)
+        {
+            if (!gJoinCode.empty()) return "Hosting  -  join code: " + gJoinCode;
+            return gLearnPeer ? "Hosting  -  waiting for a friend" : "Looking for the host...";
+        }
+        if (now - gLastAny > std::chrono::seconds(5)) return "Lost contact with " + name;
+        if (now - gFirstContact < std::chrono::seconds(8))
+            return name + " connected" + (now - gLastDirect > std::chrono::seconds(3) ? "  (through the relay)" : "");
+        return {};
     }
     // For the name tags (render/name_tags.cpp): where the friend's car is (world, z up) and their name.
     bool FriendTag(float& x, float& y, float& z, std::string& name)

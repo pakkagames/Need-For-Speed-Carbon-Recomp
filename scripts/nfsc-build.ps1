@@ -346,7 +346,7 @@ try {
     Run "ninja" @("-C", $build, "nfsc")
     # The launcher is small and our own code; a failure here doesn't stop the game build.
     $ErrorActionPreference = "Continue"
-    & ninja -C $build nfsc-launcher *>> $Log
+    & ninja -C $build nfsc-launcher nfsc-relay *>> $Log
     $ErrorActionPreference = "Stop"
     $launcherExe = Join-Path $build "NFSC Launcher.exe"
     if (Test-Path $launcherExe) { Copy-Item $launcherExe (Join-Path $Dev "NFSC Launcher.exe") -Force }

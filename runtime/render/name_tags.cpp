@@ -19,7 +19,11 @@
 #include <thread>
 #include <vector>
 
-namespace nfsc::netplay { bool FriendTag(float& x, float& y, float& z, std::string& name); }
+namespace nfsc::netplay
+{
+    bool FriendTag(float& x, float& y, float& z, std::string& name);
+    std::string StatusLine();
+}
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -90,6 +94,92 @@ namespace nfsc::render::nametags
             }
         }
 
+        // One line of text in its own see-through window (the netplay status at the top of the screen).
+        struct Label
+        {
+            static constexpr int W = 960, H = 56;
+            HWND wnd = nullptr;
+            HDC mem = nullptr;
+            uint32_t* bits = nullptr;
+            HFONT font = nullptr;
+            int fontPx = 0;
+            std::string drawn;
+            bool shown = false;
+
+            bool create(HWND owner, const wchar_t* cls)
+            {
+                wnd = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, cls, L"", WS_POPUP,
+                                      0, 0, 1, 1, owner, nullptr, GetModuleHandleW(nullptr), nullptr);
+                HDC screen = GetDC(nullptr);
+                mem = CreateCompatibleDC(screen);
+                BITMAPINFO bi{};
+                bi.bmiHeader.biSize = sizeof bi.bmiHeader;
+                bi.bmiHeader.biWidth = W;
+                bi.bmiHeader.biHeight = -H;
+                bi.bmiHeader.biPlanes = 1;
+                bi.bmiHeader.biBitCount = 32;
+                bi.bmiHeader.biCompression = BI_RGB;
+                HBITMAP bmp = CreateDIBSection(screen, &bi, DIB_RGB_COLORS, reinterpret_cast<void**>(&bits), nullptr, 0);
+                ReleaseDC(nullptr, screen);
+                if (!wnd || !bmp || !bits) return false;
+                SelectObject(mem, bmp);
+                return true;
+            }
+
+            void hide()
+            {
+                if (shown) { ShowWindow(wnd, SW_HIDE); shown = false; }
+            }
+
+            // Draws `text` (white, dark outline, on a faint dark band) centred at screen point (cx, top).
+            void show(const std::string& text, int px, int cx, int top)
+            {
+                if (px != fontPx)
+                {
+                    if (font) DeleteObject(font);
+                    font = CreateFontW(-px, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                                       CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Bahnschrift");
+                    fontPx = px;
+                    drawn.clear();
+                }
+                if (drawn != text)
+                {
+                    drawn = text;
+                    std::wstring w(text.begin(), text.end());
+                    static uint8_t outline[W * H];
+                    std::memset(bits, 0, size_t(W) * H * 4);
+                    SelectObject(mem, font);
+                    SetBkMode(mem, TRANSPARENT);
+                    SetTextColor(mem, RGB(255, 255, 255));
+                    RECT r{ 0, 0, W, H };
+                    for (int oy = -2; oy <= 2; oy++)
+                        for (int ox = -2; ox <= 2; ox++)
+                        {
+                            if (!ox && !oy) continue;
+                            RECT o{ ox, oy, W + ox, H + oy };
+                            DrawTextW(mem, w.c_str(), int(w.size()), &o, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                        }
+                    GdiFlush();
+                    for (int i = 0; i < W * H; i++) outline[i] = uint8_t(bits[i] & 0xFF);
+                    std::memset(bits, 0, size_t(W) * H * 4);
+                    DrawTextW(mem, w.c_str(), int(w.size()), &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                    GdiFlush();
+                    for (int i = 0; i < W * H; i++)
+                    {
+                        uint32_t t = bits[i] & 0xFF, o = outline[i] * 3 / 4;
+                        uint32_t a = std::max(t, o);
+                        bits[i] = (a << 24) | (t << 16) | (t << 8) | t;
+                    }
+                }
+                POINT at{ cx - W / 2, top };
+                SIZE size{ W, H };
+                POINT src{ 0, 0 };
+                BLENDFUNCTION blend{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+                UpdateLayeredWindow(wnd, nullptr, &at, &size, mem, &src, 0, &blend, ULW_ALPHA);
+                if (!shown) { ShowWindow(wnd, SW_SHOWNOACTIVATE); shown = true; }
+            }
+        };
+
         void run()
         {
             HWND game = nullptr;
@@ -107,6 +197,8 @@ namespace nfsc::render::nametags
             HWND tag = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                                        wc.lpszClassName, L"", WS_POPUP, 0, 0, 1, 1, game, nullptr, wc.hInstance, nullptr);
             if (!tag) return;
+            Label status;
+            bool statusOk = status.create(game, wc.lpszClassName);
 
             // A small premultiplied-alpha picture for one tag.
             const int W = 480, H = 72;
@@ -148,6 +240,29 @@ namespace nfsc::render::nametags
                 MSG msg;
                 while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) { TranslateMessage(&msg); DispatchMessageW(&msg); }
                 std::this_thread::sleep_for(std::chrono::milliseconds(16));
+
+                // The netplay status line, at the top of the game picture.
+                if (statusOk)
+                {
+                    std::string line = IsIconic(game) ? std::string() : nfsc::netplay::StatusLine();
+                    static std::string lastLine;
+                    if (line != lastLine) { nfsc::log("status line: \"%s\"", line.c_str()); lastLine = line; }
+                    if (line.empty())
+                        status.hide();
+                    else
+                    {
+                        RECT c{};
+                        POINT o{ 0, 0 };
+                        GetClientRect(game, &c);
+                        ClientToScreen(game, &o);
+                        int ccw = c.right, cch = c.bottom;
+                        int ffw = int(gFrameW.load()), ffh = int(gFrameH.load());
+                        int ddw = ccw, ddh = ffw ? int(int64_t(ccw) * ffh / ffw) : cch;
+                        if (ddh > cch) { ddh = cch; ddw = ffh ? int(int64_t(cch) * ffw / ffh) : ccw; }
+                        int px = std::max(14, ddh / 40);
+                        status.show(line, std::min(px, 40), o.x + ccw / 2, o.y + (cch - ddh) / 2 + ddh / 24);
+                    }
+                }
 
                 float wx, wy, wz;
                 std::string name;

@@ -120,3 +120,11 @@ if(WIN32)
     target_compile_definitions(nfsc-launcher PRIVATE UNICODE _UNICODE)
     target_link_libraries(nfsc-launcher PRIVATE user32)
 endif()
+
+# nfsc-relay.exe: the netplay relay server (tools/nfsc-relay; also builds on Linux with g++).
+add_executable(nfsc-relay tools/nfsc-relay/main.cpp)
+target_include_directories(nfsc-relay PRIVATE runtime)
+if(WIN32)
+    set_target_properties(nfsc-relay PROPERTIES MSVC_RUNTIME_LIBRARY "MultiThreaded")
+    target_link_libraries(nfsc-relay PRIVATE ws2_32)
+endif()
