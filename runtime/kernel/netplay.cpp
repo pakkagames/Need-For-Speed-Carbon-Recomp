@@ -2055,6 +2055,17 @@ PPC_FUNC(sub_82117FD8)
     gFriendRequest = mine && mayBuild ? hijackFor : 0;
     __imp__sub_82117FD8(ctx, base);
     gFriendRequest = 0;
+    if (mine && !mayBuild && ctx.r3.u32 && reqTraceOn())
+    {
+        // What sub_82117CF8 asks the car next (its virtual functions at +112, +20, +192).
+        static int told = 0;
+        uint32_t car = ctx.r3.u32, vt = nfsc::guest::load32(car);
+        if (told++ < 3)
+            nfsc::log("req-trace: car %08X vtable %08X: +112 %08X +20 %08X +192 %08X +156 %08X; words %08X %08X %08X %08X %08X %08X %08X %08X",
+                car, vt, nfsc::guest::load32(vt + 112), nfsc::guest::load32(vt + 20), nfsc::guest::load32(vt + 192), nfsc::guest::load32(vt + 156),
+                nfsc::guest::load32(car + 4), nfsc::guest::load32(car + 8), nfsc::guest::load32(car + 12), nfsc::guest::load32(car + 16),
+                nfsc::guest::load32(car + 20), nfsc::guest::load32(car + 24), nfsc::guest::load32(car + 28), nfsc::guest::load32(car + 32));
+    }
     if (mine && !mayBuild && ctx.r3.u32)
     {
         nfsc::log("netplay: traffic takes player %08X's car %08X", hijackFor, ctx.r3.u32);
