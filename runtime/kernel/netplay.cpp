@@ -240,6 +240,7 @@ namespace nfsc::netplay
     thread_local uint32_t gFriendRequest = 0;
     std::atomic<uint32_t> gPlayerCarKey{ 0 };
     std::atomic<uint32_t> gRemoteCarKey{ 0 };  // a friend's car record (tuning.cpp's NFSC_NET_COP_SWAP test)
+    double secs();
     extern std::atomic<uint32_t> gPuppetBody;
     extern std::mutex gTrafficLock;
     extern std::map<uint32_t, uint32_t> gFriendBodies;  // traffic body -> the friend (player id) it was built for
@@ -645,7 +646,7 @@ namespace nfsc::netplay
                     if (isNew || now - r.lastAny > std::chrono::seconds(10))
                     {
                         r.firstContact = now;
-                        nfsc::log("netplay: in contact with player %08X (%s)", sender, viaRelay ? "through the relay" : passOn || !gLearnPeer ? "directly or through the host" : "directly");
+                        nfsc::log("netplay: %.1f s: in contact with player %08X (%s)", secs(), sender, viaRelay ? "through the relay" : passOn || !gLearnPeer ? "directly or through the host" : "directly");
                     }
                     r.lastAny = now;
                     r.viaRelay = viaRelay;
@@ -1239,7 +1240,7 @@ PPC_FUNC(sub_82266A80)
                 R.body = body;
                 R.bodySeen = now;
                 gPuppetBody = body;
-                nfsc::log("netplay: traffic put %s's car on the road (body %08X at %.0f %.0f)", R.name().c_str(), body, f32(body + 0x40), f32(body + 0x44));
+                nfsc::log("netplay: %.1f s: traffic put %s's car on the road (body %08X at %.0f %.0f)", secs(), R.name().c_str(), body, f32(body + 0x40), f32(body + 0x44));
             }
             else if (!onRoad && R.body == body)
             {
@@ -1904,6 +1905,12 @@ PPC_FUNC(sub_8211CE30)
 namespace nfsc::netplay
 {
     std::atomic<uint32_t> gTrafficManager{ 0 };
+    // Seconds since the first call (for timing logs).
+    double secs()
+    {
+        static const auto t0 = std::chrono::steady_clock::now();
+        return std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+    }
     thread_local bool gInSpawn = false, gSpawnAsked = false;
     std::atomic<uint32_t> gSpawnCalls{ 0 }, gSpawnAsks{ 0 };
 }
@@ -1950,7 +1957,23 @@ PPC_FUNC(sub_82117FD8)
     static auto hijackedAt = std::chrono::steady_clock::time_point{};
     static auto lastAsk = std::chrono::steady_clock::time_point{};
     if (hijacked && now - hijackedAt > std::chrono::seconds(2)) hijacked = 0;
-    if (!off && asked && !hijacked && now - lastAsk > std::chrono::milliseconds(1500))
+    // A friend whose car is built and waiting is asked for at every spawn (each is a chance for traffic to
+    // place it); building a new car waits 1.5 s between tries.
+    bool waiting = false;
+    {
+        std::vector<uint32_t> built;  // friends who have a car (copied first: gStateLock is taken before gTrafficLock elsewhere)
+        {
+            std::lock_guard l(gTrafficLock);
+            for (auto& [b, id] : gFriendBodies) built.push_back(id);
+        }
+        std::lock_guard l(gStateLock);
+        for (uint32_t id : built)
+        {
+            auto r = gRemotes.find(id);
+            if (r != gRemotes.end() && (!r->second.body || now - r->second.bodySeen > std::chrono::seconds(2))) { waiting = true; break; }
+        }
+    }
+    if (!off && asked && !hijacked && now - lastAsk > (waiting ? std::chrono::milliseconds(150) : std::chrono::milliseconds(1500)))
     {
         // The friend who has waited longest for a car on the road (and is still here) gets this one.
         std::lock_guard l(gStateLock);
@@ -1989,9 +2012,8 @@ PPC_FUNC(sub_82117FD8)
         nfsc::log("netplay: player %08X's traffic car was built but no body came with it", hijackFor);
     static int logged = 0;
     static const int logMax = [] { const char* e = std::getenv("NFSC_TRAFFIC_LOG"); return e && std::atoi(e) > 1 ? std::atoi(e) : 40; }();
-    static const auto t0 = std::chrono::steady_clock::now();
     if (logOn && (mine || logged++ < logMax))
-        nfsc::log("traffic: %.1f s: asked %08X build %u -> car %08X%s", std::chrono::duration<double>(now - t0).count(), asked, mayBuild,
+        nfsc::log("traffic: %.1f s: asked %08X build %u -> car %08X%s", secs(), asked, mayBuild,
                   ctx.r3.u32, mine ? " (the friend's)" : "");
 }
 
