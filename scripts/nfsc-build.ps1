@@ -180,6 +180,21 @@ try {
         $env:INCLUDE = (@((Join-Path $msvc.FullName "include")) + (@("ucrt", "um", "shared", "winrt", "cppwinrt") | ForEach-Object { Join-Path $kitInc.FullName $_ })) -join ";"
         $env:LIB = (@((Join-Path $msvc.FullName "lib\x64")) + (@("ucrt\x64", "um\x64") | ForEach-Object { Join-Path $kitLib.FullName $_ })) -join ";"
         Add-Content $Log "INCLUDE=$env:INCLUDE"
+        # fxc (the shader compiler, for Xenia's own shaders): from Microsoft's Windows SDK build tools NuGet package
+        # (same licence as the SDK files above).
+        $fxcDir = Join-Path $Tools "sdk-buildtools"
+        $fxc = Get-ChildItem -Path $fxcDir -Recurse -Filter fxc.exe -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
+        if (-not $fxc) {
+            $versions = (Invoke-RestMethod "https://api.nuget.org/v3-flatcontainer/microsoft.windows.sdk.buildtools/index.json").versions | Where-Object { $_ -notmatch '-' }
+            $ver = $versions[-1]
+            New-Item -ItemType Directory -Force -Path $fxcDir | Out-Null
+            $pkg = Join-Path $Tools "sdk-buildtools.zip"
+            Fetch "https://api.nuget.org/v3-flatcontainer/microsoft.windows.sdk.buildtools/$ver/microsoft.windows.sdk.buildtools.$ver.nupkg" $pkg
+            Expand-Archive $pkg $fxcDir -Force; Remove-Item $pkg
+            $fxc = Get-ChildItem -Path $fxcDir -Recurse -Filter fxc.exe | Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
+            if (-not $fxc) { throw "fxc.exe wasn't in Microsoft's SDK build tools package $ver" }
+        }
+        Add-Content $Log "fxc: $($fxc.FullName)"
         # CMake and Ninja
         $cmakeExe = Get-ChildItem -Path (Join-Path $Tools "cmake") -Recurse -Filter cmake.exe -ErrorAction SilentlyContinue | Select-Object -First 1
         if (-not $cmakeExe) {
@@ -225,7 +240,8 @@ try {
                            "-DCMAKE_RC_COMPILER=$(& $fwd (Join-Path $llvmBin 'llvm-rc.exe'))", "-DCMAKE_MT=$(& $fwd (Join-Path $llvmBin 'llvm-mt.exe'))",
                            "-DPython3_EXECUTABLE=$(& $fwd $pythonExe)",
                            # xwin leaves out the debug C runtime (libcmtd etc.); CMake's test builds use Release too.
-                           "-DCMAKE_TRY_COMPILE_CONFIGURATION=Release")
+                           "-DCMAKE_TRY_COMPILE_CONFIGURATION=Release",
+                           "-DXENIA_FXC=$(& $fwd $fxc.FullName)")
         $clangCl = & $fwd $clangCl
         Add-Content $Log "Portable tools: cmake $($cmakeExe.FullName), ninja $ninjaDir, python $pythonExe, git $gitPath"
     } else {
