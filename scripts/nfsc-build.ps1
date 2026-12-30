@@ -218,8 +218,9 @@ try {
             $gitPath = Join-Path $gitDir "cmd"
         }
         $env:PATH = "$(Split-Path $cmakeExe.FullName);$ninjaDir;$gitPath;$llvmBin;$env:PATH"
+        # CMake finds llvm-rc and llvm-mt on PATH itself (passing their paths broke on the brackets in the
+        # folder name, in CMakeRCCompiler.cmake).
         $toolchainArgs = @("-DCMAKE_LINKER=$(Join-Path $llvmBin 'lld-link.exe')", "-DCMAKE_AR=$(Join-Path $llvmBin 'llvm-lib.exe')",
-                           "-DCMAKE_RC_COMPILER=$(Join-Path $llvmBin 'llvm-rc.exe')", "-DCMAKE_MT=$(Join-Path $llvmBin 'llvm-mt.exe')",
                            "-DPython3_EXECUTABLE=$pythonExe")
         Add-Content $Log "Portable tools: cmake $($cmakeExe.FullName), ninja $ninjaDir, python $pythonExe, git $gitPath"
     } else {
