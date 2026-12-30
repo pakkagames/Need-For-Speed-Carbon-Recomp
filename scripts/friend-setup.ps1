@@ -33,42 +33,6 @@ function Ask($question, $default = "") {
 }
 function YesNo($question) { return (Ask "$question (y/n)" "y") -match '^[Yy]' }
 
-# Reads one file out of an Xbox 360 disc image (XDVDFS). The game partition is at one of these offsets.
-function Export-FromIso($isoPath, $name, $outPath) {
-    $fs = [System.IO.File]::OpenRead($isoPath)
-    try {
-        $read = { param($at, $n) $b = New-Object byte[] $n; $fs.Position = $at; [void]$fs.Read($b, 0, $n); ,$b }
-        $base = $null
-        foreach ($p in @(0xFD90000, 0x2080000, 0x18300000, 0)) {
-            if ($p + 0x10024 -gt $fs.Length) { continue }
-            $h = & $read ($p + 0x10000) 0x24
-            if ([System.Text.Encoding]::ASCII.GetString($h, 0, 20) -eq "MICROSOFT*XBOX*MEDIA") { $base = $p; break }
-        }
-        if ($null -eq $base) { throw "This doesn't look like an Xbox 360 disc image." }
-        $rootSector = [BitConverter]::ToUInt32($h, 20); $rootSize = [BitConverter]::ToUInt32($h, 24)
-        $dir = & $read ($base + [int64]$rootSector * 2048) $rootSize
-        $i = 0
-        while ($i + 14 -le $dir.Length) {
-            $left = [BitConverter]::ToUInt16($dir, $i)
-            if ($left -eq 0xFFFF) { $i = ([math]::Floor($i / 2048) + 1) * 2048; continue }  # sector padding
-            $len = $dir[$i + 13]
-            $entry = [System.Text.Encoding]::ASCII.GetString($dir, $i + 14, $len)
-            if ($entry -ieq $name) {
-                $sector = [BitConverter]::ToUInt32($dir, $i + 4); $size = [BitConverter]::ToUInt32($dir, $i + 8)
-                $fs.Position = $base + [int64]$sector * 2048
-                $out = [System.IO.File]::Create($outPath)
-                try {
-                    $buf = New-Object byte[] 1048576; $left = [int64]$size
-                    while ($left -gt 0) { $n = $fs.Read($buf, 0, [int][math]::Min($buf.Length, $left)); if ($n -le 0) { break }; $out.Write($buf, 0, $n); $left -= $n }
-                } finally { $out.Close() }
-                return
-            }
-            $i += [int]([math]::Ceiling((14 + $len) / 4) * 4)
-        }
-        throw "$name isn't in this disc image. Is it Need for Speed Carbon for Xbox 360 (USA)?"
-    } finally { $fs.Close() }
-}
-
 Say "`nNeed for Speed Carbon (recompiled) - friend setup`n" Cyan
 Say "You need your own disc image (.iso) of Need for Speed Carbon for Xbox 360 (USA). Nothing of the game"
 Say "comes with this kit: the game is rebuilt on this PC from your copy.`n"
@@ -103,17 +67,6 @@ try {
         $env:NFSC_ACCEPT_MSVC_LICENSE = "1"
     }
 
-    # ---- 3. default.xex from the disc image ----
-    # Only the game's program is taken out (for the recompile); the game reads everything else straight from
-    # the image while playing, so nothing else is copied.
-    if (-not (Test-Path (Join-Path $GameDir "default.xex"))) {
-        Say "Reading default.xex from the disc image..."
-        New-Item -ItemType Directory -Force -Path $GameDir | Out-Null
-        Export-FromIso $Iso "default.xex" (Join-Path $GameDir "default.xex")
-    }
-    New-Item -ItemType Directory -Force -Path (Join-Path $Root "nfsc-data") | Out-Null
-    Set-Content -Path (Join-Path $Root "nfsc-data\iso-path.txt") -Value $Iso -Encoding UTF8
-    Say "Game files: $GameDir" Green
 
     # ---- 4. The project source ----
     $srcZip = Join-Path $Dev "nfsc-src.zip"
@@ -135,10 +88,24 @@ try {
     if (Test-Path $tmpSrc) { Remove-Item $tmpSrc -Recurse -Force }
     Expand-Archive $srcZip $tmpSrc -Force
     Copy-Item (Join-Path $tmpSrc "scripts\nfsc-build.ps1") (Join-Path $Dev "nfsc-build.ps1") -Force
+    Copy-Item (Join-Path $tmpSrc "scripts\iso-read.ps1") (Join-Path $Dev "iso-read.ps1") -Force
+    . (Join-Path $Dev "iso-read.ps1")
     $playTemplate = Join-Path $tmpSrc "scripts\Play Need for Speed Carbon.bat"
     if (Test-Path $playTemplate) { Copy-Item $playTemplate (Join-Path $Root "Play Need for Speed Carbon.bat") -Force }
     Remove-Item $tmpSrc -Recurse -Force
     Say "Source: ok" Green
+
+    # ---- 4b. default.xex from the disc image ----
+    # Only the game's program is taken out (for the recompile); the game reads everything else straight from
+    # the image while playing, so nothing else is copied.
+    if (-not (Test-Path (Join-Path $GameDir "default.xex"))) {
+        Say "Reading default.xex from the disc image..."
+        New-Item -ItemType Directory -Force -Path $GameDir | Out-Null
+        Export-FromIso $Iso "default.xex" (Join-Path $GameDir "default.xex")
+    }
+    New-Item -ItemType Directory -Force -Path (Join-Path $Root "nfsc-data") | Out-Null
+    Set-Content -Path (Join-Path $Root "nfsc-data\iso-path.txt") -Value $Iso -Encoding UTF8
+    Say "Game files: $GameDir" Green
 
     # ---- 5. Build ----
     $built = Test-Path (Join-Path $Root "nfsc-src\build\nfsc.exe")

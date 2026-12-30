@@ -70,6 +70,23 @@ try {
         }
     }
 
+    # default.xex from the disc image when it hasn't been taken out yet (the game reads the rest from the image).
+    $isoReader = Join-Path $Dev "iso-read.ps1"
+    $iso = Get-ChildItem -Path $Root -Filter *.iso -File -ErrorAction SilentlyContinue | Select-Object -First 1
+    $xexTest = Join-Path $Dev "xex-from-iso-test.xex"
+    if ((Test-Path (Join-Path $Dev "xex-from-iso-test.txt")) -and $iso -and (Test-Path $isoReader) -and (Test-Path $Xex)) {
+        # Test (dev\xex-from-iso-test.txt exists): read default.xex from the image again and compare.
+        . $isoReader
+        Export-FromIso $iso.FullName "default.xex" $xexTest
+        $same = (Get-FileHash $xexTest).Hash -eq (Get-FileHash $Xex).Hash
+        Add-Content $Log "xex-from-iso test: $(if ($same) { 'same as default.xex' } else { 'DIFFERENT' })"
+    }
+    if (-not (Test-Path $Xex) -and $iso -and (Test-Path $isoReader)) {
+        . $isoReader
+        New-Item -ItemType Directory -Force -Path $GameDir | Out-Null
+        Export-FromIso $iso.FullName "default.xex" $Xex
+        Add-Content $Log "default.xex read from $($iso.Name)"
+    }
     if (-not (Test-Path $Xex)) { throw "default.xex not found at $Xex" }
 
     # ---- 1. LLVM ----
