@@ -197,7 +197,7 @@ try {
                 Fetch "https://api.nuget.org/v3-flatcontainer/microsoft.windows.sdk.buildtools/$ver/microsoft.windows.sdk.buildtools.$ver.nupkg" $pkg
                 Expand-Archive $pkg $fxcDir -Force; Remove-Item $pkg
                 $fxc = Get-ChildItem -Path $fxcDir -Recurse -Filter fxc.exe | Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
-                Add-Content $Log "SDK build tools $ver: $(if ($fxc) { 'has fxc' } else { 'no fxc' })"
+                Add-Content $Log "SDK build tools ${ver}: $(if ($fxc) { 'has fxc' } else { 'no fxc' })"
                 if ($fxc) { break }
             }
             if (-not $fxc) { throw "None of the recent Windows SDK build tools packages had fxc.exe" }
