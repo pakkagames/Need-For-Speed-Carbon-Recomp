@@ -74,7 +74,7 @@ try {
     $isoReader = Join-Path $Dev "iso-read.ps1"
     $iso = Get-ChildItem -Path $Root -Filter *.iso -File -ErrorAction SilentlyContinue | Select-Object -First 1
     $xexTest = Join-Path $Dev "xex-from-iso-test.xex"
-    if ((Test-Path (Join-Path $Dev "xex-from-iso-test.txt")) -and $iso -and (Test-Path $isoReader) -and (Test-Path $Xex)) {
+    if ((Test-Path (Join-Path $Dev "xex-from-iso-test.txt")) -and ((Get-Content (Join-Path $Dev "xex-from-iso-test.txt") -Raw) -match 'yes') -and $iso -and (Test-Path $isoReader) -and (Test-Path $Xex)) {
         # Test (dev\xex-from-iso-test.txt exists): read default.xex from the image again and compare.
         . $isoReader
         Export-FromIso $iso.FullName "default.xex" $xexTest
