@@ -577,3 +577,19 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
 - scripts/friend-setup.ps1 + "Friend Setup.bat": picks the disc image, asks for Microsoft's licence (when there's
   no Visual Studio), extracts with extract-xiso, takes nfsc-src.zip from its folder (or the repo's main branch),
   builds with -BuildOnly, writes nfsc-data\netplay.ini (name, host or join) and the Play bat. docs/PLAY-ONLINE.md.
+
+## Playing from the disc image, launcher (2026-12-29)
+- Files the game folder lacks are read in place from the image (NFSC_ISO): `iso::Locate` gives the absolute
+  offset and size, `OpenFile.iso/base/isoSize` in file_imports.cpp, reads seek to base + position and are
+  clamped to the size; size/attribute queries use the stored size. No iso-cache copy any more (the game opens
+  ZZDATA0-9, about 4.2 GB, at boot). Tested with an empty game folder (dev\iso-only-game): main menu at
+  150 s, free roam at 290 s. Only miss: ZZDATA11.BIN, which the game probes for and isn't on the disc.
+- `scripts/iso-read.ps1` (Export-FromIso): PowerShell XDVDFS reader for one file in the image's top folder.
+  The friend setup takes only default.xex with it (extract-xiso is gone) and records the image path in
+  nfsc-data\iso-path.txt. nfsc-build.ps1 takes default.xex from an .iso in the folder when it's missing;
+  dev\xex-from-iso-test.txt makes it re-read and compare (logs "xex-from-iso test: ...").
+- `runtime/launcher/launcher.cpp` -> "NFSC Launcher.exe" (CMake target nfsc-launcher, built after nfsc and
+  copied to dev\). Builds via friend-setup.ps1 -FromLauncher when nfsc.exe is missing, -Rebuild when the
+  nfsc-src.zip next to it is newer than dev\nfsc-src.zip; then starts nfsc.exe with the Play bat's settings
+  (NFSC_ISO from iso-path.txt or any .iso in the folder), log to dev\logs\nfsc-play.log.
+- Not tested yet: the launcher itself and the whole kit on a clean PC.
