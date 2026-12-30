@@ -185,14 +185,22 @@ try {
         $fxcDir = Join-Path $Tools "sdk-buildtools"
         $fxc = Get-ChildItem -Path $fxcDir -Recurse -Filter fxc.exe -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
         if (-not $fxc) {
+            # Newer packages leave fxc out; go back through the versions until one has it (at most 8 tries).
             $versions = (Invoke-RestMethod "https://api.nuget.org/v3-flatcontainer/microsoft.windows.sdk.buildtools/index.json").versions | Where-Object { $_ -notmatch '-' }
-            $ver = $versions[-1]
-            New-Item -ItemType Directory -Force -Path $fxcDir | Out-Null
-            $pkg = Join-Path $Tools "sdk-buildtools.zip"
-            Fetch "https://api.nuget.org/v3-flatcontainer/microsoft.windows.sdk.buildtools/$ver/microsoft.windows.sdk.buildtools.$ver.nupkg" $pkg
-            Expand-Archive $pkg $fxcDir -Force; Remove-Item $pkg
-            $fxc = Get-ChildItem -Path $fxcDir -Recurse -Filter fxc.exe | Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
-            if (-not $fxc) { throw "fxc.exe wasn't in Microsoft's SDK build tools package $ver" }
+            [array]::Reverse($versions)
+            $tries = 0
+            foreach ($ver in $versions) {
+                if ($tries++ -ge 8) { break }
+                if (Test-Path $fxcDir) { Remove-Item $fxcDir -Recurse -Force }
+                New-Item -ItemType Directory -Force -Path $fxcDir | Out-Null
+                $pkg = Join-Path $Tools "sdk-buildtools.zip"
+                Fetch "https://api.nuget.org/v3-flatcontainer/microsoft.windows.sdk.buildtools/$ver/microsoft.windows.sdk.buildtools.$ver.nupkg" $pkg
+                Expand-Archive $pkg $fxcDir -Force; Remove-Item $pkg
+                $fxc = Get-ChildItem -Path $fxcDir -Recurse -Filter fxc.exe | Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
+                Add-Content $Log "SDK build tools $ver: $(if ($fxc) { 'has fxc' } else { 'no fxc' })"
+                if ($fxc) { break }
+            }
+            if (-not $fxc) { throw "None of the recent Windows SDK build tools packages had fxc.exe" }
         }
         Add-Content $Log "fxc: $($fxc.FullName)"
         # CMake and Ninja
