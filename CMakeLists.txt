@@ -112,3 +112,11 @@ if (WIN32)
     # recompiled function that crashed.
     target_link_options(nfsc PRIVATE $<$<STREQUAL:${CMAKE_CXX_COMPILER_FRONTEND_VARIANT},MSVC>:/DEBUG>)
 endif()
+
+# NFSC Launcher.exe: our own small program that sets up / updates / starts the game (runtime/launcher).
+if(WIN32)
+    add_executable(nfsc-launcher WIN32 runtime/launcher/launcher.cpp)
+    set_target_properties(nfsc-launcher PROPERTIES OUTPUT_NAME "NFSC Launcher" MSVC_RUNTIME_LIBRARY "MultiThreaded")
+    target_compile_definitions(nfsc-launcher PRIVATE UNICODE _UNICODE)
+    target_link_libraries(nfsc-launcher PRIVATE user32)
+endif()

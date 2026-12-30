@@ -327,6 +327,12 @@ try {
                   "-DCMAKE_C_COMPILER=$clangCl", "-DCMAKE_CXX_COMPILER=$clangCl", "-DCMAKE_C_FLAGS=$extraFlags", "-DCMAKE_CXX_FLAGS=$extraFlags",
                   "-DFFMPEG_DIR=$ffmpegDir", "-DXENIA_USE_PREBUILT_SHADERS=$(if ($env:NFSC_PREBUILT_SHADERS -eq '1' -or ((Test-Path $portableFile) -and (Select-String -Path $portableFile -Pattern '^\s*prebuilt-shaders\s*=\s*yes' -Quiet))) { 'ON' } else { 'OFF' })") + $toolchainArgs)
     Run "ninja" @("-C", $build, "nfsc")
+    # The launcher is small and our own code; a failure here doesn't stop the game build.
+    $ErrorActionPreference = "Continue"
+    & ninja -C $build nfsc-launcher *>> $Log
+    $ErrorActionPreference = "Stop"
+    $launcherExe = Join-Path $build "NFSC Launcher.exe"
+    if (Test-Path $launcherExe) { Copy-Item $launcherExe (Join-Path $Dev "NFSC Launcher.exe") -Force }
     Add-Content $Log ("nfsc.exe built in {0:N1} minutes" -f ((Get-Date) - $buildStart).TotalMinutes)
     # Shaders compiled here with fxc go to dev\xenia-shaders.zip too (for the repo's prebuilt-shaders.zip).
     $shaderOut = Join-Path $build "third_party\xenia-gpu\shaders"
