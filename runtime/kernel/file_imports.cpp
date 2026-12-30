@@ -58,6 +58,8 @@ namespace
 
     struct OpenFile
     {
+        bool iso = false;            // read in place from the disc image: base/isoSize say where
+        uint64_t base = 0, isoSize = 0;
         fs::path hostPath;
         std::string guestPath;
         std::FILE* file = nullptr;
@@ -149,7 +151,8 @@ namespace
         return current;
     }
 
-    struct Resolved { fs::path host; bool writable; bool ok; };
+    // iso: the file is read in place from the disc image (host = the image, isoOffset/isoSize where it is).
+    struct Resolved { fs::path host; bool writable; bool ok; bool iso = false; bool isoDir = false; uint64_t isoOffset = 0, isoSize = 0; };
 
     // Turns a guest path into a host path.
     Resolved resolvePath(std::string path)
@@ -242,12 +245,13 @@ namespace
             bool empty = found && fs::is_regular_file(host, ec) && fs::file_size(host, ec) == 0;
             if (!found || empty)
             {
-                fs::path cache = gDataDir / "iso-cache";
-                for (auto& part : parts) cache /= part;
-                if (fs::exists(cache, ec) && fs::file_size(cache, ec) > 0) return { cache, false, true };
-                static std::mutex extractLock;
-                std::lock_guard lock(extractLock);
-                if (iso::ExtractTo(parts, cache)) return { cache, false, true };
+                // Read in place from the image (no copy; the game opens its 4 GB of ZZDATA files at boot).
+                Resolved r{ iso::ImagePath(), false, true };
+                if (iso::Locate(parts, r.isoOffset, r.isoSize, r.isoDir))
+                {
+                    r.iso = true;
+                    return r;
+                }
             }
         }
         return { host, device->dataFolder != nullptr, true };
@@ -280,8 +284,8 @@ namespace
         }
 
         std::error_code ec;
-        bool exists = fs::exists(r.host, ec);
-        bool isDir = exists && fs::is_directory(r.host, ec);
+        bool exists = r.iso || fs::exists(r.host, ec);
+        bool isDir = r.iso ? r.isoDir : exists && fs::is_directory(r.host, ec);
         bool wantWrite = (access & 0x40000000) || (access & 0x2) || (access & 0x4)  // GENERIC_WRITE, FILE_WRITE_DATA, FILE_APPEND_DATA
                       || disposition != FILE_OPEN;
         uint32_t information = FILE_OPENED;
@@ -312,6 +316,9 @@ namespace
         }
 
         OpenFile f;
+        f.iso = r.iso;
+        f.base = r.isoOffset;
+        f.isoSize = r.isoSize;
         f.hostPath = r.host;
         f.guestPath = guestPath;
         f.directory = isDir;
@@ -361,6 +368,7 @@ namespace
     uint64_t sizeOf(OpenFile& f)
     {
         if (f.directory) return 0;
+        if (f.iso) return f.isoSize;
         std::error_code ec;
         if (f.file) std::fflush(f.file);
         auto s = fs::file_size(f.hostPath, ec);
@@ -368,11 +376,11 @@ namespace
     }
 
     // FILE_NETWORK_OPEN_INFORMATION (0x38): 4 times, AllocationSize, EndOfFile, FileAttributes.
-    void writeNetworkOpenInfo(uint32_t out, const fs::path& path, bool writable)
+    void writeNetworkOpenInfo(uint32_t out, const fs::path& path, bool writable, int64_t isoSize = -1, bool isoDir = false)
     {
         std::error_code ec;
-        bool dir = fs::is_directory(path, ec);
-        uint64_t size = dir ? 0 : fs::file_size(path, ec);
+        bool dir = isoSize >= 0 ? isoDir : fs::is_directory(path, ec);
+        uint64_t size = dir ? 0 : isoSize >= 0 ? uint64_t(isoSize) : fs::file_size(path, ec);
         uint64_t time = toNtTime(fs::last_write_time(path, ec));
         for (int i = 0; i < 4; i++) guest::store64(out + i * 8, time);
         guest::store64(out + 0x20, (size + 0xFFF) & ~0xFFFull);
@@ -481,12 +489,13 @@ PPC_FUNC(__imp__NtReadFile)
             if (offset >= 0) f->position = uint64_t(offset);  // -2 means "current position"
         }
 #ifdef _WIN32
-        _fseeki64(f->file, int64_t(f->position), SEEK_SET);
+        _fseeki64(f->file, int64_t(f->base + f->position), SEEK_SET);
 #else
-        fseeko(f->file, off_t(f->position), SEEK_SET);
+        fseeko(f->file, off_t(f->base + f->position), SEEK_SET);
 #endif
+        if (f->iso) length = uint32_t(std::min<uint64_t>(length, f->position < f->isoSize ? f->isoSize - f->position : 0));
         gpu::d3d12::BeforeHostWrite(buffer, length);  // ReadFile can't write pages the GPU watches
-        got = std::fread(base + buffer, 1, length, f->file);
+        got = length ? std::fread(base + buffer, 1, length, f->file) : 0;
         {
             // A cutscene is playing: Xenia's frame limiter paces vblanks at the movie's 30 fps meanwhile
             // (third_party/xenia-gpu/src/xenia/gpu/graphics_system.cc, NFSC_MOVIE_FPS).
@@ -604,7 +613,7 @@ PPC_FUNC(__imp__NtQueryInformationFile)
         written = 8;
         break;
     case 34:  // FileNetworkOpenInformation
-        writeNetworkOpenInfo(out, f->hostPath, f->writable);
+        writeNetworkOpenInfo(out, f->hostPath, f->writable, f->iso ? int64_t(f->isoSize) : -1, f->directory);
         written = 0x38;
         break;
     default:
@@ -661,12 +670,12 @@ PPC_FUNC(__imp__NtQueryFullAttributesFile)
     std::string guestPath = withRoot(root, name);
     Resolved r = resolvePath(guestPath);
     std::error_code ec;
-    if (!r.ok || !fs::exists(r.host, ec))
+    if (!r.ok || (!r.iso && !fs::exists(r.host, ec)))
     {
         ctx.r3.u64 = STATUS_OBJECT_NAME_NOT_FOUND;
         return;
     }
-    writeNetworkOpenInfo(ctx.r4.u32, r.host, r.writable);
+    writeNetworkOpenInfo(ctx.r4.u32, r.host, r.writable, r.iso ? int64_t(r.isoSize) : -1, r.isoDir);
     ctx.r3.u64 = STATUS_SUCCESS;
 }
 

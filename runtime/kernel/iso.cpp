@@ -149,3 +149,24 @@ namespace nfsc::iso
         return true;
     }
 }
+
+namespace nfsc::iso
+{
+    bool Locate(const std::vector<std::string>& parts, uint64_t& offset, uint64_t& size, bool& isDir)
+    {
+        if (!Open()) return false;
+        std::lock_guard lock(gLock);
+        uint32_t sector = gRootSector, sz = gRootSize;
+        isDir = true;
+        for (auto& part : parts)
+            if (!isDir || !findInDirectory(sector, sz, part, sector, sz, isDir)) return false;
+        offset = gPartition + uint64_t(sector) * kSector;
+        size = sz;
+        return true;
+    }
+    fs::path ImagePath()
+    {
+        const char* path = std::getenv("NFSC_ISO");
+        return path ? fs::path(path) : fs::path();
+    }
+}
