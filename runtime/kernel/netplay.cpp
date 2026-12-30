@@ -1946,7 +1946,8 @@ PPC_FUNC(sub_82117FD8)
     if (mine && mayBuild && gNextTrafficFriend.exchange(0))
         nfsc::log("netplay: player %08X's traffic car was built but no body came with it", hijackFor);
     static int logged = 0;
-    if (logOn && logged++ < 40)
+    static const int logMax = [] { const char* e = std::getenv("NFSC_TRAFFIC_LOG"); return e && std::atoi(e) > 1 ? std::atoi(e) : 40; }();
+    if (logOn && logged++ < logMax)
         nfsc::log("traffic: asked %08X build %u -> car %08X%s", asked, mayBuild, ctx.r3.u32, mine ? " (the friend's)" : "");
 }
 

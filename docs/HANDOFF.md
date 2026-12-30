@@ -609,3 +609,18 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   P2_NFSC_NET_CODE + P2_NFSC_NET_RELAY + P2_NFSC_NET_TEST_NO_DIRECT=1 (drops direct packets). Passed: copy 2
   got everything through the relay, copy 1 directly; traffic took the friend's car on both.
 - Friend setup asks for the join code (or an IP); `relay.txt` next to it adds `relay=`.
+
+## Up to 8 players (2026-12-30)
+- Packet and PartsPacket end with `sender` (random player id, gMyId). gRemotes (by id, under gStateLock)
+  holds each friend's state, parts, name, car body; seq dedupe (direct + relay copies); players silent for
+  60 s are dropped and their cars left to traffic.
+- gPeers: addresses we send to (host when joining; everyone who sends when hosting; everyone NFSL lists).
+  Without a relay the host passes each player's packets on to the others (sendOut with skip = sender).
+  With a relay: direct to each address, plus the relay (whole room) while any address wasn't heard for 3 s
+  or any friend's Packet.flags bit 0 ("I hear everyone directly") is clear.
+- Cars: the traffic hijack picks the friend who waited longest (needs parts, no car on the road for 2 s),
+  every 1.5 s at most; gFriendRequest / gNextTrafficFriend carry the friend id, gFriendBodies maps body ->
+  id; sub_82266A80 puppets each body from its owner's state. The plain-traffic fallback puppet and the
+  NFSC_NET_TEST_CONTROL test are gone.
+- Name tags: one Label window per friend (7), FriendTags(); snapshots blend all of them.
+- Test runner: NFSC_EXTRA_COPIES=<n> starts copies 2..n+1 (Pk_ settings, test-frames-k, nfsc-runk*.log).
