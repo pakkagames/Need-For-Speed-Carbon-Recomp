@@ -2057,27 +2057,26 @@ PPC_FUNC(sub_82117FD8)
     gFriendRequest = 0;
     if (mine && !mayBuild && ctx.r3.u32 && reqTraceOn())
     {
-        // What makes the car busy (sub_8247EFC8, its virtual +112): +84 not done (its virtual +8), +88 active
-        // (+4), or the object +80 gives (+4) being busy (+112). Asked here, every 2 s, while it waits.
+        // What makes the car busy (sub_8247EFC8, its virtual +112): the object at +84 isn't done (its virtual
+        // +8). Calling that changed the game's behaviour, so only read it: every 5 s while the car waits, the
+        // object's first 64 bytes and the function behind its +8, to see what changes when the car is ready.
         static auto lastBusy = std::chrono::steady_clock::time_point{};
-        if (now - lastBusy > std::chrono::seconds(2))
+        if (now - lastBusy > std::chrono::seconds(5))
         {
             lastBusy = now;
-            uint32_t car = ctx.r3.u32;
-            auto vcall = [&](uint32_t obj, uint32_t slot) -> uint32_t {
-                uint32_t fn = nfsc::guest::load32(nfsc::guest::load32(obj) + slot);
-                PPCContext c = ctx;
-                c.r3.u64 = obj;
-                (PPC_LOOKUP_FUNC(base, fn))(c, base);
-                return c.r3.u32;
-            };
-            uint32_t o84 = nfsc::guest::load32(car + 84), o88 = nfsc::guest::load32(car + 88), o80 = nfsc::guest::load32(car + 80);
-            int done84 = o84 ? int(vcall(o84, 8) & 0xFF) : -1;
-            int active88 = o88 ? int(vcall(o88, 4) & 0xFF) : -1;
-            uint32_t x80 = o80 ? vcall(o80, 4) : 0;
-            int busy80 = x80 ? int(vcall(x80, 112) & 0xFF) : -1;
-            nfsc::log("req-trace: %.1f s: car %08X busy because: +84 %08X (vt %08X) done %d; +88 %08X (vt %08X) active %d; +80 %08X -> %08X busy %d",
-                secs(), car, o84, o84 ? nfsc::guest::load32(o84) : 0, done84, o88, o88 ? nfsc::guest::load32(o88) : 0, active88, o80, x80, busy80);
+            uint32_t car = ctx.r3.u32, o = nfsc::guest::load32(car + 84);
+            if (o)
+            {
+                std::string words;
+                for (int i = 0; i < 16; i++)
+                {
+                    char w[12];
+                    std::snprintf(w, sizeof w, " %08X", nfsc::guest::load32(o + i * 4));
+                    words += w;
+                }
+                nfsc::log("req-trace: %.1f s: car %08X +84 %08X (+8 fn %08X):%s", secs(), car, o,
+                          nfsc::guest::load32(nfsc::guest::load32(o) + 8), words.c_str());
+            }
         }
         // What sub_82117CF8 asks the car next (its virtual functions at +112, +20, +192).
         static int told = 0;
