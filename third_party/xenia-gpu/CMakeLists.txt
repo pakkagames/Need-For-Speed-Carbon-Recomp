@@ -12,8 +12,19 @@ list(SORT XENIA_FXC_CANDIDATES)
 list(REVERSE XENIA_FXC_CANDIDATES)
 list(GET XENIA_FXC_CANDIDATES 0 XENIA_FXC_DEFAULT)
 set(XENIA_FXC "${XENIA_FXC_DEFAULT}" CACHE FILEPATH "fxc.exe from the Windows SDK")
-if(NOT EXISTS "${XENIA_FXC}")
-  message(FATAL_ERROR "fxc.exe (Windows SDK) not found; set XENIA_FXC")
+# Without fxc (a PC with no Windows SDK tools, e.g. the portable build), use the shaders compiled earlier from
+# the same sources (prebuilt-shaders.zip: Xenia's own shaders, BSD licence). XENIA_USE_PREBUILT_SHADERS=ON
+# forces that, to test it.
+option(XENIA_USE_PREBUILT_SHADERS "Use prebuilt-shaders.zip instead of compiling the shaders with fxc" OFF)
+set(XENIA_PREBUILT_SHADERS_ZIP ${CMAKE_CURRENT_SOURCE_DIR}/prebuilt-shaders.zip)
+set(XENIA_SHADERS_PREBUILT OFF)
+if(XENIA_USE_PREBUILT_SHADERS OR NOT EXISTS "${XENIA_FXC}")
+  if(NOT EXISTS ${XENIA_PREBUILT_SHADERS_ZIP})
+    message(FATAL_ERROR "fxc.exe (Windows SDK) not found and no prebuilt-shaders.zip; set XENIA_FXC")
+  endif()
+  message(STATUS "Xenia shaders: prebuilt (${XENIA_PREBUILT_SHADERS_ZIP})")
+  file(ARCHIVE_EXTRACT INPUT ${XENIA_PREBUILT_SHADERS_ZIP} DESTINATION ${XENIA_GPU_SHADER_OUT})
+  set(XENIA_SHADERS_PREBUILT ON)
 endif()
 
 set(XENIA_SHADER_HEADERS)
@@ -34,6 +45,12 @@ foreach(shader_dir gpu ui)
     string(REPLACE "." "_" identifier "${CMAKE_MATCH_1}.${stage}")
     set(header ${XENIA_GPU_SHADER_OUT}/xenia/${shader_dir}/shaders/bytecode/d3d12_5_1/${identifier}.h)
     get_filename_component(source_dir ${source} DIRECTORY)
+    if(XENIA_SHADERS_PREBUILT)
+      if(NOT EXISTS ${header})
+        message(FATAL_ERROR "prebuilt-shaders.zip has no ${identifier}.h (the shaders changed: rebuild the zip on a PC with fxc)")
+      endif()
+      continue()
+    endif()
     add_custom_command(
       OUTPUT ${header}
       COMMAND ${CMAKE_COMMAND} -E make_directory ${XENIA_GPU_SHADER_OUT}/xenia/${shader_dir}/shaders/bytecode/d3d12_5_1

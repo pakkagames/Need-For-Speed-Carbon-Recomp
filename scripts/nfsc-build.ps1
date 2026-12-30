@@ -180,29 +180,8 @@ try {
         $env:INCLUDE = (@((Join-Path $msvc.FullName "include")) + (@("ucrt", "um", "shared", "winrt", "cppwinrt") | ForEach-Object { Join-Path $kitInc.FullName $_ })) -join ";"
         $env:LIB = (@((Join-Path $msvc.FullName "lib\x64")) + (@("ucrt\x64", "um\x64") | ForEach-Object { Join-Path $kitLib.FullName $_ })) -join ";"
         Add-Content $Log "INCLUDE=$env:INCLUDE"
-        # fxc (the shader compiler, for Xenia's own shaders): from Microsoft's Windows SDK build tools NuGet package
-        # (same licence as the SDK files above).
-        $fxcDir = Join-Path $Tools "sdk-buildtools"
-        $fxc = Get-ChildItem -Path $fxcDir -Recurse -Filter fxc.exe -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
-        if (-not $fxc) {
-            # Newer packages leave fxc out; go back through the versions until one has it (at most 8 tries).
-            $versions = (Invoke-RestMethod "https://api.nuget.org/v3-flatcontainer/microsoft.windows.sdk.buildtools/index.json").versions | Where-Object { $_ -notmatch '-' }
-            [array]::Reverse($versions)
-            $tries = 0
-            foreach ($ver in $versions) {
-                if ($tries++ -ge 8) { break }
-                if (Test-Path $fxcDir) { Remove-Item $fxcDir -Recurse -Force }
-                New-Item -ItemType Directory -Force -Path $fxcDir | Out-Null
-                $pkg = Join-Path $Tools "sdk-buildtools.zip"
-                Fetch "https://api.nuget.org/v3-flatcontainer/microsoft.windows.sdk.buildtools/$ver/microsoft.windows.sdk.buildtools.$ver.nupkg" $pkg
-                Expand-Archive $pkg $fxcDir -Force; Remove-Item $pkg
-                $fxc = Get-ChildItem -Path $fxcDir -Recurse -Filter fxc.exe | Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
-                Add-Content $Log "SDK build tools ${ver}: $(if ($fxc) { 'has fxc' } else { 'no fxc' })"
-                if ($fxc) { break }
-            }
-            if (-not $fxc) { throw "None of the recent Windows SDK build tools packages had fxc.exe" }
-        }
-        Add-Content $Log "fxc: $($fxc.FullName)"
+        # fxc (the shader compiler for Xenia's own shaders) comes with the Windows SDK tools; without them,
+        # third_party/xenia-gpu/prebuilt-shaders.zip is used (CMake decides).
         # CMake and Ninja
         $cmakeExe = Get-ChildItem -Path (Join-Path $Tools "cmake") -Recurse -Filter cmake.exe -ErrorAction SilentlyContinue | Select-Object -First 1
         if (-not $cmakeExe) {
@@ -248,8 +227,7 @@ try {
                            "-DCMAKE_RC_COMPILER=$(& $fwd (Join-Path $llvmBin 'llvm-rc.exe'))", "-DCMAKE_MT=$(& $fwd (Join-Path $llvmBin 'llvm-mt.exe'))",
                            "-DPython3_EXECUTABLE=$(& $fwd $pythonExe)",
                            # xwin leaves out the debug C runtime (libcmtd etc.); CMake's test builds use Release too.
-                           "-DCMAKE_TRY_COMPILE_CONFIGURATION=Release",
-                           "-DXENIA_FXC=$(& $fwd $fxc.FullName)")
+                           "-DCMAKE_TRY_COMPILE_CONFIGURATION=Release")
         $clangCl = & $fwd $clangCl
         Add-Content $Log "Portable tools: cmake $($cmakeExe.FullName), ninja $ninjaDir, python $pythonExe, git $gitPath"
     } else {
@@ -346,9 +324,14 @@ try {
     $buildStart = Get-Date
     Run "cmake" (@("-S", $Repo, "-B", $build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
                   "-DCMAKE_C_COMPILER=$clangCl", "-DCMAKE_CXX_COMPILER=$clangCl", "-DCMAKE_C_FLAGS=$extraFlags", "-DCMAKE_CXX_FLAGS=$extraFlags",
-                  "-DFFMPEG_DIR=$ffmpegDir") + $toolchainArgs)
+                  "-DFFMPEG_DIR=$ffmpegDir", "-DXENIA_USE_PREBUILT_SHADERS=$(if ($env:NFSC_PREBUILT_SHADERS -eq '1' -or ((Test-Path $portableFile) -and (Select-String -Path $portableFile -Pattern '^\s*prebuilt-shaders\s*=\s*yes' -Quiet))) { 'ON' } else { 'OFF' })") + $toolchainArgs)
     Run "ninja" @("-C", $build, "nfsc")
     Add-Content $Log ("nfsc.exe built in {0:N1} minutes" -f ((Get-Date) - $buildStart).TotalMinutes)
+    # Shaders compiled here with fxc go to dev\xenia-shaders.zip too (for the repo's prebuilt-shaders.zip).
+    $shaderOut = Join-Path $build "third_party\xenia-gpu\shaders"
+    if ((Test-Path $shaderOut) -and -not (Select-String -Path (Join-Path $build "CMakeCache.txt") -Pattern '^XENIA_USE_PREBUILT_SHADERS:BOOL=ON' -Quiet)) {
+        Compress-Archive -Path (Join-Path $shaderOut "*") -DestinationPath (Join-Path $Dev "xenia-shaders.zip") -Force
+    }
     # FFmpeg's DLLs next to nfsc.exe.
     Get-ChildItem -Path (Join-Path $ffmpegDir "bin") -Filter *.dll | ForEach-Object { Copy-Item $_.FullName $build -Force }
     # Patched avcodec/avutil (XMA2 decoder with one stream, ~0.5 MB a decoder instead of ~6 MB; built by
