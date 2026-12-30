@@ -624,3 +624,7 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   NFSC_NET_TEST_CONTROL test are gone.
 - Name tags: one Label window per friend (7), FriendTags(); snapshots blend all of them.
 - Test runner: NFSC_EXTRA_COPIES=<n> starts copies 2..n+1 (Pk_ settings, test-frames-k, nfsc-runk*.log).
+- Three-copy test (host + relay; copy 2 relay only; copy 3 normal), all driving: everyone met, copies 2 and
+  3 each had both friends' cars on the road with tags. On the host the third player's car was built but
+  traffic hadn't placed it by the end (placement waits for traffic to spawn; the host drove only briefly).
+  Same car model for every player works (each request builds its own car). NFSC_TRAFFIC_LOG=<n> logs n calls.
