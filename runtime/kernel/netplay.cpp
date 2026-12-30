@@ -1207,6 +1207,9 @@ PPC_FUNC(sub_82266A80)
     uint32_t body = nfsc::guest::load32(self + 32);
     if (body && body == gPlayerBody.load())
     {
+        static bool told = false;
+        static const bool stats = [] { const char* e = std::getenv("NFSC_SPAWN_STATS"); return e && *e == '1'; }();
+        if (stats && !told) { told = true; nfsc::log("spawn: car bodies are updated on thread %lu", GetCurrentThreadId()); }
         send(body);
         return;
     }
@@ -1892,6 +1895,41 @@ PPC_FUNC(sub_8211CE30)
 // code then puts it on the road. A car built there as another type (changing the key at sub_821150A8) was
 // never put on the road, so ask for the friend's car type here instead, when the friend has no car on the
 // road. NFSC_NET_FRIEND_CAR=0 turns it off; NFSC_TRAFFIC_LOG=1 logs the requests.
+// The traffic spawner: sub_82119C68(r3 = traffic manager) puts one car on the road (picks a spot and a
+// type, asks for a car with sub_82117CF8 -> sub_82117FD8, places it). The game calls it from a timer event
+// (sub_82117858). NFSC_SPAWN_STATS=1 logs how often it runs and how often it gets as far as asking for a car.
+namespace nfsc::netplay
+{
+    std::atomic<uint32_t> gTrafficManager{ 0 };
+    thread_local bool gInSpawn = false, gSpawnAsked = false;
+    std::atomic<uint32_t> gSpawnCalls{ 0 }, gSpawnAsks{ 0 };
+}
+extern "C" PPC_FUNC(__imp__sub_82119C68);
+PPC_FUNC(sub_82119C68)
+{
+    using namespace nfsc::netplay;
+    nfsc::guest::setBase(base);
+    static const bool stats = [] { const char* e = std::getenv("NFSC_SPAWN_STATS"); return e && *e == '1'; }();
+    gTrafficManager = ctx.r3.u32;
+    gInSpawn = true;
+    gSpawnAsked = false;
+    uint32_t sp = ctx.r1.u32;
+    static int traced = 0;
+    if (stats && traced++ < 3)
+        nfsc::log("spawn: called (manager %08X, thread %lu); stack %s", ctx.r3.u32, GetCurrentThreadId(), nfsc::guest::Backtrace(sp, 8).c_str());
+    __imp__sub_82119C68(ctx, base);
+    gInSpawn = false;
+    gSpawnCalls++;
+    if (gSpawnAsked) gSpawnAsks++;
+    static auto last = std::chrono::steady_clock::now();
+    auto now = std::chrono::steady_clock::now();
+    if (stats && now - last > std::chrono::seconds(10))
+    {
+        last = now;
+        nfsc::log("spawn: %u calls, %u asked for a car (since the last line)", gSpawnCalls.exchange(0), gSpawnAsks.exchange(0));
+    }
+}
+
 extern "C" PPC_FUNC(__imp__sub_82117FD8);
 PPC_FUNC(sub_82117FD8)
 {
@@ -1900,6 +1938,7 @@ PPC_FUNC(sub_82117FD8)
     static const bool off = [] { const char* e = std::getenv("NFSC_NET_FRIEND_CAR"); return e && *e == '0'; }();
     static const bool logOn = [] { const char* e = std::getenv("NFSC_TRAFFIC_LOG"); return e && *e == '1'; }();
     uint32_t asked = ctx.r4.u32, mayBuild = ctx.r5.u32 & 0xFF;
+    gSpawnAsked = true;
     auto now = std::chrono::steady_clock::now();
     // A request is a few calls in a row for the same type: look for a free one (r5 = 0), build one (r5 = 1),
     // take it (r5 = 0). Once we take a request over, ask for the friend's car in each of its calls, until a
