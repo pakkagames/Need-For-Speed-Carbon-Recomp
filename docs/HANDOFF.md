@@ -628,3 +628,16 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   3 each had both friends' cars on the road with tags. On the host the third player's car was built but
   traffic hadn't placed it by the end (placement waits for traffic to spawn; the host drove only briefly).
   Same car model for every player works (each request builds its own car). NFSC_TRAFFIC_LOG=<n> logs n calls.
+
+## Why a friend's car takes ~2 minutes to appear (2026-12-30)
+- The spawner sub_82119C68 (manager B6014F70, called from the timer event handler sub_82117858) runs ~4/s
+  even when parked and asks for a car every time (NFSC_SPAWN_STATS=1). The request sub_82117CF8 ->
+  sub_82117FD8 gets the friend's car back at once (look-up returns it, or the build call returns the same car).
+- sub_82117CF8 then asks the car's virtual +112 (sub_8247EFC8): busy if the object at car+84 isn't "done"
+  (its virtual +8 = sub_824C81E8: done = obj+64 child exists, child byte +12 == 0, child->vt8() == 1, which
+  looks like a resource load state), or car+88's vt4, or car+80's chain. +84 stayed not done for ~120 s
+  after entering free roam in every run, however early the car was built; then placement succeeded at once
+  (trace: 825EFFB0 ... 82118EF8 called, returned 1). NFSC_REQ_TRACE=1 logs this.
+- Calling the +84 object's vt8 ourselves seemed to change behaviour; only read it. Showing a friend on their
+  pooled body (NFSC_NET_PUPPET_POOLED=1) draws nothing: pooled cars aren't drawn.
+- Next: what loads obj+64's child (car streaming); whether a timer gates it; or a stand-in traffic car.
