@@ -641,3 +641,8 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
 - Calling the +84 object's vt8 ourselves seemed to change behaviour; only read it. Showing a friend on their
   pooled body (NFSC_NET_PUPPET_POOLED=1) draws nothing: pooled cars aren't drawn.
 - Next: what loads obj+64's child (car streaming); whether a timer gates it; or a stand-in traffic car.
+- Stand-ins (default on; NFSC_NET_STAND_IN=0 off): a plain on-road traffic car (gTraffic) is puppeted as a
+  friend whose own car isn't on the road (Remote::standIn), name tag included; let go as soon as their own
+  car is on the road (realShown) or traffic takes it back. Test: the host (driving) got a stand-in at once
+  and switched to the real car 80 s later; the parked copy had no traffic on the road near it, so no
+  stand-in, and its real car still took 120 s. Friend-car requests while it loads: once a second.
