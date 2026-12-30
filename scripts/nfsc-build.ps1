@@ -1,4 +1,4 @@
-param([switch]$NoPause, [switch]$BuildOnly)
+param([switch]$NoPause, [switch]$BuildOnly, [switch]$Portable)
 # Start from the system's own environment, so repeated runs from the watcher don't keep growing PATH
 # (the Visual Studio setup below appends to it each run).
 $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
@@ -122,15 +122,105 @@ try {
     $ffmpegDir = $avcodec.Directory.Parent.Parent.FullName
     Add-Content $Log "FFmpeg: $ffmpegDir"
 
-    # ---- Visual Studio environment (headers, libraries, CMake, Ninja) ----
+    # ---- Build environment: Visual Studio, or the portable tools ----
+    # Portable (-Portable, NFSC_PORTABLE=1, dev\portable.txt, or no Visual Studio with its C++ tools): nothing
+    # is installed; into tools\ go Microsoft's C++ library and Windows SDK (downloaded by xwin, only once the
+    # user accepted Microsoft's licence: NFSC_ACCEPT_MSVC_LICENSE=1), CMake, Ninja, Python (embeddable) and
+    # Git (MinGit). clang-cl and lld-link find the headers and libraries through INCLUDE and LIB, as with
+    # Visual Studio. When forced on a PC that has Visual Studio, it builds into build-p / build-tools-p.
     $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-    $vs = & $vswhere -latest -products * -property installationPath
-    $vcvars = Join-Path $vs "VC\Auxiliary\Build\vcvars64.bat"
-    cmd /c "`"$vcvars`" > nul && set" | ForEach-Object {
-        if ($_ -match "^([^=]+)=(.*)$") { Set-Item -Path "env:$($matches[1])" -Value $matches[2] }
+    $vs = if (Test-Path $vswhere) { & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath } else { "" }
+    $portableFile = Join-Path $Dev "portable.txt"
+    $forced = $Portable -or ($env:NFSC_PORTABLE -eq "1") -or (Test-Path $portableFile)
+    # dev\portable.txt with a line "accept-msvc-license=yes" records that the user accepted Microsoft's licence.
+    if ((Test-Path $portableFile) -and (Select-String -Path $portableFile -Pattern '^\s*accept-msvc-license\s*=\s*yes' -Quiet)) { $env:NFSC_ACCEPT_MSVC_LICENSE = "1" }
+    $usePortable = $forced -or (-not $vs)
+    $buildSuffix = if ($forced -and $vs) { "-p" } else { "" }
+    $llvmBin = Split-Path $clangCl
+    $toolchainArgs = @()
+    $pythonExe = ""
+    function GitHubAsset($repo, $pattern) {
+        $rel = Invoke-RestMethod "https://api.github.com/repos/$repo/releases/latest" -Headers @{ "User-Agent" = "nfsc-build" }
+        $a = $rel.assets | Where-Object { $_.name -match $pattern } | Select-Object -First 1
+        if (-not $a) { throw "No download matching '$pattern' in the latest $repo release" }
+        return $a.browser_download_url
     }
-    $env:PATH = "$(Join-Path $vs 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin');$(Join-Path $vs 'Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja');$(Split-Path $clangCl);$env:PATH"
-    Add-Content $Log "Visual Studio: $vs"
+    function Fetch($url, $file) { Run "curl.exe" @("-L", "--fail", "--retry", "3", "-o", $file, $url) }
+    if ($usePortable) {
+        Step "Setting up the portable build tools"
+        $winsdk = Join-Path $Tools "msvc-sdk"
+        if (-not (Test-Path (Join-Path $winsdk "crt\include"))) {
+            if ($env:NFSC_ACCEPT_MSVC_LICENSE -ne "1") {
+                throw "The portable build downloads Microsoft's C++ library and Windows SDK, which needs agreeing to Microsoft's licence (https://go.microsoft.com/fwlink/?LinkId=2086102). Run the setup again and accept it, or install Visual Studio's C++ build tools."
+            }
+            $xwinDir = Join-Path $Tools "xwin"
+            $xwin = Get-ChildItem -Path $xwinDir -Recurse -Filter xwin.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $xwin) {
+                New-Item -ItemType Directory -Force -Path $xwinDir | Out-Null
+                $tgz = Join-Path $Tools "xwin.tar.gz"
+                Fetch (GitHubAsset "Jake-Shadle/xwin" 'x86_64-pc-windows-msvc\.tar\.gz$') $tgz
+                Run "tar.exe" @("-xzf", $tgz, "-C", $xwinDir)
+                Remove-Item $tgz
+                $xwin = Get-ChildItem -Path $xwinDir -Recurse -Filter xwin.exe | Select-Object -First 1
+            }
+            Add-Content $Log "Downloading Microsoft's C++ library and Windows SDK (xwin; licence accepted by the user)"
+            Run $xwin.FullName @("--accept-license", "--cache-dir", (Join-Path $Tools "xwin-cache"), "splat", "--disable-symlinks", "--output", $winsdk)
+            Remove-Item (Join-Path $Tools "xwin-cache") -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        $env:INCLUDE = (@("crt\include", "sdk\include\ucrt", "sdk\include\um", "sdk\include\shared", "sdk\include\winrt", "sdk\include\cppwinrt") |
+                        ForEach-Object { Join-Path $winsdk $_ }) -join ";"
+        $env:LIB = (@("crt\lib\x86_64", "sdk\lib\ucrt\x86_64", "sdk\lib\um\x86_64") | ForEach-Object { Join-Path $winsdk $_ }) -join ";"
+        Add-Content $Log "INCLUDE=$env:INCLUDE"
+        # CMake and Ninja
+        $cmakeExe = Get-ChildItem -Path (Join-Path $Tools "cmake") -Recurse -Filter cmake.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $cmakeExe) {
+            New-Item -ItemType Directory -Force -Path (Join-Path $Tools "cmake") | Out-Null
+            $z = Join-Path $Tools "cmake.zip"
+            Fetch (GitHubAsset "Kitware/CMake" 'windows-x86_64\.zip$') $z
+            Expand-Archive $z (Join-Path $Tools "cmake") -Force; Remove-Item $z
+            $cmakeExe = Get-ChildItem -Path (Join-Path $Tools "cmake") -Recurse -Filter cmake.exe | Select-Object -First 1
+        }
+        $ninjaDir = Join-Path $Tools "ninja"
+        if (-not (Test-Path (Join-Path $ninjaDir "ninja.exe"))) {
+            New-Item -ItemType Directory -Force -Path $ninjaDir | Out-Null
+            $z = Join-Path $Tools "ninja.zip"
+            Fetch (GitHubAsset "ninja-build/ninja" '^ninja-win\.zip$') $z
+            Expand-Archive $z $ninjaDir -Force; Remove-Item $z
+        }
+        # Python (embeddable, from python.org)
+        $pyDir = Join-Path $Tools "python"
+        $pythonExe = Join-Path $pyDir "python.exe"
+        if (-not (Test-Path $pythonExe)) {
+            New-Item -ItemType Directory -Force -Path $pyDir | Out-Null
+            $z = Join-Path $Tools "python.zip"
+            Fetch "https://www.python.org/ftp/python/3.12.8/python-3.12.8-embed-amd64.zip" $z
+            Expand-Archive $z $pyDir -Force; Remove-Item $z
+        }
+        # Git: the PC's own, or MinGit
+        $gitPath = ""
+        if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
+            $gitDir = Join-Path $Tools "mingit"
+            if (-not (Test-Path (Join-Path $gitDir "cmd\git.exe"))) {
+                New-Item -ItemType Directory -Force -Path $gitDir | Out-Null
+                $z = Join-Path $Tools "mingit.zip"
+                Fetch (GitHubAsset "git-for-windows/git" '^MinGit-[0-9.]+-64-bit\.zip$') $z
+                Expand-Archive $z $gitDir -Force; Remove-Item $z
+            }
+            $gitPath = Join-Path $gitDir "cmd"
+        }
+        $env:PATH = "$(Split-Path $cmakeExe.FullName);$ninjaDir;$gitPath;$llvmBin;$env:PATH"
+        $toolchainArgs = @("-DCMAKE_LINKER=$(Join-Path $llvmBin 'lld-link.exe')", "-DCMAKE_AR=$(Join-Path $llvmBin 'llvm-lib.exe')",
+                           "-DCMAKE_RC_COMPILER=$(Join-Path $llvmBin 'llvm-rc.exe')", "-DCMAKE_MT=$(Join-Path $llvmBin 'llvm-mt.exe')",
+                           "-DPython3_EXECUTABLE=$pythonExe")
+        Add-Content $Log "Portable tools: cmake $($cmakeExe.FullName), ninja $ninjaDir, python $pythonExe, git $gitPath"
+    } else {
+        $vcvars = Join-Path $vs "VC\Auxiliary\Build\vcvars64.bat"
+        cmd /c "`"$vcvars`" > nul && set" | ForEach-Object {
+            if ($_ -match "^([^=]+)=(.*)$") { Set-Item -Path "env:$($matches[1])" -Value $matches[2] }
+        }
+        $env:PATH = "$(Join-Path $vs 'Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin');$(Join-Path $vs 'Common7\IDE\CommonExtensions\Microsoft\CMake\Ninja');$llvmBin;$env:PATH"
+        Add-Content $Log "Visual Studio: $vs"
+    }
 
     # ---- 2. Source ----
     Step "2/6 Unpacking the project source"
@@ -167,10 +257,15 @@ try {
 
     # ---- 3. Recompiler tools ----
     Step "3/6 Building the recompiler tools"
-    Run "C:\Program Files\Git\bin\sh.exe" @((Join-Path $Repo "scripts/apply_patches.sh"))
-    $toolsBuild = Join-Path $Repo "build-tools"
-    Run "cmake" @("-S", (Join-Path $Repo "tools\XenonRecomp"), "-B", $toolsBuild, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
-                  "-DCMAKE_C_COMPILER=$clangCl", "-DCMAKE_CXX_COMPILER=$clangCl", "-DCMAKE_C_FLAGS=$extraFlags", "-DCMAKE_CXX_FLAGS=$extraFlags")
+    # The patches (what scripts/apply_patches.sh does, without needing sh).
+    foreach ($patch in Get-ChildItem (Join-Path $Repo "patches") -Filter "xenonrecomp-*.patch") {
+        & git -C $xr apply --reverse --check $patch.FullName 2>$null
+        if ($LASTEXITCODE -eq 0) { Add-Content $Log "already applied: $($patch.Name)" }
+        else { Run "git" @("-C", $xr, "apply", $patch.FullName); Add-Content $Log "applied: $($patch.Name)" }
+    }
+    $toolsBuild = Join-Path $Repo "build-tools$buildSuffix"
+    Run "cmake" (@("-S", (Join-Path $Repo "tools\XenonRecomp"), "-B", $toolsBuild, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
+                  "-DCMAKE_C_COMPILER=$clangCl", "-DCMAKE_CXX_COMPILER=$clangCl", "-DCMAKE_C_FLAGS=$extraFlags", "-DCMAKE_CXX_FLAGS=$extraFlags") + $toolchainArgs)
     Run "ninja" @("-C", $toolsBuild, "XenonRecomp", "XenonAnalyse")
 
     # ---- 4. Recompile ----
@@ -204,11 +299,13 @@ try {
 
     # ---- 5. nfsc.exe ----
     Step "5/6 Building nfsc.exe (the long step)"
-    $build = Join-Path $Repo "build"
-    Run "cmake" @("-S", $Repo, "-B", $build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
+    $build = Join-Path $Repo "build$buildSuffix"
+    $buildStart = Get-Date
+    Run "cmake" (@("-S", $Repo, "-B", $build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
                   "-DCMAKE_C_COMPILER=$clangCl", "-DCMAKE_CXX_COMPILER=$clangCl", "-DCMAKE_C_FLAGS=$extraFlags", "-DCMAKE_CXX_FLAGS=$extraFlags",
-                  "-DFFMPEG_DIR=$ffmpegDir")
+                  "-DFFMPEG_DIR=$ffmpegDir") + $toolchainArgs)
     Run "ninja" @("-C", $build, "nfsc")
+    Add-Content $Log ("nfsc.exe built in {0:N1} minutes" -f ((Get-Date) - $buildStart).TotalMinutes)
     # FFmpeg's DLLs next to nfsc.exe.
     Get-ChildItem -Path (Join-Path $ffmpegDir "bin") -Filter *.dll | ForEach-Object { Copy-Item $_.FullName $build -Force }
     # Patched avcodec/avutil (XMA2 decoder with one stream, ~0.5 MB a decoder instead of ~6 MB; built by

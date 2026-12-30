@@ -4,7 +4,8 @@
 # folder that already holds your disc image). It:
 #   1. asks for your own disc image of Need for Speed Carbon (Xbox 360, USA) -- nothing of the game is shared,
 #      every player builds from their own copy
-#   2. checks for Visual Studio's C++ build tools and Git, and offers to install what's missing (winget)
+#   2. asks you to accept Microsoft's licence for the C++ library and Windows SDK files the build downloads
+#      (nothing is installed; skipped when Visual Studio's C++ tools are already there)
 #   3. extracts the disc image with extract-xiso (downloaded from its GitHub releases)
 #   4. gets the project source (nfsc-src.zip next to this script, or the repo's main branch from GitHub)
 #   5. builds the game (dev\nfsc-build.ps1 -BuildOnly: LLVM, FFmpeg, XenonRecomp, the recompile, nfsc.exe)
@@ -52,25 +53,18 @@ try {
     Say "Disc image: $Iso" Green
 
     # ---- 2. Build tools ----
+    # Nothing gets installed: the build downloads portable tools into this folder (LLVM, CMake, Ninja, Python,
+    # Git) and Microsoft's C++ library and Windows SDK files, which need agreeing to Microsoft's licence.
     $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
     $vs = if (Test-Path $vswhere) { & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath } else { "" }
-    if (-not $vs) {
-        Say "`nVisual Studio's C++ build tools aren't installed (needed to build the game; about 6 GB)." Yellow
-        if (-not (YesNo "Install Visual Studio 2022 Build Tools now with winget?")) { throw "The C++ build tools are needed." }
-        winget install --id Microsoft.VisualStudio.2022.BuildTools -e --accept-package-agreements --accept-source-agreements `
-            --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
-        $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-        if (-not $vs) { throw "Visual Studio's C++ build tools still weren't found. Install them, then run this again." }
+    if ($vs) {
+        Say "Visual Studio's C++ tools are installed; the build uses them." Green
+    } elseif (-not (Test-Path (Join-Path $Tools "msvc-sdk\crt\include"))) {
+        Say "`nThe build downloads Microsoft's C++ library and Windows SDK files (about 1 GB) into this folder." Yellow
+        Say "That needs you to agree to Microsoft's licence: https://go.microsoft.com/fwlink/?LinkId=2086102"
+        if (-not (YesNo "Do you accept Microsoft's licence for these files?")) { throw "The build can't go on without those files (or install Visual Studio's C++ build tools instead)." }
+        $env:NFSC_ACCEPT_MSVC_LICENSE = "1"
     }
-    Say "C++ build tools: $vs" Green
-    if (-not (Get-Command git -ErrorAction SilentlyContinue)) {
-        Say "`nGit isn't installed (the build downloads the recompiler with it)." Yellow
-        if (-not (YesNo "Install Git now with winget?")) { throw "Git is needed." }
-        winget install --id Git.Git -e --accept-package-agreements --accept-source-agreements
-        $env:Path = [Environment]::GetEnvironmentVariable("Path", "Machine") + ";" + [Environment]::GetEnvironmentVariable("Path", "User")
-        if (-not (Get-Command git -ErrorAction SilentlyContinue)) { throw "Git still wasn't found. Restart this window and run the setup again." }
-    }
-    Say "Git: ok" Green
 
     # ---- 3. Extract the disc image ----
     if (-not (Test-Path (Join-Path $GameDir "default.xex"))) {
