@@ -234,14 +234,15 @@ namespace
 namespace nfsc::netplay
 {
     std::atomic<uint32_t> gPlayerBody{ 0 };
-    std::atomic<uint32_t> gWingmanBody{ 0 };  // the friend's own car (a traffic car built as theirs)
-    std::atomic<bool> gNextTrafficIsFriend{ false };
-    thread_local bool gFriendRequest = false;
-    std::atomic<std::chrono::steady_clock::time_point> gFriendCarSeen{ std::chrono::steady_clock::time_point{} };
-    std::atomic<uint32_t> gPlayerCarKey{ 0 }, gRemoteCarKey{ 0 };
+    // Each friend's car is a traffic car built as theirs: while our traffic request for friend `id` is being
+    // built (sub_82117FD8 hook) gFriendRequest = id, and the next traffic body made belongs to gNextTrafficFriend.
+    std::atomic<uint32_t> gNextTrafficFriend{ 0 };
+    thread_local uint32_t gFriendRequest = 0;
+    std::atomic<uint32_t> gPlayerCarKey{ 0 };
+    std::atomic<uint32_t> gRemoteCarKey{ 0 };  // a friend's car record (tuning.cpp's NFSC_NET_COP_SWAP test)
     extern std::atomic<uint32_t> gPuppetBody;
     extern std::mutex gTrafficLock;
-    extern std::set<uint32_t> gFriendBodies;
+    extern std::map<uint32_t, uint32_t> gFriendBodies;  // traffic body -> the friend (player id) it was built for
     void noteTraffic(uint32_t body);
 
     namespace
@@ -349,14 +350,14 @@ PPC_FUNC(sub_82253440)
             if (next <= f || next >= 0x7E000000) break;
             if (nfsc::guest::load32(next - 8) == 0x82118128)
             {
-                // The traffic car built with the friend's car key and parts (sub_821150A8 hook) is theirs.
-                if (gNextTrafficIsFriend.exchange(false))
+                // The traffic car built with a friend's car key and parts (sub_821150A8 hook) is theirs.
+                if (uint32_t id = gNextTrafficFriend.exchange(0))
                 {
                     {
                         std::lock_guard l(gTrafficLock);
-                        gFriendBodies.insert(body);
+                        gFriendBodies[body] = id;
                     }
-                    nfsc::log("netplay: built the friend's car as traffic body %08X (waits until traffic puts it on the road)", body);
+                    nfsc::log("netplay: built friend %08X's car as traffic body %08X (waits until traffic puts it on the road)", id, body);
                     break;
                 }
                 noteTraffic(body);
@@ -386,7 +387,7 @@ namespace nfsc::netplay
     std::map<uint32_t, std::chrono::steady_clock::time_point> gTraffic;
     std::mutex gTrafficLock;
     std::atomic<uint32_t> gFirstTraffic{ 0 };
-    std::set<uint32_t> gFriendBodies;  // traffic bodies built as the friend's car (guarded by gTrafficLock)
+    std::map<uint32_t, uint32_t> gFriendBodies;  // traffic body -> friend id (guarded by gTrafficLock)
     void noteTraffic(uint32_t body)
     {
         uint32_t none = 0;
@@ -405,7 +406,8 @@ namespace nfsc::netplay
             uint8_t matrix[64];
             uint8_t velocity[16];
             uint32_t carKey;  // the sender's car record (pvehicle key), host byte order
-            uint32_t flags;   // 1: the sender gets our packets directly (else we send through the relay too)
+            uint32_t flags;   // 1: the sender gets every player's packets directly (else we send through the relay too)
+            uint32_t sender;  // the sender's player id (random, made at start)
         };
         // The car's customization record (16-bit part numbers, FFFF = empty slot; paint is parts too), as the
         // car loader hands it to sub_821150A8 (r10, with r9 = 0x4B). Sent about once a second.
@@ -417,12 +419,38 @@ namespace nfsc::netplay
             uint32_t flags;    // the r9 value that went with the record
             uint8_t record[kPartsBytes];  // guest byte order, copied as is
             char name[32];     // the sender's name (shown over their car), NUL-terminated
+            uint32_t sender;   // the sender's player id
         };
-        PartsPacket gMyParts{}, gRemoteParts{};
-        bool gHaveMyParts = false, gHaveRemoteParts = false;
-        Packet gRemote{};
-        bool gHaveRemote = false;
-        std::chrono::steady_clock::time_point gRemoteAt;
+        PartsPacket gMyParts{};
+        bool gHaveMyParts = false;
+        // Everyone else in the game, by player id (guarded by gStateLock).
+        struct Remote
+        {
+            Packet state{};
+            bool haveState = false;
+            uint32_t lastSeq = 0;
+            std::chrono::steady_clock::time_point at{}, firstContact{}, lastAny{}, lastAsked{};
+            PartsPacket parts{};
+            bool haveParts = false;
+            bool hearsAll = false;  // its last packet said it gets everyone's packets directly
+            bool viaRelay = false;  // its last packet came through the relay
+            uint32_t body = 0;      // its car on the road (0: none yet)
+            std::chrono::steady_clock::time_point bodySeen{};
+            std::string name() const
+            {
+                return haveParts && parts.name[0] ? std::string(parts.name, strnlen(parts.name, sizeof parts.name)) : std::string("Friend");
+            }
+        };
+        std::map<uint32_t, Remote> gRemotes;
+        uint32_t gMyId = 0;
+        // Addresses we send to directly: the host (joining), everyone who sent to us (hosting), and everyone
+        // the relay listed. heard: when a packet last came from there directly.
+        struct PeerAddr
+        {
+            sockaddr_in addr{};
+            std::chrono::steady_clock::time_point heard{}, added{};
+        };
+        std::vector<PeerAddr> gPeers;
 #if defined(_WIN32)
         SOCKET gSocket = INVALID_SOCKET;
         sockaddr_in gPeer{};
@@ -441,7 +469,6 @@ namespace nfsc::netplay
         std::mutex gStatusLock;
         std::string gJoinCode;      // shown while hosting and nobody has joined yet
         bool gDropDirect = false;   // NFSC_NET_TEST_NO_DIRECT=1: pretend the routers block direct packets
-        std::atomic<bool> gFriendHearsUs{ false };  // the friend's last packet said ours reach it directly
 
         const char kCodeChars[] = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";  // Crockford's base 32 (no I, L, O, U)
 
@@ -492,13 +519,38 @@ namespace nfsc::netplay
             }
         }
 
-        // Sends one game packet to the friend: directly, and through the relay too while nothing has come
-        // back directly for 3 s.
-        void sendOut(const void* data, size_t n)
+        bool sameAddr(const sockaddr_in& a, const sockaddr_in& b);
+
+        // True when every address we send to answered directly in the last 3 s (and there is one).
+        bool hearAllDirectly(std::chrono::steady_clock::time_point now)
         {
-            if (gPeer.sin_port)
-                sendto(gSocket, static_cast<const char*>(data), int(n), 0, reinterpret_cast<sockaddr*>(&gPeer), sizeof gPeer);
-            if (gUseRelay && (!gFriendHearsUs.load() || std::chrono::steady_clock::now() - gLastDirect > std::chrono::seconds(3)))
+            if (gPeers.empty()) return false;
+            for (auto& q : gPeers)
+                if (now - q.heard > std::chrono::seconds(3)) return false;
+            return true;
+        }
+
+        // Sends one packet (ours, or one the host passes on) to everyone: directly to each address we know
+        // (except `skip`), and through the relay, which hands it to the whole room, while someone isn't
+        // reached directly.
+        void sendOut(const void* data, size_t n, const sockaddr_in* skip = nullptr)
+        {
+            auto now = std::chrono::steady_clock::now();
+            sockaddr_in to[16];
+            int count = 0;
+            bool viaRelay;
+            {
+                std::lock_guard l(gStateLock);
+                for (auto& q : gPeers)
+                    if (count < 16 && !(skip && sameAddr(*skip, q.addr))) to[count++] = q.addr;
+                viaRelay = gUseRelay && !skip && !hearAllDirectly(now);
+                if (gUseRelay && !skip)
+                    for (auto& [id, r] : gRemotes)
+                        if (!r.hearsAll && now - r.lastAny < std::chrono::seconds(5)) viaRelay = true;
+            }
+            for (int i = 0; i < count; i++)
+                sendto(gSocket, static_cast<const char*>(data), int(n), 0, reinterpret_cast<const sockaddr*>(&to[i]), sizeof to[i]);
+            if (viaRelay)
             {
                 uint8_t buf[2048];
                 std::memcpy(buf, "NFSF", 4);
@@ -507,6 +559,22 @@ namespace nfsc::netplay
                 sendto(gSocket, reinterpret_cast<const char*>(buf), int(4 + relay::kCodeLen + n), 0,
                        reinterpret_cast<sockaddr*>(&gRelay), sizeof gRelay);
             }
+        }
+
+        // Adds an address to send to (caller holds gStateLock). Returns true if it was new.
+        bool addPeer(const sockaddr_in& a, const char* why)
+        {
+            for (auto& q : gPeers)
+                if (sameAddr(q.addr, a)) return false;
+            if (gPeers.size() >= 16) return false;
+            PeerAddr q;
+            q.addr = a;
+            q.added = std::chrono::steady_clock::now();
+            gPeers.push_back(q);
+            char ip[64];
+            inet_ntop(AF_INET, &a.sin_addr, ip, sizeof ip);
+            nfsc::log("netplay: %s %s:%u", why, ip, unsigned(ntohs(a.sin_port)));
+            return true;
         }
 
         bool sameAddr(const sockaddr_in& a, const sockaddr_in& b) { return a.sin_addr.s_addr == b.sin_addr.s_addr && a.sin_port == b.sin_port; }
@@ -523,26 +591,21 @@ namespace nfsc::netplay
                 int n = recvfrom(gSocket, reinterpret_cast<char*>(buf), sizeof buf, 0, reinterpret_cast<sockaddr*>(&from), &fromLen);
                 if (n <= 0) continue;
                 bool viaRelay = false;
+                auto now = std::chrono::steady_clock::now();
                 if (gUseRelay && sameAddr(from, gRelay))
                 {
                     if (n >= 5 && !std::memcmp(buf, "NFSL", 4))
                     {
-                        // Where the relay sees us and the others in the room; the first other is the friend.
+                        // Where the relay sees us (first) and everyone else in the room: send to them directly.
                         int count = std::min<int>(buf[4], (n - 5) / 6);
-                        if (count >= 2)
+                        std::lock_guard l(gStateLock);
+                        for (int i = 1; i < count; i++)
                         {
-                            sockaddr_in friendAt{};
-                            friendAt.sin_family = AF_INET;
-                            std::memcpy(&friendAt.sin_addr.s_addr, buf + 11, 4);
-                            std::memcpy(&friendAt.sin_port, buf + 15, 2);
-                            std::lock_guard l(gStateLock);
-                            if (!sameAddr(friendAt, gPeer) && std::chrono::steady_clock::now() - gLastDirect > std::chrono::seconds(3))
-                            {
-                                gPeer = friendAt;
-                                char ip[64];
-                                inet_ntop(AF_INET, &friendAt.sin_addr, ip, sizeof ip);
-                                nfsc::log("netplay: the relay says the friend is at %s:%u", ip, unsigned(ntohs(friendAt.sin_port)));
-                            }
+                            sockaddr_in at{};
+                            at.sin_family = AF_INET;
+                            std::memcpy(&at.sin_addr.s_addr, buf + 5 + 6 * i, 4);
+                            std::memcpy(&at.sin_port, buf + 9 + 6 * i, 2);
+                            addPeer(at, "the relay says a player is at");
                         }
                         continue;
                     }
@@ -557,60 +620,72 @@ namespace nfsc::netplay
                 }
                 else if (gDropDirect)
                     continue;
-                {
-                    auto now = std::chrono::steady_clock::now();
-                    std::lock_guard l(gStatusLock);
-                    if (!viaRelay) gLastDirect = now;
-                    if (gLastAny == std::chrono::steady_clock::time_point{} || now - gLastAny > std::chrono::seconds(10))
-                    {
-                        gFirstContact = now;
-                        nfsc::log("netplay: in contact with the friend (%s)", viaRelay ? "through the relay" : "directly");
-                    }
-                    gLastAny = now;
-                }
-                if (n == int(sizeof(PartsPacket)) && !std::memcmp(buf, "NFSP", 4))
+                bool isParts = n == int(sizeof(PartsPacket)) && !std::memcmp(buf, "NFSP", 4);
+                bool isState = n == int(sizeof(Packet)) && !std::memcmp(buf, "NFSN", 4);
+                if (!isParts && !isState) continue;
+                uint32_t sender;
+                std::memcpy(&sender, buf + n - 4, 4);  // `sender` is the last field of both packets
+                if (!sender || sender == gMyId) continue;
+                bool passOn = false;
                 {
                     std::lock_guard l(gStateLock);
-                    bool changed = !gHaveRemoteParts || std::memcmp(&gRemoteParts, buf, sizeof gRemoteParts);
-                    std::memcpy(&gRemoteParts, buf, sizeof gRemoteParts);
-                    gHaveRemoteParts = true;
-                    if (changed) nfsc::log("netplay: the friend's parts (car %08X) arrived", gRemoteParts.carKey);
-                    continue;
+                    if (!viaRelay)
+                    {
+                        // Hosting: answer whoever sends to us.
+                        if (gLearnPeer) addPeer(from, "a player joined from");
+                        for (auto& q : gPeers)
+                            if (sameAddr(q.addr, from)) q.heard = now;
+                        gLastDirect = now;
+                        // Hosting without a relay: the others only reach us, so pass each player's packets on.
+                        passOn = gLearnPeer && !gUseRelay;
+                    }
+                    bool isNew = !gRemotes.count(sender);
+                    if (isNew && gRemotes.size() >= 7) continue;  // 8 players at most
+                    Remote& r = gRemotes[sender];
+                    if (isNew || now - r.lastAny > std::chrono::seconds(10))
+                    {
+                        r.firstContact = now;
+                        nfsc::log("netplay: in contact with player %08X (%s)", sender, viaRelay ? "through the relay" : passOn || !gLearnPeer ? "directly or through the host" : "directly");
+                    }
+                    r.lastAny = now;
+                    r.viaRelay = viaRelay;
+                    gLastAny = now;
+                    if (isParts)
+                    {
+                        bool changed = !r.haveParts || std::memcmp(&r.parts, buf, sizeof r.parts);
+                        std::memcpy(&r.parts, buf, sizeof r.parts);
+                        r.haveParts = true;
+                        if (changed) nfsc::log("netplay: %s's parts (car %08X) arrived", r.name().c_str(), r.parts.carKey);
+                    }
+                    else
+                    {
+                        Packet p;
+                        std::memcpy(&p, buf, sizeof p);
+                        // The same packet can come twice (directly and through the relay): keep the newest.
+                        if (r.haveState && p.seq <= r.lastSeq && r.lastSeq - p.seq < 1000) continue;
+                        r.lastSeq = p.seq;
+                        r.hearsAll = (p.flags & 1) != 0;
+                        if (!r.haveState) nfsc::log("netplay: first car state from player %08X", sender);
+                        if (p.carKey && r.state.carKey != p.carKey) nfsc::log("netplay: player %08X drives car record %08X", sender, p.carKey);
+                        if (p.carKey) gRemoteCarKey = p.carKey;
+                        r.state = p;
+                        r.haveState = true;
+                        r.at = now;
+                        if (++logged % 150 == 0)
+                        {
+                            float x, y;
+                            uint32_t raw;
+                            std::memcpy(&raw, p.matrix + 48, 4);
+                            raw = ntohl(raw);
+                            std::memcpy(&x, &raw, 4);
+                            std::memcpy(&raw, p.matrix + 52, 4);
+                            raw = ntohl(raw);
+                            std::memcpy(&y, &raw, 4);
+                            nfsc::log("netplay: player %08X at (%.1f %.1f), body %08X", sender, x, y, r.body);
+                        }
+                    }
                 }
-                Packet p;
-                if (n != int(sizeof p) || std::memcmp(buf, "NFSN", 4)) continue;
-                std::memcpy(&p, buf, sizeof p);
-                std::lock_guard l(gStateLock);
-                // Hosting (no peer set): answer whoever sends to us.
-                if (gLearnPeer && !viaRelay && (gPeer.sin_addr.s_addr != from.sin_addr.s_addr || gPeer.sin_port != from.sin_port))
-                {
-                    gPeer = from;
-                    char ip[64];
-                    inet_ntop(AF_INET, &from.sin_addr, ip, sizeof ip);
-                    nfsc::log("netplay: a friend joined from %s:%u", ip, unsigned(ntohs(from.sin_port)));
-                }
-                gFriendHearsUs = (p.flags & 1) != 0;
-                if (!gHaveRemote) nfsc::log("netplay: first car state from the other copy");
-                gRemote = p;
-                gHaveRemote = true;
-                if (p.carKey && gRemoteCarKey.load() != p.carKey)
-                {
-                    gRemoteCarKey = p.carKey;
-                    nfsc::log("netplay: the friend drives car record %08X", p.carKey);
-                }
-                gRemoteAt = std::chrono::steady_clock::now();
-                if (++logged % 150 == 0)
-                {
-                    float x, y;
-                    uint32_t raw;
-                    std::memcpy(&raw, p.matrix + 48, 4);
-                    raw = ntohl(raw);
-                    std::memcpy(&x, &raw, 4);
-                    std::memcpy(&raw, p.matrix + 52, 4);
-                    raw = ntohl(raw);
-                    std::memcpy(&y, &raw, 4);
-                    nfsc::log("netplay: other car at (%.1f %.1f), puppet body %08X", x, y, gPuppetBody.load());
-                }
+                if (passOn) sendOut(buf, size_t(n), &from);
             }
 #endif
         }
@@ -918,6 +993,11 @@ namespace nfsc::netplay
                 nfsc::log("netplay: can't listen on UDP port %s", port.c_str());
                 return false;
             }
+            {
+                std::random_device rd;
+                while (!gMyId) gMyId = rd();
+                nfsc::log("netplay: my player id %08X", gMyId);
+            }
             gDropDirect = [] { const char* e = std::getenv("NFSC_NET_TEST_NO_DIRECT"); return e && *e == '1'; }();
             // NFSC_NET_TEST_RELAY_PORT: this copy also runs a relay (for the two-copy tests).
             if (const char* e = std::getenv("NFSC_NET_TEST_RELAY_PORT"))
@@ -971,6 +1051,10 @@ namespace nfsc::netplay
             {
                 // A code made from the host's address: no relay needed.
                 if (!decodeIpCode(joinCode, gPeer)) { nfsc::log("netplay: the join code %s isn't valid", code.c_str()); return false; }
+                {
+                    std::lock_guard l(gStateLock);
+                    addPeer(gPeer, "joining the host at");
+                }
                 char ip[64];
                 inet_ntop(AF_INET, &gPeer.sin_addr, ip, sizeof ip);
                 peer = std::string(ip) + ":" + std::to_string(ntohs(gPeer.sin_port));
@@ -1035,6 +1119,10 @@ namespace nfsc::netplay
                 }
                 std::memcpy(&gPeer, res->ai_addr, sizeof gPeer);
                 freeaddrinfo(res);
+                {
+                    std::lock_guard l(gStateLock);
+                    addPeer(gPeer, "sending to");
+                }
                 nfsc::log("netplay: listening on UDP %s, sending to %s", port.c_str(), peer.c_str());
             }
             std::thread(receive).detach();
@@ -1047,19 +1135,45 @@ namespace nfsc::netplay
         void send(uint32_t body)
         {
 #if defined(_WIN32)
-            if (!gPeer.sin_port) return;  // hosting and nobody joined yet, or the relay hasn't said where the friend is
             static uint32_t seq = 0;
             static auto last = std::chrono::steady_clock::now();
             auto now = std::chrono::steady_clock::now();
             if (now - last < std::chrono::milliseconds(33)) return;
             last = now;
+            {
+                // Forget players gone for a minute (their cars are left to traffic) and, hosting or with a
+                // relay, addresses silent for 30 s.
+                std::lock_guard l(gStateLock);
+                for (auto it = gRemotes.begin(); it != gRemotes.end();)
+                {
+                    if (now - it->second.lastAny > std::chrono::seconds(60))
+                    {
+                        nfsc::log("netplay: %s (player %08X) left", it->second.name().c_str(), it->first);
+                        std::lock_guard t(gTrafficLock);
+                        for (auto b = gFriendBodies.begin(); b != gFriendBodies.end();)
+                            b = b->second == it->first ? gFriendBodies.erase(b) : std::next(b);
+                        it = gRemotes.erase(it);
+                    }
+                    else
+                        ++it;
+                }
+                if (gLearnPeer || gUseRelay)
+                    for (size_t i = gPeers.size(); i-- > 0;)
+                        if (now - gPeers[i].added > std::chrono::seconds(30) && now - gPeers[i].heard > std::chrono::seconds(30))
+                            gPeers.erase(gPeers.begin() + i);
+                if (gPeers.empty() && !gUseRelay) return;  // hosting and nobody joined yet
+            }
             Packet p;
             std::memcpy(p.magic, "NFSN", 4);
             p.seq = ++seq;
             std::memcpy(p.matrix, guest::base() + body + 0x10, 64);
             std::memcpy(p.velocity, guest::base() + body + 0x50, 16);
             p.carKey = gPlayerCarKey.load();
-            p.flags = std::chrono::steady_clock::now() - gLastDirect < std::chrono::seconds(3) ? 1 : 0;
+            {
+                std::lock_guard l(gStateLock);
+                p.flags = hearAllDirectly(now) ? 1 : 0;
+            }
+            p.sender = gMyId;
             sendOut(&p, sizeof p);
             static auto lastParts = now - std::chrono::hours(1);
             if (now - lastParts >= std::chrono::seconds(1))
@@ -1072,6 +1186,7 @@ namespace nfsc::netplay
                     have = gHaveMyParts;
                     parts = gMyParts;
                 }
+                parts.sender = gMyId;
                 if (have) sendOut(&parts, sizeof parts);
             }
 #endif
@@ -1097,43 +1212,48 @@ PPC_FUNC(sub_82266A80)
     }
     if (!body) return;
     auto now = std::chrono::steady_clock::now();
-    // The friend's cars wait in the traffic pool at the map origin until traffic puts one on the road. Show
-    // the friend on one that is on the road; let go of it if traffic takes it back (back at the origin).
+    // Each friend's car waits in the traffic pool at the map origin until traffic puts it on the road. Show
+    // the friend on it once it's on the road; let go of it if traffic takes it back (back at the origin).
+    uint32_t owner = 0;
     {
-        bool friendCar;
+        std::lock_guard l(gTrafficLock);
+        auto it = gFriendBodies.find(body);
+        if (it != gFriendBodies.end()) owner = it->second;
+    }
+    if (owner)
+    {
+        bool onRoad = std::fabs(f32(body + 0x40)) + std::fabs(f32(body + 0x44)) > 50.0f;
+        std::lock_guard l(gStateLock);
+        auto r = gRemotes.find(owner);
+        if (r != gRemotes.end())
         {
-            std::lock_guard l(gTrafficLock);
-            friendCar = gFriendBodies.count(body) != 0;
-        }
-        if (friendCar)
-        {
-            bool onRoad = std::fabs(f32(body + 0x40)) + std::fabs(f32(body + 0x44)) > 50.0f;
-            uint32_t cur = gWingmanBody.load();
-            if (onRoad && cur != body && (!cur || now - gFriendCarSeen.load() > std::chrono::seconds(1)))
+            Remote& R = r->second;
+            if (onRoad && R.body != body && (!R.body || now - R.bodySeen > std::chrono::seconds(1)))
             {
-                gWingmanBody = body;
-                gFriendCarSeen = now;
-                nfsc::log("netplay: traffic put the friend's car on the road (body %08X at %.0f %.0f)", body, f32(body + 0x40), f32(body + 0x44));
+                R.body = body;
+                R.bodySeen = now;
+                gPuppetBody = body;
+                nfsc::log("netplay: traffic put %s's car on the road (body %08X at %.0f %.0f)", R.name().c_str(), body, f32(body + 0x40), f32(body + 0x44));
             }
-            else if (!onRoad && cur == body)
+            else if (!onRoad && R.body == body)
             {
-                gWingmanBody = 0;
-                nfsc::log("netplay: traffic took the friend's car %08X back", body);
+                R.body = 0;
+                nfsc::log("netplay: traffic took %s's car %08X back", R.name().c_str(), body);
             }
+            if (R.body == body) R.bodySeen = now;
         }
     }
-    // NFSC_TRAFFIC_WATCH=1: a test. Log every traffic car's (and the friend's car's) position every 10 s and
+    // NFSC_TRAFFIC_WATCH=1: a test. Log every traffic car's (and the friends' cars') position every 10 s and
     // don't move any of them, to see when the game puts pooled cars on the road.
     static const bool watch = [] { const char* e = std::getenv("NFSC_TRAFFIC_WATCH"); return e && *e == '1'; }();
     if (watch)
     {
-        bool friendCar = body == gWingmanBody.load();
         bool traffic;
         {
             std::lock_guard l(gTrafficLock);
             traffic = gTraffic.count(body) != 0;
         }
-        if (!friendCar && !traffic) return;
+        if (!owner && !traffic) return;
         static std::mutex wl;
         static std::map<uint32_t, std::chrono::steady_clock::time_point> lastLog;
         std::lock_guard l(wl);
@@ -1141,82 +1261,31 @@ PPC_FUNC(sub_82266A80)
         if (now - t < std::chrono::seconds(10)) return;
         t = now;
         float vx = f32(body + 0x50), vy = f32(body + 0x54), vz = f32(body + 0x58);
-        nfsc::log("traffic-watch: %s %08X at (%.1f %.1f %.1f) %.0f mph", friendCar ? "FRIEND" : "car", body,
+        nfsc::log("traffic-watch: %s %08X at (%.1f %.1f %.1f) %.0f mph", owner ? "FRIEND" : "car", body,
             f32(body + 0x40), f32(body + 0x44), f32(body + 0x48), std::sqrt(vx * vx + vy * vy + vz * vz) * 2.237f);
         return;
     }
-    // NFSC_NET_TEST_CONTROL=<side metres>: a test. Put the first plain traffic car NFSC_NET_TEST_AHEAD metres
-    // ahead of our car and this far to the side (turned round with NFSC_NET_TEST_FACE=1), to see whether a
-    // plain traffic car shows where the friend's car doesn't.
-    static const float control = [] { const char* e = std::getenv("NFSC_NET_TEST_CONTROL"); return e ? float(std::atof(e)) : 0.0f; }();
-    if (control != 0 && body == gFirstTraffic.load() && body != gWingmanBody.load() && gPlayerBody.load())
+    if (!owner) return;
+    // The friend's latest car state (moved on along its velocity below).
+    Packet st;
+    std::chrono::steady_clock::time_point at;
     {
-        static const float ahead = [] { const char* e = std::getenv("NFSC_NET_TEST_AHEAD"); return e ? float(std::atof(e)) : 12.0f; }();
-        static const bool face = [] { const char* e = std::getenv("NFSC_NET_TEST_FACE"); return e && *e == '1'; }();
-        uint32_t me = gPlayerBody.load();
-        uint8_t m[64];
-        std::memcpy(m, nfsc::guest::base() + me + 0x10, 64);
-        for (int k = 0; k < 3; k++)
-        {
-            float p = f32(me + 0x40 + k * 4) + f32(me + 0x10 + k * 4) * ahead + f32(me + 0x20 + k * 4) * control;
-            uint32_t raw;
-            std::memcpy(&raw, &p, 4);
-            raw = __builtin_bswap32(raw);
-            std::memcpy(m + 48 + k * 4, &raw, 4);
-        }
-        if (face)
-            for (int row = 0; row < 2; row++)
-                for (int k = 0; k < 3; k++) m[row * 16 + k * 4] ^= 0x80;
-        std::memcpy(nfsc::guest::base() + body + 0x10, m, 64);
-        std::memset(nfsc::guest::base() + body + 0x50, 0, 16);
-        uint32_t sim = nfsc::guest::load32(self + 40);
-        if (sim) std::memcpy(nfsc::guest::base() + sim, m, 64);
-        static int told = 0;
-        if (told++ == 0) nfsc::log("netplay: test: plain traffic car %08X placed beside the friend's car", body);
-        return;
+        std::lock_guard l(gStateLock);
+        auto r = gRemotes.find(owner);
+        if (r == gRemotes.end() || r->second.body != body || !r->second.haveState || now - r->second.at > std::chrono::seconds(2)) return;
+        st = r->second.state;
+        at = r->second.at;
     }
-    // The crew wingman (loaded as the friend's car when a friend is connected) shows the friend; traffic
-    // cars only when there's no wingman.
-    static auto wingmanSeen = std::chrono::steady_clock::time_point{};
-    if (body == gWingmanBody.load())
-    {
-        wingmanSeen = now;
-        gFriendCarSeen = now;
-        if (gPuppetBody.load() != body)
-        {
-            gPuppetBody = body;
-            nfsc::log("netplay: showing the friend on their own car (body %08X)", body);
-        }
-    }
-    else if (now - wingmanSeen < std::chrono::seconds(1))
-        return;
-    else
-    {
-        std::lock_guard l(gTrafficLock);
-        auto it = gTraffic.find(body);
-        if (it == gTraffic.end()) return;
-        it->second = now;
-        uint32_t puppet = gPuppetBody.load();
-        auto cur = puppet ? gTraffic.find(puppet) : gTraffic.end();
-        if (cur == gTraffic.end() || now - cur->second > std::chrono::seconds(1))
-        {
-            gPuppetBody = body;
-            nfsc::log("netplay: the other player's car now uses traffic body %08X", body);
-        }
-    }
-    if (body != gPuppetBody.load()) return;
-    std::lock_guard l(gStateLock);
-    if (!gHaveRemote || now - gRemoteAt > std::chrono::seconds(2)) return;
     uint8_t matrix[64];
-    std::memcpy(matrix, gRemote.matrix, 64);
+    std::memcpy(matrix, st.matrix, 64);
     // Between updates, carry the car on along its velocity (up to half a second).
     {
-        float dt = std::min(0.5f, std::chrono::duration<float>(now - gRemoteAt).count());
+        float dt = std::min(0.5f, std::chrono::duration<float>(now - at).count());
         for (int k = 0; k < 3; k++)
         {
             uint32_t raw, vraw;
             std::memcpy(&raw, matrix + 48 + k * 4, 4);
-            std::memcpy(&vraw, gRemote.velocity + k * 4, 4);
+            std::memcpy(&vraw, st.velocity + k * 4, 4);
             raw = __builtin_bswap32(raw);
             vraw = __builtin_bswap32(vraw);
             float p, v;
@@ -1274,11 +1343,11 @@ PPC_FUNC(sub_82266A80)
         }
     }
     std::memcpy(nfsc::guest::base() + body + 0x10, matrix, 64);
-    std::memcpy(nfsc::guest::base() + body + 0x50, gRemote.velocity, 16);
+    std::memcpy(nfsc::guest::base() + body + 0x50, st.velocity, 16);
     uint32_t sim = nfsc::guest::load32(self + 40);
     if (sim) std::memcpy(nfsc::guest::base() + sim, matrix, 64);
     static int shown = 0;
-    if (++shown % 300 == 1) nfsc::log("netplay: showing the other car on traffic body %08X (%d frames)", body, shown);
+    if (++shown % 300 == 1) nfsc::log("netplay: showing player %08X on traffic body %08X (%d frames)", owner, body, shown);
 }
 
 // NFSC_FIND_VALUE=<hex>[,<hex>...] and NFSC_FIND_AT=<seconds>: at that time, find every aligned word in
@@ -1644,43 +1713,50 @@ namespace nfsc::netplay
         return name;
     }
     // The line shown at the top of the screen (render/name_tags.cpp): the join code while hosting, who
-    // connected, or that contact was lost. Empty when there's nothing to say.
+    // joined, or who was lost. Empty when there's nothing to say.
     std::string StatusLine()
     {
         if (!gNetOn) return {};
         auto now = std::chrono::steady_clock::now();
-        std::string name = "Your friend";
+        std::string joined, lost;
+        int players = 1;
+        bool relayed = false;
         {
             std::lock_guard l(gStateLock);
-            if (gHaveRemoteParts && gRemoteParts.name[0]) name = std::string(gRemoteParts.name, strnlen(gRemoteParts.name, sizeof gRemoteParts.name));
+            for (auto& [id, r] : gRemotes)
+            {
+                if (now - r.lastAny > std::chrono::seconds(5))
+                {
+                    if (now - r.lastAny < std::chrono::seconds(20)) lost = r.name();
+                    continue;
+                }
+                players++;
+                if (now - r.firstContact < std::chrono::seconds(8)) { joined = r.name(); relayed = r.viaRelay; }
+            }
         }
+        std::string count = players > 2 ? "  (" + std::to_string(players) + " players)" : "";
+        if (!joined.empty()) return joined + " joined" + (relayed ? "  through the relay" : "") + count;
+        if (!lost.empty()) return "Lost contact with " + lost;
+        if (players > 1) return {};
         std::lock_guard l(gStatusLock);
         bool contact = gLastAny != std::chrono::steady_clock::time_point{};
-        if (!contact)
-        {
-            if (!gJoinCode.empty()) return "Hosting  -  join code: " + gJoinCode;
-            return gLearnPeer ? "Hosting  -  waiting for a friend" : "Looking for the host...";
-        }
-        if (now - gLastAny > std::chrono::seconds(5)) return "Lost contact with " + name;
-        if (now - gFirstContact < std::chrono::seconds(8))
-            return name + " connected" + (now - gLastDirect > std::chrono::seconds(3) ? "  (through the relay)" : "");
-        return {};
+        if (contact) return {};
+        if (!gJoinCode.empty()) return "Hosting  -  join code: " + gJoinCode;
+        return gLearnPeer ? "Hosting  -  waiting for friends" : "Looking for the host...";
     }
-    // For the name tags (render/name_tags.cpp): where the friend's car is (world, z up) and their name.
-    bool FriendTag(float& x, float& y, float& z, std::string& name)
+    // For the name tags (render/name_tags.cpp): where each friend's car is (world, z up) and their name.
+    struct Tag { float x, y, z; std::string name; };
+    void FriendTags(std::vector<Tag>& out)
     {
-        uint32_t body = gWingmanBody.load();
-        if (!body || !guest::base()) return false;
-        if (std::chrono::steady_clock::now() - gFriendCarSeen.load() > std::chrono::seconds(1)) return false;
+        if (!guest::base()) return;
+        auto now = std::chrono::steady_clock::now();
+        std::lock_guard l(gStateLock);
+        for (auto& [id, r] : gRemotes)
         {
-            std::lock_guard l(gStateLock);
-            if (!gHaveRemote || std::chrono::steady_clock::now() - gRemoteAt > std::chrono::seconds(2)) return false;
-            name = gHaveRemoteParts && gRemoteParts.name[0] ? std::string(gRemoteParts.name, strnlen(gRemoteParts.name, sizeof gRemoteParts.name)) : std::string("Friend");
+            if (!r.body || now - r.bodySeen > std::chrono::seconds(1)) continue;
+            if (!r.haveState || now - r.at > std::chrono::seconds(2)) continue;
+            out.push_back({ f32(r.body + 0x40), f32(r.body + 0x44), f32(r.body + 0x48), r.name() });
         }
-        x = f32(body + 0x40);
-        y = f32(body + 0x44);
-        z = f32(body + 0x48);
-        return true;
     }
     void takeMyParts(uint32_t key, uint32_t flags, uint32_t record)
     {
@@ -1714,18 +1790,21 @@ namespace nfsc::netplay
         gHaveMyParts = true;
         nfsc::log("netplay: my car's parts noted (car %08X)", key);
     }
-    bool giveFriendParts(uint32_t& key, uint32_t& flags, uint32_t& record)
+    bool giveFriendParts(uint32_t id, uint32_t& key, uint32_t& flags, uint32_t& record)
     {
         static const bool off = [] { const char* e = std::getenv("NFSC_NET_PARTS"); return e && *e == '0'; }();
         if (off) return false;
         std::lock_guard l(gStateLock);
-        if (!gHaveRemoteParts || !gRemoteParts.carKey) return false;
-        static uint32_t buf = 0;
+        auto r = gRemotes.find(id);
+        if (r == gRemotes.end() || !r->second.haveParts || !r->second.parts.carKey) return false;
+        // One guest copy of the record per friend (the car keeps pointing at it).
+        static std::map<uint32_t, uint32_t> bufs;
+        uint32_t& buf = bufs[id];
         if (!buf) buf = kernel::AllocateObject(kPartsBytes + 4);
         if (!buf) return false;
-        std::memcpy(guest::base() + buf, gRemoteParts.record, kPartsBytes);
-        key = gRemoteParts.carKey;
-        flags = gRemoteParts.flags;
+        std::memcpy(guest::base() + buf, r->second.parts.record, kPartsBytes);
+        key = r->second.parts.carKey;
+        flags = r->second.parts.flags;
         record = buf;
         return true;
     }
@@ -1743,13 +1822,13 @@ PPC_FUNC(sub_821150A8)
     {
         using namespace nfsc::netplay;
         uint32_t key = ctx.r6.u32, flags = ctx.r9.u32, record = ctx.r10.u32;
-        if (giveFriendParts(key, flags, record) && key == ctx.r6.u32)
+        if (giveFriendParts(gFriendRequest, key, flags, record) && key == ctx.r6.u32)
         {
             ctx.r9.u32 = flags;
             ctx.r10.u32 = record;
-            nfsc::log("netplay: the friend's traffic car %08X gets their parts", key);
+            nfsc::log("netplay: player %08X's traffic car %08X gets their parts", gFriendRequest, key);
         }
-        gNextTrafficIsFriend = true;
+        gNextTrafficFriend = gFriendRequest;
     }
     static const bool logArgs = [] { const char* e = std::getenv("NFSC_CAR_ARGS"); return e && *e == '1'; }();
     static int calls = 0;
@@ -1825,46 +1904,47 @@ PPC_FUNC(sub_82117FD8)
     // A request is a few calls in a row for the same type: look for a free one (r5 = 0), build one (r5 = 1),
     // take it (r5 = 0). Once we take a request over, ask for the friend's car in each of its calls, until a
     // car comes back from a look-up call (the one the traffic code then puts on the road).
-    static uint32_t hijacked = 0;
+    static uint32_t hijacked = 0, hijackFor = 0, hijackKey = 0;
     static auto hijackedAt = std::chrono::steady_clock::time_point{};
+    static auto lastAsk = std::chrono::steady_clock::time_point{};
     if (hijacked && now - hijackedAt > std::chrono::seconds(2)) hijacked = 0;
-    bool mine = false;
-    uint32_t friendKey = 0;
-    bool haveParts;
+    if (!off && asked && !hijacked && now - lastAsk > std::chrono::milliseconds(1500))
     {
+        // The friend who has waited longest for a car on the road (and is still here) gets this one.
         std::lock_guard l(gStateLock);
-        haveParts = gHaveRemoteParts;
-        friendKey = gRemoteParts.carKey;
-    }
-    if (!off && asked && haveParts && friendKey && asked != friendKey)
-    {
-        bool need = !gWingmanBody.load() || now - gFriendCarSeen.load() > std::chrono::seconds(2);
-        static auto lastAsk = std::chrono::steady_clock::time_point{};
-        if (!hijacked && need && now - lastAsk > std::chrono::seconds(3))
+        Remote* pick = nullptr;
+        uint32_t pickId = 0;
+        for (auto& [id, r] : gRemotes)
         {
+            bool needs = r.haveParts && r.parts.carKey && now - r.lastAny < std::chrono::seconds(5) &&
+                         (!r.body || now - r.bodySeen > std::chrono::seconds(2)) && r.parts.carKey != asked;
+            if (needs && (!pick || r.lastAsked < pick->lastAsked)) { pick = &r; pickId = id; }
+        }
+        if (pick)
+        {
+            pick->lastAsked = now;
             lastAsk = now;
             hijacked = asked;
+            hijackFor = pickId;
+            hijackKey = pick->parts.carKey;
             hijackedAt = now;
-            nfsc::log("netplay: traffic asked for %08X; asking for the friend's car %08X instead", asked, friendKey);
-        }
-        if (hijacked == asked)
-        {
-            mine = true;
-            ctx.r4.u32 = friendKey;
+            nfsc::log("netplay: traffic asked for %08X; asking for %s's car %08X instead", asked, pick->name().c_str(), hijackKey);
         }
     }
-    gFriendRequest = mine && mayBuild;
+    bool mine = !off && hijacked && hijacked == asked;
+    if (mine) ctx.r4.u32 = hijackKey;
+    gFriendRequest = mine && mayBuild ? hijackFor : 0;
     __imp__sub_82117FD8(ctx, base);
-    gFriendRequest = false;
+    gFriendRequest = 0;
     if (mine && !mayBuild && ctx.r3.u32)
     {
-        nfsc::log("netplay: traffic takes the friend's car %08X", ctx.r3.u32);
+        nfsc::log("netplay: traffic takes player %08X's car %08X", hijackFor, ctx.r3.u32);
         hijacked = 0;
     }
-    // If the friend's car was built, its body was noted while building (sub_82253440 hook clears the flag).
-    // A flag still set means no body came: clear it so a later request can try again.
-    if (mine && mayBuild && gNextTrafficIsFriend.exchange(false))
-        nfsc::log("netplay: the friend's traffic car was built but no body came with it");
+    // If the friend's car was built, its body was noted while building (sub_82253440 hook clears the id).
+    // An id still set means no body came: clear it so a later request can try again.
+    if (mine && mayBuild && gNextTrafficFriend.exchange(0))
+        nfsc::log("netplay: player %08X's traffic car was built but no body came with it", hijackFor);
     static int logged = 0;
     if (logOn && logged++ < 40)
         nfsc::log("traffic: asked %08X build %u -> car %08X%s", asked, mayBuild, ctx.r3.u32, mine ? " (the friend's)" : "");

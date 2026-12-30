@@ -441,41 +441,51 @@ try {
     $seconds = 90
     if ($env:NFSC_RUN_SECONDS) { $seconds = [int]$env:NFSC_RUN_SECONDS }
     # NFSC_SECOND_COPY=1: after NFSC_SECOND_COPY_DELAY seconds (default 20) start a second copy, for online
-    # tests on one PC. It keeps its own frames, saves and logs (test-frames-2, test-content-2, nfsc-run2*.log);
-    # P2_NAME=value lines in run-env.txt set (or, when empty, clear) its settings.
-    $p2 = $null
-    if ($env:NFSC_SECOND_COPY -eq "1") {
-        $delay = 20
-        if ($env:NFSC_SECOND_COPY_DELAY) { $delay = [int]$env:NFSC_SECOND_COPY_DELAY }
+    # tests on one PC (NFSC_EXTRA_COPIES=<n> for more, each after the same delay). Copy k keeps its own frames,
+    # saves and logs (test-frames-k, test-content-k, nfsc-runk*.log); Pk_NAME=value lines in run-env.txt set
+    # (or, when empty, clear) its settings.
+    $extra = @()
+    $copies = 0
+    if ($env:NFSC_SECOND_COPY -eq "1") { $copies = 1 }
+    if ($env:NFSC_EXTRA_COPIES) { $copies = [int]$env:NFSC_EXTRA_COPIES }
+    $delay = 20
+    if ($env:NFSC_SECOND_COPY_DELAY) { $delay = [int]$env:NFSC_SECOND_COPY_DELAY }
+    for ($k = 2; $k -le $copies + 1; $k++) {
         Start-Sleep -Seconds $delay
-        $env:NFSC_FRAMES_DIR = Join-Path $Dev "test-frames-2"
-        $env:NFSC_PHOTO_DIR = $env:NFSC_FRAMES_DIR
-        $env:NFSC_CONTENT_DIR = Join-Path $Dev "test-content-2"
-        $env:NFSC_SETTINGS_FILE = Join-Path $Dev "test-content-2\settings.ini"
+        $seconds -= $delay
+        $saved = @{}
+        $set = {
+            param($name, $value)
+            if (-not $saved.ContainsKey($name)) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
+            if ($null -eq $value -or $value -eq "") { Remove-Item "env:$name" -ErrorAction SilentlyContinue } else { Set-Item "env:$name" $value }
+        }
+        & $set "NFSC_FRAMES_DIR" (Join-Path $Dev "test-frames-$k")
+        & $set "NFSC_PHOTO_DIR" (Join-Path $Dev "test-frames-$k")
+        & $set "NFSC_CONTENT_DIR" (Join-Path $Dev "test-content-$k")
+        & $set "NFSC_SETTINGS_FILE" (Join-Path $Dev "test-content-$k\settings.ini")
         New-Item -ItemType Directory -Force -Path $env:NFSC_FRAMES_DIR, $env:NFSC_CONTENT_DIR | Out-Null
-        # The second copy starts from a copy of the test saves (never the player's own save).
+        # Each copy starts from a copy of the test saves (never the player's own save).
         if (-not (Get-ChildItem $env:NFSC_CONTENT_DIR -ErrorAction SilentlyContinue)) {
             Copy-Item (Join-Path $Dev "test-content\*") $env:NFSC_CONTENT_DIR -Recurse -Force
         }
         if (Test-Path $runEnv) {
             foreach ($line in Get-Content $runEnv) {
-                if ($line -match '^\s*P2_([A-Za-z_][A-Za-z0-9_]*)=(.*)$') {
-                    if ($Matches[2].Trim() -eq "") { Remove-Item "env:$($Matches[1])" -ErrorAction SilentlyContinue }
-                    else { Set-Item "env:$($Matches[1])" $Matches[2].Trim() }
-                }
+                if ($line -match "^\s*P${k}_([A-Za-z_][A-Za-z0-9_]*)=(.*)$") { & $set $Matches[1] $Matches[2].Trim() }
             }
         }
-        $p2 = Start-Process -FilePath (Join-Path $build "nfsc.exe") -ArgumentList "`"$Xex`"" `
-                            -RedirectStandardOutput (Join-Path $Logs "nfsc-run2.log") `
-                            -RedirectStandardError (Join-Path $Logs "nfsc-run2-stderr.log") -PassThru -NoNewWindow
-        $seconds -= $delay
+        $extra += Start-Process -FilePath (Join-Path $build "nfsc.exe") -ArgumentList "`"$Xex`"" `
+                            -RedirectStandardOutput (Join-Path $Logs "nfsc-run$k.log") `
+                            -RedirectStandardError (Join-Path $Logs "nfsc-run$k-stderr.log") -PassThru -NoNewWindow
+        foreach ($name in $saved.Keys) {
+            if ($null -eq $saved[$name]) { Remove-Item "env:$name" -ErrorAction SilentlyContinue } else { Set-Item "env:$name" $saved[$name] }
+        }
     }
     if (-not $p.WaitForExit($seconds * 1000)) {
         Stop-Process -Id $p.Id -Force
-        if ($p2) { Stop-Process -Id $p2.Id -Force -ErrorAction SilentlyContinue }
+        foreach ($q in $extra) { Stop-Process -Id $q.Id -Force -ErrorAction SilentlyContinue }
         Add-Content $Log "nfsc.exe was still running after $seconds seconds and was stopped"
     } else {
-        if ($p2) { Stop-Process -Id $p2.Id -Force -ErrorAction SilentlyContinue }
+        foreach ($q in $extra) { Stop-Process -Id $q.Id -Force -ErrorAction SilentlyContinue }
         $p.WaitForExit()
         Add-Content $Log ("nfsc.exe exited with code 0x{0:X8} after {1:N0} seconds" -f $p.ExitCode, ($p.ExitTime - $p.StartTime).TotalSeconds)
     }
