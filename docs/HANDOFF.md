@@ -593,3 +593,19 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   nfsc-src.zip next to it is newer than dev\nfsc-src.zip; then starts nfsc.exe with the Play bat's settings
   (NFSC_ISO from iso-path.txt or any .iso in the folder), log to dev\logs\nfsc-play.log.
 - Not tested yet: the launcher itself and the whole kit on a clean PC.
+
+## Join codes and the relay (2026-12-30)
+- `runtime/net/relay_core.h`: relay protocol (NFSR register / NFSL member list / NFSF forward), rooms of 8,
+  20 s expiry, 64 KB/s forward cap per member, only registered members get forwarding. Server:
+  `tools/nfsc-relay` (CMake target nfsc-relay, also g++ on Linux; tested here with Python clients).
+- netplay.cpp: `code=` / `relay=` (NFSC_NET_CODE / NFSC_NET_RELAY). Host with a relay: random 6-letter room
+  code (NFSC_NET_TEST_HOST_CODE fixes it); without: 10-letter code = public IPv4 + port from UPnP
+  (IStaticPortMapping::get_ExternalIPAddress or SOAP GetExternalIPAddress). Code -> nfsc-data\join-code.txt.
+  sendOut(): direct to gPeer, plus through the relay when nothing came directly for 3 s or the friend's
+  Packet.flags bit 0 says ours don't reach it directly. Packet gained `flags` (both sides must match builds).
+- Status line (StatusLine(), drawn by name_tags.cpp in a second layered window, logged as "status line:"):
+  join code while hosting, "<name> connected" for 8 s (+ "through the relay"), "Lost contact with <name>".
+- Test env: copy 1 NFSC_NET_TEST_RELAY_PORT=40000 (in-process relay) + NFSC_NET_RELAY + HOST_CODE; copy 2
+  P2_NFSC_NET_CODE + P2_NFSC_NET_RELAY + P2_NFSC_NET_TEST_NO_DIRECT=1 (drops direct packets). Passed: copy 2
+  got everything through the relay, copy 1 directly; traffic took the friend's car on both.
+- Friend setup asks for the join code (or an IP); `relay.txt` next to it adds `relay=`.

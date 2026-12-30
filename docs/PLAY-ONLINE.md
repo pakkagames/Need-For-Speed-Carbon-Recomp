@@ -21,16 +21,22 @@ with their name above it. Nothing of the game is shared: each player builds it f
 - Updates: put a newer `nfsc-src.zip` next to the launcher; it rebuilds the next time it starts.
 
 ## Playing
-- The host starts the game first (`NFSC Launcher.exe`). The game asks the router to forward
-  UDP port 40001 (UPnP). If Windows asks about the firewall, allow it. The host gives the friend their
-  public IP address.
-- The friend joins with that address in `netplay.ini` (`peer=<address>:40001`) and starts the game.
-- Both drive into free roam. The other player's car turns up on the road near where they are.
+- The host starts the game (`NFSC Launcher.exe`) and drives into free roam. A join code shows at the top
+  of the screen (also saved in `nfsc-data\join-code.txt`); the host gives it to the friend.
+- The friend puts the code in when the setup asks (or as `code=` in `netplay.ini`) and starts the game.
+  "<name> connected" shows at the top when the two games find each other; the other car turns up on the road.
+- Without a relay the code is the host's internet address, which the game gets from the router (UPnP), and
+  the host's router has to let the game in (UPnP on, or UDP 40001 forwarded by hand).
+- With a relay (a `relay.txt` next to the setup holding `server:port`, or `relay=` in `netplay.ini`) the code
+  is 6 letters, the games meet at the relay and connect directly when they can, and the relay passes their
+  packets on when the routers won't. Run `nfsc-relay` (built with the game, or `g++ -O2 -std=c++17 -Iruntime
+  tools/nfsc-relay/main.cpp`) on any server with a public address; it uses about 30 MB an hour per game.
 
-`netplay.ini` settings: `name=` (your name), `port=` (40001 to host; any free port to join),
-`peer=` (the host's address, to join), `upnp=0` (don't ask the router; forward UDP 40001 by hand).
+`netplay.ini` settings: `name=` (your name), `port=` (40001 to host; any free port to join), `code=` (the
+host's join code), `relay=` (the relay server), `peer=` (the host's address, instead of a code), `upnp=0`
+(don't ask the router).
 
 ## Not done yet
 - Only two players at a time; free roam only.
 - Paint and hood on the other car haven't been checked up close yet.
-- If the router has no UPnP, the host forwards UDP 40001 to their PC by hand (a relay server is planned).
+- No public relay server is running yet; without one, the host's router needs UPnP or a forwarded port.

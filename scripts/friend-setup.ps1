@@ -132,16 +132,25 @@ try {
     Say "One player hosts, the other joins the host."
     $role = Ask "Host or join? (h/j)" "j"
     $lines = @("name=$name")
+    # A relay server (relay.txt next to this script, "server:port") lets players meet by a short code even
+    # when their routers can't forward ports.
+    $relayFile = Join-Path $Root "relay.txt"
+    $relay = if (Test-Path $relayFile) { (Get-Content $relayFile -TotalCount 1).Trim() } else { "" }
+    if ($relay) { $lines += "relay=$relay" }
     if ($role -match '^[Hh]') {
         $lines += "port=40001"
-        Say "You host. The game asks your router to forward UDP port 40001 (UPnP). Give your friend your public IP"
-        Say "address (search 'what is my IP' in a browser). If Windows asks about the firewall, allow it." Yellow
+        Say "You host. When you drive into free roam, the game shows a join code at the top of the screen;" Yellow
+        Say "give it to your friend. If Windows asks about the firewall, allow it." Yellow
     } else {
-        $peer = Ask "The host's IP address or name (from your friend)"
-        if (-not $peer) { throw "The host's address is needed to join (run this again when you have it)." }
-        if ($peer -notmatch ':\d+$') { $peer = "${peer}:40001" }
+        $code = Ask "The join code from your friend (or the host's IP address)"
+        if (-not $code) { throw "The join code is needed to join (run this again when you have it)." }
         $lines += "port=40002"
-        $lines += "peer=$peer"
+        if ($code -match '\.') {
+            if ($code -notmatch ':\d+$') { $code = "${code}:40001" }
+            $lines += "peer=$code"
+        } else {
+            $lines += "code=$code"
+        }
     }
     $lines | Set-Content -Path $ini -Encoding ASCII
     Say "Saved $ini" Green
