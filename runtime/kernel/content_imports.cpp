@@ -188,9 +188,9 @@ PPC_FUNC(__imp__XamContentCreateEx)
         gOpen[root] = p;
     }
     if (dispositionPtr) guest::store32(dispositionPtr, disposition);
-    // No Xbox Live licences: an all-ones mask told the game every marketplace unlock pack was bought, which
-    // unlocked parts and made them free. Paid content stays paid (only real packages in DLC\ count).
-    if (licensePtr) guest::store32(licensePtr, 0);
+    // Downloadable content (type 2) is licensed by the player's own packages in DLC\ (none: nothing bought);
+    // the game's own saves and other content as before.
+    if (licensePtr) guest::store32(licensePtr, guest::load32(data + 4) == 2 ? dlc::LicenseMask() : 0xFFFFFFFF);
     ctx.r3.u64 = complete(overlapped, kSuccess);
 }
 
@@ -236,7 +236,8 @@ PPC_FUNC(__imp__XamContentGetCreator)
 PPC_FUNC(__imp__XamContentGetLicenseMask)
 {
     NFSC_IMPORT_CALL(XamContentGetLicenseMask);
-    if (ctx.r3.u32) guest::store32(ctx.r3.u32, 0);  // no marketplace licences (see XamContentCreateEx)
+    // What the player has bought on Xbox Live: only what their own packages in DLC\ license (0 with none).
+    if (ctx.r3.u32) guest::store32(ctx.r3.u32, dlc::LicenseMask());
     ctx.r3.u64 = complete(ctx.r4.u32, kSuccess);
 }
 

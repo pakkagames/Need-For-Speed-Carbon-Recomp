@@ -209,6 +209,47 @@ namespace nfsc::dlc
         return files::DataDir().parent_path() / "DLC";
     }
 
+    // The Xbox Live licence bits of the player's own packages for this game: the licence entries in each
+    // package's header (16 entries of licensee id u64, bits u32, flags u32 at 0x22C), OR'd together. No
+    // packages: 0, as on a console with nothing bought. Packages whose entries hold no bits count as all bits
+    // (a package the player has is one they bought). Worked out once.
+    uint32_t LicenseMask()
+    {
+        static const uint32_t mask = [] {
+            uint32_t bits = 0;
+            int packages = 0;
+            fs::path source = Folder();
+            std::error_code ec;
+            if (fs::is_directory(source, ec))
+                for (auto it = fs::recursive_directory_iterator(source, ec); it != fs::recursive_directory_iterator(); it.increment(ec))
+                {
+                    if (ec) break;
+                    if (!it->is_regular_file(ec) || it->file_size(ec) < 0x2000) continue;
+                    uint8_t h[0x364] = {};
+                    {
+                        std::ifstream f(it->path(), std::ios::binary);
+                        f.read(reinterpret_cast<char*>(h), sizeof h);
+                        if (f.gcount() < std::streamsize(sizeof h)) continue;
+                    }
+                    if (std::memcmp(h, "LIVE", 4) && std::memcmp(h, "PIRS", 4) && std::memcmp(h, "CON ", 4)) continue;
+                    if (be32(&h[0x360]) != kTitleId || be32(&h[0x344]) != kMarketplace) continue;
+                    packages++;
+                    uint32_t own = 0;
+                    for (int i = 0; i < 16; i++)
+                    {
+                        const uint8_t* e = h + 0x22C + i * 16;
+                        bool anyId = false;
+                        for (int b = 0; b < 8; b++) anyId |= e[b] != 0;
+                        if (anyId) own |= be32(e + 8);
+                    }
+                    bits |= own ? own : 0xFFFFFFFFu;
+                }
+            log("dlc: %d package(s) of your own; licence mask %08X", packages, bits);
+            return bits;
+        }();
+        return mask;
+    }
+
     void Import(const fs::path& marketplaceFolder)
     {
         fs::path source = Folder();
