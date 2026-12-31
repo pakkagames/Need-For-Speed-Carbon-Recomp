@@ -7,3 +7,4 @@ NFSC_TUNING_OFF=1
 NFSC_RUN_SECONDS=320
 NFSC_AUTO_INPUT=start@60,start@75,start@120,a@150,a@175,right@195,a@200,a@225,a@232,start@300
 NFSC_SHOT_TIMES=296,303,304,305,306,307,308,310
+NFSC_SETTINGS_FILE=C:\Users\thetr\Downloads\Need for Speed - Carbon (USA) (En,Es)\dev\test-settings-1440p.ini
