@@ -107,13 +107,19 @@ namespace nfsc::render::window
                          SWP_NOZORDER | SWP_NOACTIVATE);
         }
 
+        // Ends the game at once. TerminateProcess, not ExitProcess: the game's threads hold locks that the
+        // normal exit path (static destructors, DLL shutdown) can wait on forever, leaving it running unseen.
+        [[noreturn]] void quit(const char* why)
+        {
+            std::fprintf(stderr, "[nfsc] %s: quitting\n", why);
+            std::fflush(stderr);
+            TerminateProcess(GetCurrentProcess(), 0);
+            for (;;) Sleep(1000);
+        }
+
         LRESULT CALLBACK childProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         {
             if (msg == WM_ERASEBKGND) return 1;
-            // Closing the window quits the game (nothing else would end the process).
-            if (msg == WM_CLOSE || msg == WM_DESTROY || msg == WM_ENDSESSION ||
-                (msg == WM_SYSCOMMAND && (wp & 0xFFF0) == SC_CLOSE))
-                quit("window closed");
             if (msg == WM_PAINT) { PAINTSTRUCT ps; BeginPaint(hwnd, &ps); EndPaint(hwnd, &ps); return 0; }
             // Clicks and keys belong to the main window.
             if (msg == WM_NCHITTEST) return HTTRANSPARENT;
@@ -145,18 +151,12 @@ namespace nfsc::render::window
             InvalidateRect(hwnd, nullptr, TRUE);
         }
 
-        // Ends the game at once. TerminateProcess, not ExitProcess: the game's threads hold locks that the
-        // normal exit path (static destructors, DLL shutdown) can wait on forever, leaving it running unseen.
-        [[noreturn]] void quit(const char* why)
-        {
-            std::fprintf(stderr, "[nfsc] %s: quitting\n", why);
-            std::fflush(stderr);
-            TerminateProcess(GetCurrentProcess(), 0);
-            for (;;) Sleep(1000);
-        }
-
         LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         {
+            // Closing the game window quits the game (nothing else would end the process).
+            if (msg == WM_CLOSE || msg == WM_DESTROY || msg == WM_ENDSESSION ||
+                (msg == WM_SYSCOMMAND && (wp & 0xFFF0) == SC_CLOSE))
+                quit("window closed");
             if (msg == WM_PAINT)
             {
                 PAINTSTRUCT ps;
