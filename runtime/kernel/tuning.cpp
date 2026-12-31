@@ -692,15 +692,29 @@ PPC_FUNC(sub_82192B60)
         loadLocked();
         testValuesLocked();
     }
+    bool player = false;
     if (chain.empty())
     {
         loading = true;
         if (verbose && logged++ < 600) log("tuning lookup: class %08X key %08X -> %08X (loading); stack %s", cls, key, found,
             guest::Backtrace(ctx.r1.u32, 12).c_str());
-        return;
+        // Career free roam has no making pass: the player's car is only loaded, through 825330C0 (also when
+        // leaving the safe house). Those lookups get the tuned copy.
+        uint32_t sp = ctx.r1.u32;
+        for (int i = 0; i < 24 && sp >= 0x70000000 && sp < 0x7E000000 && !player; i++)
+        {
+            uint32_t next = guest::load32(sp);
+            if (next <= sp || next >= 0x7E000000) break;
+            player = guest::load32(next - 8) == 0x825330C0;
+            sp = next;
+        }
+        if (!player) return;
     }
-    loading = false;
-    bool player = seen.insert(chain).second;
+    else
+    {
+        loading = false;
+        player = seen.insert(chain).second;
+    }
     static int madeLogged = 0;
     if (!verbose && player && madeLogged < 60)
     {
