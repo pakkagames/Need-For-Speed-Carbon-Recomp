@@ -29,6 +29,11 @@ New-Item -ItemType Directory -Force -Path $Dev, $Tools | Out-Null
 $Host.UI.RawUI.WindowTitle = "Need for Speed Carbon - friend setup"
 
 function Say($text, $color = "White") { Write-Host $text -ForegroundColor $color }
+# dev\logs\setup-progress.txt: "<percent> <text>" lines, shown by NFSC Launcher.exe's progress window.
+function Progress($pct, $text) {
+    New-Item -ItemType Directory -Force -Path (Join-Path $Dev "logs") | Out-Null
+    Add-Content (Join-Path $Dev "logs\setup-progress.txt") "$pct $text"
+}
 # NFSC_SETUP_AUTO=1 (tests): no questions; answers come from NFSC_SETUP_<KEY>, else the default.
 $Auto = $env:NFSC_SETUP_AUTO -eq "1"
 function Ask($question, $default = "", $key = "") {
@@ -88,6 +93,7 @@ try {
     }
 
 
+    Progress 4 "Getting the project ready"
     # ---- 4. The project source ----
     $srcZip = Join-Path $Dev "nfsc-src.zip"
     $given = Join-Path $Root "nfsc-src.zip"
@@ -112,6 +118,7 @@ try {
     Remove-Item $tmpSrc -Recurse -Force
     Say "Source: ok" Green
 
+    Progress 8 "Reading the game from your disc image"
     # ---- 4b. default.xex from the disc image ----
     # Only the game's program is taken out (for the recompile); the game reads everything else straight from
     # the image while playing, so nothing else is copied.
@@ -140,6 +147,7 @@ try {
     $built = Test-Path (Join-Path $Root "nfsc-src\build\nfsc.exe")
     if (-not $built -or $Rebuild -or (-not $FromLauncher -and (YesNo "The game is already built. Build it again (after an update)?"))) {
         Say "`nBuilding the game. The first time takes about 5-15 minutes; the log is dev\logs\nfsc-build.log.`n" Cyan
+        Progress 10 "Building the game"
         & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Dev "nfsc-build.ps1") -NoPause -BuildOnly
         $status = Get-Content (Join-Path $Dev "logs\nfsc-build-status.txt") -ErrorAction SilentlyContinue | Select-Object -Last 1
         if (-not (Test-Path (Join-Path $Root "nfsc-src\build\nfsc.exe")) -or $status -match "FAILED") {
@@ -188,12 +196,14 @@ try {
     Say "Saved $ini" Green
     }
 
+    Progress 100 "Done"
     # ---- 7. Play ----
     if ($FromLauncher) { Say "`nAll set, starting the game." Cyan; exit 0 }
     Say "`nAll set. Start the game with 'NFSC Launcher.exe' (or 'Play Need for Speed Carbon.bat') in this folder." Cyan
     Say "To change your name or the host later, edit nfsc-data\netplay.ini (or run this setup again)."
 } catch {
     Say "`nSetup stopped: $($_.Exception.Message)" Red
+    Progress "ERR" $_.Exception.Message
     Say "The log of the build is dev\logs\nfsc-build.log in the game folder."
     if (-not $Auto) { Read-Host "`nPress Enter to close" }
     exit 1
