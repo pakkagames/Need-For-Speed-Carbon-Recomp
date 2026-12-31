@@ -650,3 +650,6 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   2.8 s). At 1.1 s car+84 = B6011D50, its +64 child B602B450 (vt 820ADB04, +8 fn 8259DE50; words +36 = 1,
   +40 = 3, +44 = 01000002). So the wait varies from ~3 s to ~120 s; a slow run's child words are needed
   to see what it waits on (NFSC_REQ_TRACE=1 logs them every 5 s).
+- Two more runs after restarting the watcher: placed at 3.0 s and 3.2 s. Builds run in fresh processes, so
+  the slow (~120 s) runs earlier were PC state, not leftovers. Play logs now note a friend's car still
+  loading after 20 s and 60 s (car+84, its +64 child and the child's words), to catch a slow case in play.

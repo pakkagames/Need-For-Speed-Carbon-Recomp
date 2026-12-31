@@ -2104,6 +2104,32 @@ PPC_FUNC(sub_82117FD8)
     gFriendRequest = mine && mayBuild ? hijackFor : 0;
     __imp__sub_82117FD8(ctx, base);
     gFriendRequest = 0;
+    // A friend's car still waiting to load after 20 s and 60 s: log what it waits on once each (into the
+    // play log), to find out why loads are sometimes slow (see docs/HANDOFF.md).
+    if (mine && ctx.r3.u32 && !reqTraceOn())
+    {
+        static std::map<uint32_t, std::chrono::steady_clock::time_point> firstSeen;
+        static std::map<uint32_t, int> told;
+        uint32_t car = ctx.r3.u32;
+        auto& first = firstSeen[car];
+        if (first == std::chrono::steady_clock::time_point{}) first = now;
+        int& n = told[car];
+        auto waited = now - first;
+        if ((n == 0 && waited > std::chrono::seconds(20)) || (n == 1 && waited > std::chrono::seconds(60)))
+        {
+            n++;
+            uint32_t o = nfsc::guest::load32(car + 84), child = o ? nfsc::guest::load32(o + 64) : 0;
+            std::string w;
+            for (int i = 0; child && i < 16; i++)
+            {
+                char b[12];
+                std::snprintf(b, sizeof b, " %08X", nfsc::guest::load32(child + i * 4));
+                w += b;
+            }
+            nfsc::log("netplay: player %08X's car %08X still loading after %.0f s: +84 %08X child %08X (vt %08X):%s", hijackFor, car,
+                      std::chrono::duration<double>(waited).count(), o, child, child ? nfsc::guest::load32(child) : 0, w.c_str());
+        }
+    }
     if (mine && ctx.r3.u32 && reqTraceOn())
     {
         // What makes the car busy (sub_8247EFC8, its virtual +112): the object at +84 isn't done (its virtual
