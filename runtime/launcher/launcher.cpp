@@ -282,7 +282,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
     std::wstring cmd = L"\"" + game.wstring() + L"\" \"" + (gameDir / "default.xex").wstring() + L"\"";
     PROCESS_INFORMATION pi{};
     logLine("starting the game");
-    if (!CreateProcessW(game.c_str(), cmd.data(), nullptr, nullptr, TRUE, 0, nullptr, root.c_str(), &si, &pi))
+    // No console window: the game's messages go to the log.
+    if (!CreateProcessW(game.c_str(), cmd.data(), nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, root.c_str(), &si, &pi))
     {
         message(L"The game didn't start (" + std::to_wstring(GetLastError()) + L").");
         return 1;

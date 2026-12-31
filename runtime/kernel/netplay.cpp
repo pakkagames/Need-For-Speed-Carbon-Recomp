@@ -511,6 +511,27 @@ namespace nfsc::netplay
             return out.sin_port != 0;
         }
 
+        void setJoinCode(const std::string& code);
+        std::string gHostProblem;  // shown instead of a join code when the host can't be reached directly (gStatusLock)
+
+        // The router's internet address (host byte order) -> the join code; a private or shared address
+        // (another router or the provider's in front of this one) can't be reached from outside.
+        void hostAddress(uint32_t ip, uint16_t port)
+        {
+            char text[32];
+            std::snprintf(text, sizeof text, "%u.%u.%u.%u", ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255);
+            bool privateIp = (ip >> 24) == 10 || (ip >> 20) == 0xAC1 || (ip >> 16) == 0xC0A8 || (ip >> 22) == (100u << 2 | 1) || ip == 0;
+            nfsc::log("netplay: the router's internet address is %s%s", text, privateIp ? " (private: not reachable from outside)" : "");
+            if (gUseRelay) return;
+            if (privateIp)
+            {
+                std::lock_guard l(gStatusLock);
+                gHostProblem = "Hosting  -  no join code: your router is behind another network";
+                return;
+            }
+            setJoinCode(ipCode(ip, port));
+        }
+
         void setJoinCode(const std::string& code)
         {
             {
@@ -867,11 +888,14 @@ namespace nfsc::netplay
                         std::string r2 = httpRequest(host, hport, "POST " + control + " HTTP/1.0\r\nHost: " + hostPort +
                             "\r\nContent-Type: text/xml; charset=\"utf-8\"\r\nSOAPAction: \"" + service + "#GetExternalIPAddress\"\r\nContent-Length: " +
                             std::to_string(std::strlen(b2)) + "\r\n\r\n" + b2);
-                        size_t i0 = r2.find("<NewExternalIPAddress>"), i1 = r2.find("</NewExternalIPAddress>");
+                        const char* tag = "<NewExternalIPAddress>";
+                        size_t i0 = r2.find(tag), i1 = r2.find("</NewExternalIPAddress>");
                         in_addr a{};
-                        if (!gUseRelay && i0 != std::string::npos && i1 != std::string::npos &&
-                            inet_pton(AF_INET, r2.substr(i0 + 21, i1 - i0 - 21).c_str(), &a) == 1)
-                            setJoinCode(ipCode(ntohl(a.s_addr), port));
+                        if (i0 != std::string::npos && i1 != std::string::npos && i1 > i0 &&
+                            inet_pton(AF_INET, r2.substr(i0 + std::strlen(tag), i1 - i0 - std::strlen(tag)).c_str(), &a) == 1)
+                            hostAddress(ntohl(a.s_addr), port);
+                        else
+                            nfsc::log("netplay: UPnP: the router didn't say its internet address (%s)", r2.substr(0, r2.find("\r\n")).c_str());
                         return true;
                     }
                     nfsc::log("netplay: UPnP: the router refused the port (%s)", reply.substr(0, reply.find("\r\n")).c_str());
@@ -937,7 +961,7 @@ namespace nfsc::netplay
                     char ip[64] = {};
                     std::wcstombs(ip, ext, sizeof ip - 1);
                     in_addr a{};
-                    if (!gUseRelay && inet_pton(AF_INET, ip, &a) == 1) setJoinCode(ipCode(ntohl(a.s_addr), port));
+                    if (inet_pton(AF_INET, ip, &a) == 1) hostAddress(ntohl(a.s_addr), port);
                     SysFreeString(ext);
                 }
                 map->Release();
@@ -1797,6 +1821,7 @@ namespace nfsc::netplay
         bool contact = gLastAny != std::chrono::steady_clock::time_point{};
         if (contact) return {};
         if (!gJoinCode.empty()) return "Hosting  -  join code: " + gJoinCode;
+        if (!gHostProblem.empty()) return gHostProblem;
         return gLearnPeer ? "Hosting  -  waiting for friends" : "Looking for the host...";
     }
     // For the name tags (render/name_tags.cpp): where each friend's car is (world, z up) and their name.

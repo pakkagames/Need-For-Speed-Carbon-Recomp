@@ -110,6 +110,13 @@ namespace nfsc::render::window
         LRESULT CALLBACK childProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         {
             if (msg == WM_ERASEBKGND) return 1;
+            // Closing the window quits the game (nothing else would end the process).
+            if (msg == WM_CLOSE)
+            {
+                std::fprintf(stderr, "[nfsc] window closed: quitting\n");
+                std::fflush(stderr);
+                ExitProcess(0);
+            }
             if (msg == WM_PAINT) { PAINTSTRUCT ps; BeginPaint(hwnd, &ps); EndPaint(hwnd, &ps); return 0; }
             // Clicks and keys belong to the main window.
             if (msg == WM_NCHITTEST) return HTTRANSPARENT;
