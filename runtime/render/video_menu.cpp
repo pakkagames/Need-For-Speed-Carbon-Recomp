@@ -215,8 +215,10 @@ namespace nfsc::videomenu
         bool on = wrong * 100 < total * 6;
         if (on != gOnVideoPage.load()) log("video menu: game's Video page %s", on ? "shown" : "left");
         gOnVideoPage = on;
-        bool perf = titleMismatch(kPerformanceTitle, int(sizeof(kPerformanceTitle) / sizeof(kPerformanceTitle[0])), kPerfX,
-                                  kPerfY, rgba, width, height, stride) < 0.06;
+        // Shown as soon as the title is mostly there (it fades in), left only once it is clearly gone.
+        double perfWrong = titleMismatch(kPerformanceTitle, int(sizeof(kPerformanceTitle) / sizeof(kPerformanceTitle[0])),
+                                         kPerfX, kPerfY, rgba, width, height, stride);
+        bool perf = gOnPerformancePage.load() ? perfWrong < 0.2 : perfWrong < 0.12;
         if (perf != gOnPerformancePage.load()) log("tuning page: game's Performance page %s", perf ? "shown" : "left");
         gOnPerformancePage = perf;
     }

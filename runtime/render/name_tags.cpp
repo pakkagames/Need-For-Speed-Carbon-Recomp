@@ -156,7 +156,7 @@ namespace nfsc::render::nametags
                     HFONT label = CreateFontW(-textPx, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                                               CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Bahnschrift SemiCondensed");
                     std::wstring a(action.begin(), action.end()), l(1, wchar_t(letter));
-                    const int textX = ccx + int(ro + 6 * s), textUp = int(1.3 * s);
+                    const int textX = ccx + int(ro + 6 * s), textUp = int(2.8 * s);
                     SetBkMode(mem, TRANSPARENT);
                     SetTextColor(mem, RGB(255, 255, 255));
                     // The letter's coverage (then the action's), drawn white on black into the bitmap.
@@ -176,15 +176,16 @@ namespace nfsc::render::nametags
                     GdiFlush();
                     for (int i = 0; i < W * H; i++) outline[size_t(i)] = uint8_t(bits[i] & 0xFF);
                     // The strip: from just left of the ring to past the text, soft ends, about 30 high.
-                    const double x0 = ccx - ro - 4.7 * s, x1 = std::min<double>(W - 2, textX + ext.cx + 12 * s);
-                    const double y0 = ccy - 16.3 * s, y1 = ccy + 14.3 * s, fadeL = 3 * s, fadeR = 6 * s;
+                    const double x0 = ccx - ro - 7.7 * s, x1 = std::min<double>(W - 2, textX + ext.cx + 12 * s);
+                    const double y0 = ccy - 16.3 * s, y1 = ccy + 14.3 * s, fadeL = 2 * s, fadeR = 6 * s;
                     for (int y = 0; y < H; y++)
                         for (int x = 0; x < W; x++)
                         {
                             double px = x + 0.5, py = y + 0.5;
                             double sx = std::clamp(std::min((px - x0) / fadeL, (x1 - px) / fadeR), 0.0, 1.0);
                             double sy = std::clamp(std::min(py - y0, y1 - py) + 0.5, 0.0, 1.0);
-                            double stripA = 0.72 * sx * sy;
+                            // Darker at the top, like the game's bar.
+                            double stripA = (0.80 - 0.18 * std::clamp((py - y0) / (y1 - y0), 0.0, 1.0)) * sx * sy;
                             double d = std::hypot(px - ccx - 0.5, py - ccy - 0.5);
                             double ring = std::clamp(th / 2 - std::fabs(d - (ro - th / 2)) + 0.5, 0.0, 1.0);
                             size_t i = size_t(y) * W + x;
@@ -193,7 +194,7 @@ namespace nfsc::render::nametags
                             double fa = white + grey * (1 - white);
                             double fc = 255 * white + 180 * grey * (1 - white);
                             double alpha = fa + stripA * (1 - fa);
-                            double cr = fc + 8 * stripA * (1 - fa), cb = fc + 16 * stripA * (1 - fa);
+                            double cr = fc + 6 * stripA * (1 - fa), cb = fc + 12 * stripA * (1 - fa);
                             bits[i] = (uint32_t(alpha * 255 + 0.5) << 24) | (uint32_t(cr + 0.5) << 16) | (uint32_t(cr + 0.5) << 8) |
                                       uint32_t(cb + 0.5);
                         }
@@ -201,7 +202,7 @@ namespace nfsc::render::nametags
                     DeleteObject(label);
                 }
                 left = cx - ccx;
-                topY = cy - H / 2 - int(1.3 * s);
+                topY = cy - H / 2 - int(2.3 * s);
                 POINT at{ left, topY };
                 SIZE size{ W, H };
                 POINT src{ 0, 0 };

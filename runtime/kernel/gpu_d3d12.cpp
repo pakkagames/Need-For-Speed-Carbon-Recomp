@@ -206,6 +206,12 @@ namespace nfsc::gpu::d3d12
         xe::nfsc_stats::readback_auto = std::string(mode) == "auto";
         xe::gpu::SetReadbackResolveMode(xe::nfsc_stats::readback_auto ? "none" : mode);
         log("d3d12: resolve readback %s", mode);
+        // NFSC_OCCLUSION_QUERY=fake|fast|fast-alt|strict: Xenia's occlusion query mode (default fast).
+        if (const char* zpd = std::getenv("NFSC_OCCLUSION_QUERY"); zpd && *zpd)
+        {
+            xe::gpu::SetZPDMode(zpd);
+            log("d3d12: occlusion queries %s", zpd);
+        }
         gMemory = std::make_unique<xe::Memory>(guest::base(), std::getenv("NFSC_GPU_PROTECTED_VIEW") ? nullptr : nfsc::HostPhysicalView());
         gProcessor = std::make_unique<xe::cpu::Processor>(gMemory.get());
         gKernel = std::make_unique<xe::kernel::KernelState>(gMemory.get(), onInterrupt, nullptr);
