@@ -646,3 +646,7 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
   car is on the road (realShown) or traffic takes it back. Test: the host (driving) got a stand-in at once
   and switched to the real car 80 s later; the parked copy had no traffic on the road near it, so no
   stand-in, and its real car still took 120 s. Friend-car requests while it loads: once a second.
+- 2026-12-31 run (fresh watcher start): the friend's own car was placed 3.0 s after contact (stand-in at
+  2.8 s). At 1.1 s car+84 = B6011D50, its +64 child B602B450 (vt 820ADB04, +8 fn 8259DE50; words +36 = 1,
+  +40 = 3, +44 = 01000002). So the wait varies from ~3 s to ~120 s; a slow run's child words are needed
+  to see what it waits on (NFSC_REQ_TRACE=1 logs them every 5 s).
