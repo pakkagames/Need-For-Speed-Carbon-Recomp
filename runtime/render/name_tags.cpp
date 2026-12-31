@@ -138,55 +138,70 @@ namespace nfsc::render::nametags
                 return true;
             }
 
-            // A button prompt like the game's: a white ring with the letter in it, then the action, with a soft
-            // shadow; the ring's centre at screen point (cx, cy). s = picture height / 720.
+            // A button prompt like the game's button bar: a dark strip (the game's bar carried on), a thick white
+            // ring with the letter in it, then the action in light grey; the ring's centre at screen point
+            // (cx, cy). s = picture height / 720. Sizes from the game's own prompts at 1080p.
             void showPrompt(char letter, const std::string& action, double s, int cx, int cy)
             {
                 std::string key = std::string(1, letter) + action + std::to_string(int(s * 100));
-                const int ro = int(16 * s), pad = int(4 * s) + 2;
+                const double ro = 16.3 * s, th = 2.7 * s;  // ring: outer radius, thickness
+                const int pad = int(7 * s) + 2;
+                const int ccx = pad + int(ro), ccy = H / 2;
                 if (drawn != key)
                 {
                     drawn = key;
-                    int glyphPx = std::max(10, int(20 * s)), textPx = std::max(10, int(21 * s));
+                    int glyphPx = std::max(10, int(19 * s)), textPx = std::max(10, int(20 * s));
                     HFONT glyph = CreateFontW(-glyphPx, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
                                               CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Bahnschrift");
-                    HFONT label = CreateFontW(-textPx, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
-                                              CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Bahnschrift");
+                    HFONT label = CreateFontW(-textPx, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                                              CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Bahnschrift SemiCondensed");
                     std::wstring a(action.begin(), action.end()), l(1, wchar_t(letter));
-                    int ccx = pad + ro, ccy = H / 2;
-                    auto paint = [&](int dx, int dy) {
-                        std::memset(bits, 0, size_t(W) * H * 4);
-                        SetBkMode(mem, TRANSPARENT);
-                        SetTextColor(mem, RGB(255, 255, 255));
-                        HPEN pen = CreatePen(PS_SOLID, std::max(1, int(2 * s)), RGB(255, 255, 255));
-                        HGDIOBJ oldPen = SelectObject(mem, pen), oldBrush = SelectObject(mem, GetStockObject(NULL_BRUSH));
-                        Ellipse(mem, ccx - ro + dx, ccy - ro + dy, ccx + ro + dx, ccy + ro + dy);
-                        SelectObject(mem, oldPen);
-                        SelectObject(mem, oldBrush);
-                        DeleteObject(pen);
-                        SelectObject(mem, glyph);
-                        RECT g{ ccx - ro + dx, ccy - ro + dy, ccx + ro + dx, ccy + ro + dy };
-                        DrawTextW(mem, l.c_str(), 1, &g, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-                        SelectObject(mem, label);
-                        RECT t{ ccx + ro + int(8 * s) + dx, dy, W, H + dy };
-                        DrawTextW(mem, a.c_str(), int(a.size()), &t, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
-                        GdiFlush();
-                    };
-                    int off = std::max(1, int(1.5 * s));
-                    paint(off, off);
-                    for (int i = 0; i < W * H; i++) outline[i] = uint8_t(bits[i] & 0xFF);
-                    paint(0, 0);
-                    for (int i = 0; i < W * H; i++)
-                    {
-                        uint32_t t = bits[i] & 0xFF, o = outline[i] * 2 / 3;
-                        uint32_t a2 = std::max(t, o);
-                        bits[i] = (a2 << 24) | (t << 16) | (t << 8) | t;  // white over a dark shadow, premultiplied
-                    }
+                    const int textX = ccx + int(ro + 6 * s), textUp = int(1.3 * s);
+                    SetBkMode(mem, TRANSPARENT);
+                    SetTextColor(mem, RGB(255, 255, 255));
+                    // The letter's coverage (then the action's), drawn white on black into the bitmap.
+                    std::memset(bits, 0, size_t(W) * H * 4);
+                    SelectObject(mem, glyph);
+                    RECT g{ ccx - int(ro), ccy - int(ro), ccx + int(ro) + 1, ccy + int(ro) + 1 };
+                    DrawTextW(mem, l.c_str(), 1, &g, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                    GdiFlush();
+                    std::vector<uint8_t> letterCov(size_t(W) * H);
+                    for (int i = 0; i < W * H; i++) letterCov[size_t(i)] = uint8_t(bits[i] & 0xFF);
+                    std::memset(bits, 0, size_t(W) * H * 4);
+                    SelectObject(mem, label);
+                    SIZE ext{};
+                    GetTextExtentPoint32W(mem, a.c_str(), int(a.size()), &ext);
+                    RECT t{ textX, -textUp, W, H - textUp };
+                    DrawTextW(mem, a.c_str(), int(a.size()), &t, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                    GdiFlush();
+                    for (int i = 0; i < W * H; i++) outline[size_t(i)] = uint8_t(bits[i] & 0xFF);
+                    // The strip: from just left of the ring to past the text, soft ends, about 30 high.
+                    const double x0 = ccx - ro - 4.7 * s, x1 = std::min<double>(W - 2, textX + ext.cx + 12 * s);
+                    const double y0 = ccy - 16.3 * s, y1 = ccy + 14.3 * s, fadeL = 3 * s, fadeR = 6 * s;
+                    for (int y = 0; y < H; y++)
+                        for (int x = 0; x < W; x++)
+                        {
+                            double px = x + 0.5, py = y + 0.5;
+                            double sx = std::clamp(std::min((px - x0) / fadeL, (x1 - px) / fadeR), 0.0, 1.0);
+                            double sy = std::clamp(std::min(py - y0, y1 - py) + 0.5, 0.0, 1.0);
+                            double stripA = 0.72 * sx * sy;
+                            double d = std::hypot(px - ccx - 0.5, py - ccy - 0.5);
+                            double ring = std::clamp(th / 2 - std::fabs(d - (ro - th / 2)) + 0.5, 0.0, 1.0);
+                            size_t i = size_t(y) * W + x;
+                            double white = std::max(ring, letterCov[i] / 255.0), grey = outline[i] / 255.0;
+                            // White ring and letter over light grey text over the strip (premultiplied).
+                            double fa = white + grey * (1 - white);
+                            double fc = 255 * white + 180 * grey * (1 - white);
+                            double alpha = fa + stripA * (1 - fa);
+                            double cr = fc + 8 * stripA * (1 - fa), cb = fc + 16 * stripA * (1 - fa);
+                            bits[i] = (uint32_t(alpha * 255 + 0.5) << 24) | (uint32_t(cr + 0.5) << 16) | (uint32_t(cr + 0.5) << 8) |
+                                      uint32_t(cb + 0.5);
+                        }
                     DeleteObject(glyph);
                     DeleteObject(label);
                 }
-                left = cx - pad - ro;
-                topY = cy - H / 2;
+                left = cx - ccx;
+                topY = cy - H / 2 - int(1.3 * s);
                 POINT at{ left, topY };
                 SIZE size{ W, H };
                 POINT src{ 0, 0 };

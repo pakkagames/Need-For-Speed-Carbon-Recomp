@@ -8,6 +8,7 @@
  */
 
 #include "xenia/gpu/shared_memory.h"
+#include "xenia/nfsc_stats.h"
 
 #include "xenia/base/assert.h"
 #include "xenia/base/bit_range.h"
@@ -589,6 +590,13 @@ std::pair<uint32_t, uint32_t> SharedMemory::MemoryInvalidationCallback(
     }
     if (i == block_last && (page_last & 63) != 63) {
       invalidate_bits &= (uint64_t(1) << ((page_last & 63) + 1)) - 1;
+    }
+    // nfsc: a CPU write over GPU-written data (see nfsc_stats::readback_auto).
+    if (uint64_t over_gpu =
+            system_page_flags_valid_and_gpu_written_[i] & invalidate_bits) {
+      nfsc_stats::conflict_page_log2 = page_size_log2_;
+      nfsc_stats::MarkConflict(i, over_gpu);
+      nfsc_stats::cpu_over_gpu_pages += xe::bit_count(over_gpu);
     }
     system_page_flags_valid_[i] &= ~invalidate_bits;
     system_page_flags_valid_and_gpu_written_[i] &= ~invalidate_bits;

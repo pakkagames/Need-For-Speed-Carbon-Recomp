@@ -3780,7 +3780,8 @@ bool D3D12CommandProcessor::IssueCopy() {
     return false;
   }
   ReadbackResolveMode readback_mode = GetReadbackResolveMode();
-  if (readback_mode == ReadbackResolveMode::kDisabled) {
+  if (readback_mode == ReadbackResolveMode::kDisabled &&
+      !nfsc_stats::readback_auto) {
     uint32_t written_address, written_length;
     return render_target_cache_->Resolve(*memory_, *shared_memory_,
                                          *texture_cache_, written_address,
@@ -3800,6 +3801,12 @@ bool D3D12CommandProcessor::IssueCopy_ReadbackResolvePath() {
     return false;
   }
   if (!written_length) {
+    return true;
+  }
+  // nfsc: "auto" reads back only resolves into memory the CPU has written
+  // over GPU-written data before.
+  if (nfsc_stats::readback_auto &&
+      !nfsc_stats::AnyConflict(written_address, written_length)) {
     return true;
   }
 
@@ -3901,7 +3908,12 @@ bool D3D12CommandProcessor::IssueCopy_ReadbackResolvePath() {
 
   uint64_t resolve_key =
       MakeReadbackResolveKey(written_address, written_length);
-  ReadbackResolveMode readback_mode = GetReadbackResolveMode();
+  ReadbackResolveMode readback_mode = nfsc_stats::readback_auto
+                                          ? ReadbackResolveMode::kFull
+                                          : GetReadbackResolveMode();
+  if (nfsc_stats::readback_auto) {
+    ++nfsc_stats::auto_readbacks;
+  }
   // A faulting thread may be copying a watched resolve from these buffers.
   auto global_lock = global_critical_region::Acquire();
   ReadbackBuffer& rb = readback_buffers_[resolve_key];

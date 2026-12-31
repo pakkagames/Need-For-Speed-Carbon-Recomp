@@ -42,4 +42,31 @@ inline std::atomic<uint64_t> presented_frames{0};
 // Direct presentation's post-processing (the runtime's settings): FXAA 0 = off, 1 = FXAA, 2 = FXAA
 // extreme. The game's gamma ramp is always applied there, as Xenia's own presenter does.
 inline std::atomic<int> fxaa{0};
+// "auto" resolve readback (the runtime's default): Xenia's "none", except for resolves into memory where
+// the CPU has written over GPU-written data. Such a write makes Xenia upload that page again from guest
+// memory, which (with no readback) still holds an old picture: patches of a stale frame flash in the
+// texture (the pause-menu background). Those destinations then go through "full" (copied to guest memory
+// when the CPU touches them). Pages are counted in shared-memory pages (conflict_page_log2).
+inline std::atomic<bool> readback_auto{false};
+inline std::atomic<uint64_t> cpu_over_gpu_pages{0}, auto_readbacks{0};
+inline std::atomic<uint32_t> conflict_page_log2{12};
+inline std::atomic<uint64_t> conflict_pages[((512u << 20) >> 12) / 64];
+inline void MarkConflict(uint32_t block, uint64_t bits) {
+  if (block < sizeof(conflict_pages) / sizeof(conflict_pages[0])) conflict_pages[block] |= bits;
+}
+inline bool AnyConflict(uint32_t address, uint32_t length) {
+  if (!length) return false;
+  uint32_t log2 = conflict_page_log2, first = address >> log2, last = (address + length - 1) >> log2;
+  for (uint32_t page = first; page <= last; page++) {
+    uint32_t block = page >> 6;
+    if (block >= sizeof(conflict_pages) / sizeof(conflict_pages[0])) return false;
+    if (!(page & 63) && last - page >= 63) {
+      if (conflict_pages[block]) return true;
+      page += 63;
+      continue;
+    }
+    if (conflict_pages[block] & (uint64_t(1) << (page & 63))) return true;
+  }
+  return false;
+}
 }  // namespace xe::nfsc_stats

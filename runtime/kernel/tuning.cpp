@@ -632,7 +632,7 @@ PPC_FUNC(sub_82192B60)
     static int recordsLogged = 0;
     if (netTrace && whose && found && recordsLogged++ < 20)
         nfsc::log("netplay: car record %08X -> %08X for the %s", key, found, whose);
-    if (!found || !key || lr < 0x8249C000 || lr >= 0x8249E000) return;
+    if (!found || !key) return;
     static const bool off = [] { const char* e = std::getenv("NFSC_TUNING_OFF"); return e && *e == '1'; }();
     if (off) return;
     using namespace nfsc;
@@ -646,6 +646,27 @@ PPC_FUNC(sub_82192B60)
     Cls kind = Cls::None;
     for (auto& k : kinds) if (k.key == cls) kind = k.kind;
     if (kind == Cls::None) return;
+    if (lr < 0x8249C000 || lr >= 0x8249E000)
+    {
+        // Part lookups from other code (a career load, leaving the safe house): logged, a few per burst,
+        // to find where those cars are made (the tuning only goes to cars made through 8249C000..E000).
+        static std::mutex otherLock;
+        static auto otherLast = std::chrono::steady_clock::time_point{};
+        static int burst = 0, total = 0;
+        std::lock_guard ol(otherLock);
+        auto t = std::chrono::steady_clock::now();
+        if (t - otherLast > std::chrono::seconds(5)) burst = 0;
+        otherLast = t;
+        if (burst < 12 && total < 300)
+        {
+            burst++;
+            total++;
+            guest::setBase(base);
+            log("tuning lookup (other path): %s key %08X -> %08X from %08X; stack %s", clsName(kind), key, found, lr,
+                guest::Backtrace(ctx.r1.u32, 14).c_str());
+        }
+        return;
+    }
 
     guest::setBase(base);
     std::lock_guard l(gLock);
@@ -680,6 +701,13 @@ PPC_FUNC(sub_82192B60)
     }
     loading = false;
     bool player = seen.insert(chain).second;
+    static int madeLogged = 0;
+    if (!verbose && player && madeLogged < 60)
+    {
+        madeLogged++;
+        log("tuning lookup (making): %s key %08X -> %08X from %08X %08X", clsName(kind), key, found,
+            chain.size() > 1 ? chain[1] : 0, chain.back());
+    }
     if (verbose && logged++ < 600)
         log("tuning lookup: class %08X key %08X -> %08X from %08X %08X %08X (%s%s)", cls, key, found,
             chain.size() > 1 ? chain[1] : 0, chain.size() > 2 ? chain[2] : 0, chain.back(), "making", player ? ", player" : "");

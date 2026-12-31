@@ -198,9 +198,13 @@ namespace nfsc::gpu::d3d12
         // resolve while the game spun on its fence (free roam about 45 fps with full, 55 with none;
         // menus, races, HUD, mirror and pause blur look the same). NFSC_READBACK_RESOLVE=full or fast
         // brings it back; NFSC_GUEST_FRONTBUFFER (frames shown from guest memory) needs full.
+        // Default "auto": "none", except for resolves into memory the CPU has written over GPU-written
+        // data (Xenia then uploads that memory again from the CPU's old copy: patches of a stale frame
+        // flashed in the pause-menu background). Those go through "full" (see nfsc_stats.h).
         const char* readback = std::getenv("NFSC_READBACK_RESOLVE");
-        const char* mode = readback && *readback ? readback : (std::getenv("NFSC_GUEST_FRONTBUFFER") ? "full" : "none");
-        xe::gpu::SetReadbackResolveMode(mode);
+        const char* mode = readback && *readback ? readback : (std::getenv("NFSC_GUEST_FRONTBUFFER") ? "full" : "auto");
+        xe::nfsc_stats::readback_auto = std::string(mode) == "auto";
+        xe::gpu::SetReadbackResolveMode(xe::nfsc_stats::readback_auto ? "none" : mode);
         log("d3d12: resolve readback %s", mode);
         gMemory = std::make_unique<xe::Memory>(guest::base(), std::getenv("NFSC_GPU_PROTECTED_VIEW") ? nullptr : nfsc::HostPhysicalView());
         gProcessor = std::make_unique<xe::cpu::Processor>(gMemory.get());
@@ -275,6 +279,9 @@ namespace nfsc::gpu::d3d12
             (unsigned long long)st::upload_pages.load(), double(st::upload_page_bytes) / 1048576.0,
             double(st::readback_bytes) / 1048576.0, (unsigned long long)st::texture_count.load(),
             double(st::texture_bytes) / 1048576.0);
+        if (st::cpu_over_gpu_pages || st::auto_readbacks)
+            log("d3d12: CPU writes over GPU-written pages %llu, auto readbacks %llu",
+                (unsigned long long)st::cpu_over_gpu_pages.load(), (unsigned long long)st::auto_readbacks.load());
         // HeapSummary and HeapWalk lock the process heap: every thread that allocates waits for them
         // (a walk of a large heap froze the race for 0.3-2 s every report). Only with NFSC_HEAP_REPORT=1.
         static const bool heapReport = [] { const char* e = std::getenv("NFSC_HEAP_REPORT"); return e && *e == '1'; }();
