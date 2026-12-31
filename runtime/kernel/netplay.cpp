@@ -2104,7 +2104,7 @@ PPC_FUNC(sub_82117FD8)
     gFriendRequest = mine && mayBuild ? hijackFor : 0;
     __imp__sub_82117FD8(ctx, base);
     gFriendRequest = 0;
-    if (mine && !mayBuild && ctx.r3.u32 && reqTraceOn())
+    if (mine && ctx.r3.u32 && reqTraceOn())
     {
         // What makes the car busy (sub_8247EFC8, its virtual +112): the object at +84 isn't done (its virtual
         // +8). Calling that changed the game's behaviour, so only read it: every 5 s while the car waits, the
@@ -2114,17 +2114,24 @@ PPC_FUNC(sub_82117FD8)
         {
             lastBusy = now;
             uint32_t car = ctx.r3.u32, o = nfsc::guest::load32(car + 84);
+            // sub_824C81E8 (o's +8): done when o+64 holds a child whose byte +12 is 0 and whose virtual +8 says 1.
+            auto words = [](uint32_t at, int n) {
+                std::string w;
+                for (int i = 0; i < n; i++)
+                {
+                    char b[12];
+                    std::snprintf(b, sizeof b, " %08X", nfsc::guest::load32(at + i * 4));
+                    w += b;
+                }
+                return w;
+            };
             if (o)
             {
-                std::string words;
-                for (int i = 0; i < 16; i++)
-                {
-                    char w[12];
-                    std::snprintf(w, sizeof w, " %08X", nfsc::guest::load32(o + i * 4));
-                    words += w;
-                }
-                nfsc::log("req-trace: %.1f s: car %08X +84 %08X (+8 fn %08X):%s", secs(), car, o,
-                          nfsc::guest::load32(nfsc::guest::load32(o) + 8), words.c_str());
+                uint32_t child = nfsc::guest::load32(o + 64);
+                nfsc::log("req-trace: %.1f s: car %08X +84 %08X:%s | child %08X", secs(), car, o, words(o + 40, 8).c_str(), child);
+                if (child)
+                    nfsc::log("req-trace: %.1f s:   child %08X (vt %08X, +8 fn %08X):%s", secs(), child, nfsc::guest::load32(child),
+                              nfsc::guest::load32(nfsc::guest::load32(child) + 8), words(child, 16).c_str());
             }
         }
         // What sub_82117CF8 asks the car next (its virtual functions at +112, +20, +192).
