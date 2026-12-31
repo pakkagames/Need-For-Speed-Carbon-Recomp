@@ -5,6 +5,7 @@
 // (default 82C6D5E0, one of several copies the game keeps; view space is x right, y down, z forward) and a
 // vertical field of view of tan(half) = NFSC_TAG_TANY (default 0.58, about 60 degrees, fitted to the friend car in test screenshots).
 #include "name_tags.h"
+#include "video_menu.h"
 #include "window.h"
 #include "../kernel/guest.h"
 #include "../log.h"
@@ -137,6 +138,63 @@ namespace nfsc::render::nametags
                 return true;
             }
 
+            // A button prompt like the game's: a white ring with the letter in it, then the action, with a soft
+            // shadow; the ring's centre at screen point (cx, cy). s = picture height / 720.
+            void showPrompt(char letter, const std::string& action, double s, int cx, int cy)
+            {
+                std::string key = std::string(1, letter) + action + std::to_string(int(s * 100));
+                const int ro = int(16 * s), pad = int(4 * s) + 2;
+                if (drawn != key)
+                {
+                    drawn = key;
+                    int glyphPx = std::max(10, int(20 * s)), textPx = std::max(10, int(21 * s));
+                    HFONT glyph = CreateFontW(-glyphPx, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                                              CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Bahnschrift");
+                    HFONT label = CreateFontW(-textPx, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                                              CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, L"Bahnschrift");
+                    std::wstring a(action.begin(), action.end()), l(1, wchar_t(letter));
+                    int ccx = pad + ro, ccy = H / 2;
+                    auto paint = [&](int dx, int dy) {
+                        std::memset(bits, 0, size_t(W) * H * 4);
+                        SetBkMode(mem, TRANSPARENT);
+                        SetTextColor(mem, RGB(255, 255, 255));
+                        HPEN pen = CreatePen(PS_SOLID, std::max(1, int(2 * s)), RGB(255, 255, 255));
+                        HGDIOBJ oldPen = SelectObject(mem, pen), oldBrush = SelectObject(mem, GetStockObject(NULL_BRUSH));
+                        Ellipse(mem, ccx - ro + dx, ccy - ro + dy, ccx + ro + dx, ccy + ro + dy);
+                        SelectObject(mem, oldPen);
+                        SelectObject(mem, oldBrush);
+                        DeleteObject(pen);
+                        SelectObject(mem, glyph);
+                        RECT g{ ccx - ro + dx, ccy - ro + dy, ccx + ro + dx, ccy + ro + dy };
+                        DrawTextW(mem, l.c_str(), 1, &g, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                        SelectObject(mem, label);
+                        RECT t{ ccx + ro + int(8 * s) + dx, dy, W, H + dy };
+                        DrawTextW(mem, a.c_str(), int(a.size()), &t, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                        GdiFlush();
+                    };
+                    int off = std::max(1, int(1.5 * s));
+                    paint(off, off);
+                    for (int i = 0; i < W * H; i++) outline[i] = uint8_t(bits[i] & 0xFF);
+                    paint(0, 0);
+                    for (int i = 0; i < W * H; i++)
+                    {
+                        uint32_t t = bits[i] & 0xFF, o = outline[i] * 2 / 3;
+                        uint32_t a2 = std::max(t, o);
+                        bits[i] = (a2 << 24) | (t << 16) | (t << 8) | t;  // white over a dark shadow, premultiplied
+                    }
+                    DeleteObject(glyph);
+                    DeleteObject(label);
+                }
+                left = cx - pad - ro;
+                topY = cy - H / 2;
+                POINT at{ left, topY };
+                SIZE size{ W, H };
+                POINT src{ 0, 0 };
+                BLENDFUNCTION blend{ AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+                UpdateLayeredWindow(wnd, nullptr, &at, &size, mem, &src, 0, &blend, ULW_ALPHA);
+                if (!shown) { ShowWindow(wnd, SW_SHOWNOACTIVATE); shown = true; }
+            }
+
             void hide()
             {
                 if (shown) { ShowWindow(wnd, SW_HIDE); shown = false; }
@@ -208,6 +266,8 @@ namespace nfsc::render::nametags
             RegisterClassW(&wc);
             Label status;
             bool statusOk = status.create(game, wc.lpszClassName);
+            Label promptLabel;
+            bool promptOk = promptLabel.create(game, wc.lpszClassName, 760, 140);
             constexpr int kTags = 7, TW = 480, TH = 72;
             Label tags[kTags];
             int tagCount = 0;
@@ -260,6 +320,22 @@ namespace nfsc::render::nametags
                         status.hide();
                     else
                         status.show(line, std::min(std::max(14, dh / 40), 40), origin.x + cw / 2, origin.y + dy + dh / 24);
+                }
+
+                // The "Y Tuning" / "X Advanced" prompt over the game's own Performance / Video page.
+                if (promptOk)
+                {
+                    char letter = 0;
+                    std::string action;
+                    float x720 = 0, y720 = 0;
+                    if (visible && dh > 0 && nfsc::videomenu::PromptWanted(letter, action, x720, y720))
+                    {
+                        double ps = dh / 720.0;
+                        int ox = dx + int((dw - 1280 * ps) / 2);
+                        promptLabel.showPrompt(letter, action, ps, origin.x + ox + int(x720 * ps), origin.y + dy + int(y720 * ps));
+                    }
+                    else
+                        promptLabel.hide();
                 }
 
                 // A name tag over each friend's car: "<name>  <distance> m", 1.6 m above the car.

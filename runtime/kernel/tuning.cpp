@@ -391,6 +391,30 @@ namespace nfsc::tuning
             }
             default: break;
             }
+            nfsc::log("tuning: applied the settings to the player's %s", clsName(cls));
+            // Which suspension geometry values the car data has (for camber / toe settings): logged once.
+            if (cls == Cls::Chassis || cls == Cls::Tires)
+            {
+                static bool told[2] = {};
+                bool& t = told[cls == Cls::Tires];
+                if (!t)
+                {
+                    t = true;
+                    static const char* names[] = { "CAMBER", "STATIC_CAMBER", "CAMBER_ANGLE", "FRONT_CAMBER", "REAR_CAMBER", "TOE",
+                        "TOE_IN", "TOE_ANGLE", "FRONT_TOE", "REAR_TOE", "CASTER", "ROLL_CENTER", "TRACK_WIDTH", "WHEEL_BASE",
+                        "TIRE_OFFSETS", "STEERING", "STEER_ANGLE", "MAX_STEER", "YAW_SPEED", "GRIP_SCALE", "TRAVEL",
+                        "SPRING_PROGRESSION", "SHOCK_DIGRESSION", "SHOCK_VALVING", "SHOCK_BLOWOUT", "SWAYBAR_STIFFNESS" };
+                    std::string found;
+                    for (const char* n : names)
+                    {
+                        uint32_t a = l.at(attribKey(n), 0);
+                        if (!a) continue;
+                        uint32_t b = l.at(attribKey(n), 1);
+                        found += std::string(" ") + n + "=" + fmt("%.3f", getf(a)) + (b ? "/" + fmt("%.3f", getf(b)) : std::string());
+                    }
+                    nfsc::log("tuning: %s values found:%s", clsName(cls), found.empty() ? " (none of the names tried)" : found.c_str());
+                }
+            }
         }
 
         // The player's private copies of part collections: header, entry table and layout (the values the

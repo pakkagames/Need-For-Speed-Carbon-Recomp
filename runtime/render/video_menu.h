@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <string>
 
 // The *VIDEO ADVANCED* page: graphics settings drawn over the game in the style of its own option pages
 // (EA TRAX and friends), opened with X (or F10) on the game's Options > Video page. Also the TUNING page
@@ -11,6 +12,11 @@ namespace nfsc::videomenu
     bool FilterPad(uint16_t& buttons, int16_t lx, int16_t ly, bool f10Down, bool f9Down = false);
 
     bool Visible();
+    // The one-line prompt to show over the game's own page ("Y Tuning" on Performance, "X Advanced" on
+    // Video), at (x720, y720) in 1280x720 units; drawn by render/name_tags.cpp. False when none.
+    bool PromptWanted(char& letter, std::string& action, float& x720, float& y720);
+    // Changes whenever the open page should be drawn again.
+    uint32_t Version();
     // Whether the game's own Options > Video page is on screen (then the "Advanced" prompt shows).
     void SetOnVideoPage(bool on);
     // Looks for the game's Video page title in a displayed frame (0xAABBGGRR) and sets OnVideoPage.

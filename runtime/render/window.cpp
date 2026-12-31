@@ -361,7 +361,19 @@ namespace nfsc::render::window
             gWidth = width; gHeight = height;
             gNewFrame = true;
         }
-        if (gWindow) InvalidateRect(gWindow, nullptr, FALSE);
+        // While one of our pages is open (drawn in software over the frame, which is slow at high resolutions),
+        // repaint only when the page changed or every 250 ms, not for every game frame.
+        bool repaint = true;
+        if (videomenu::Visible())
+        {
+            static uint32_t lastVersion = ~0u;
+            static auto lastPaint = std::chrono::steady_clock::time_point{};
+            auto t = std::chrono::steady_clock::now();
+            uint32_t v = videomenu::Version();
+            repaint = v != lastVersion || t - lastPaint > std::chrono::milliseconds(250);
+            if (repaint) { lastVersion = v; lastPaint = t; }
+        }
+        if (gWindow && repaint) InvalidateRect(gWindow, nullptr, FALSE);
     }
 
     void RequestCapture(const std::string& path)

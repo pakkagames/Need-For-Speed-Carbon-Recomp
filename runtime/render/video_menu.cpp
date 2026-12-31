@@ -222,12 +222,31 @@ namespace nfsc::videomenu
     }
     void SetOnVideoPage(bool on) { gOnVideoPage = on; }
     bool OnVideoPage() { return gOnVideoPage; }
-    bool WantsDraw() { return Visible() || gOnVideoPage || gOnPerformancePage; }
+    // Only the pages themselves go through the window's (slow, software) drawing; the one-line prompts on the
+    // game's Video and Performance pages are drawn over the game by render/name_tags.cpp (PromptWanted), so
+    // those pages keep the game's own fast presentation.
+    bool WantsDraw() { return Visible(); }
+    bool PromptWanted(char& letter, std::string& action, float& x720, float& y720)
+    {
+        if (Visible()) return false;
+        if (gOnPerformancePage) { letter = 'Y'; action = "Tuning"; x720 = 1064; y720 = 641; return true; }
+        if (gOnVideoPage) { letter = 'X'; action = "Advanced"; x720 = 628; y720 = 641; return true; }
+        return false;
+    }
+    // Changes each time the page should be drawn again (a key press, the page opening or closing).
+    std::atomic<uint32_t> gVersion{ 0 };
+    uint32_t Version() { return gVersion.load(); }
 
     namespace { void drawTuning(HDC dc, uint32_t* bits, int width, int height); }
 
     bool FilterPad(uint16_t& buttons, int16_t lx, int16_t ly, bool f10Down, bool f9Down)
     {
+        static uint16_t lastButtons = 0;
+        static bool lastF9 = false, lastF10 = false;
+        if (buttons != lastButtons || f9Down != lastF9 || f10Down != lastF10) gVersion++;
+        lastButtons = buttons;
+        lastF9 = f9Down;
+        lastF10 = f10Down;
         std::lock_guard l(gLock);
         bool f9 = f9Down && !gPrevF9;
         gPrevF9 = f9Down;
