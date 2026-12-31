@@ -349,8 +349,22 @@ namespace nfsc::tuning
                 }
                 uint32_t hf = pairAt(l, k.height, 0), hr = pairAt(l, k.height, 1);
                 if (hf) gStock[kHeightF] = gStock[kHeightR] = "Stock ride height: " + fmt("%.1f in", getf(hf)) + " front, " + fmt("%.1f in", getf(hr)) + " rear";
-                e.add(hf, gValues[kHeightF]);
-                e.add(hr, gValues[kHeightR]);
+                // Ride height: inches added to the stock value, never below 35% of it (a negative or near-zero
+                // height lifted the rear instead of lowering it). Logged so the values can be checked.
+                {
+                    uint32_t at1 = l.at(k.height, 1);
+                    float sf = hf ? getf(hf) : 0, sr = hr ? getf(hr) : 0;
+                    auto height = [&](uint32_t p, float stock, float off) {
+                        if (!p || !e.mine(p)) { e.add(p, 0); return; }
+                        float v = std::max(stock + off, stock * 0.35f);
+                        setf(p, v);
+                        ++e.done;
+                    };
+                    height(hf, sf, gValues[kHeightF]);
+                    height(hr, sr, gValues[kHeightR]);
+                    nfsc::log("tuning: ride height front %.2f -> %.2f (%08X), rear %.2f -> %.2f (%08X, %s)", sf,
+                              hf ? getf(hf) : 0.0f, hf, sr, hr ? getf(hr) : 0.0f, hr, at1 ? "own entry" : "next to the front");
+                }
                 uint32_t aero = l.at(k.aero, 0), drag = l.at(k.drag, 0), bias = l.at(k.bias, 0);
                 if (aero) gStock[kDownforce] = "Stock downforce: " + fmt("%.2f", getf(aero));
                 if (drag) gStock[kDrag] = "Stock drag: " + fmt("%.2f", getf(drag));

@@ -30,7 +30,7 @@ Note "tidying $Root"
 
 # 1. The new scripts (from the unpacked source).
 $Scripts = Join-Path $Root "nfsc-src\scripts"
-foreach ($f in "nfsc-build.ps1", "nfsc-build.bat", "nfsc-watch.ps1", "nfsc-watch.bat", "nfsc-play-30fps.bat", "nfsc-play-full-readback.bat", "nfsc-play-occlusion-fast.bat") {
+foreach ($f in "nfsc-build.ps1", "nfsc-build.bat", "nfsc-watch.ps1", "nfsc-watch.bat", "nfsc-play-30fps.bat", "nfsc-play-full-readback.bat", "nfsc-play-occlusion-strict.bat") {
     Copy-Item -LiteralPath (Join-Path $Scripts $f) -Destination (Join-Path $Dev $f) -Force
 }
 Copy-Item -LiteralPath (Join-Path $Scripts "Play Need for Speed Carbon.bat") -Destination (Join-Path $Root "Play Need for Speed Carbon.bat") -Force

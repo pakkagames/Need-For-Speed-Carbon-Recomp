@@ -206,13 +206,11 @@ namespace nfsc::gpu::d3d12
         xe::nfsc_stats::readback_auto = std::string(mode) == "auto";
         xe::gpu::SetReadbackResolveMode(xe::nfsc_stats::readback_auto ? "none" : mode);
         log("d3d12: resolve readback %s", mode);
-        // Occlusion queries (light and glow visibility) answered from the GPU's real counts ("strict"):
-        // Xenia's "fast" answers from a cache when the count isn't back yet, which can switch a light on and
-        // off between frames. Free roam ran at the same fps with strict (59.5-59.8). NFSC_OCCLUSION_QUERY=
-        // fake|fast|fast-alt|strict chooses another.
+        // Occlusion queries: Xenia's "fast" (the user saw less flicker on the safe-house garage doors with it
+        // than with "strict"). NFSC_OCCLUSION_QUERY=fake|fast|fast-alt|strict chooses another.
         {
             const char* zpd = std::getenv("NFSC_OCCLUSION_QUERY");
-            const char* zpdMode = zpd && *zpd ? zpd : "strict";
+            const char* zpdMode = zpd && *zpd ? zpd : "fast";
             xe::gpu::SetZPDMode(zpdMode);
             log("d3d12: occlusion queries %s", zpdMode);
         }
