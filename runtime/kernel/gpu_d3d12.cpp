@@ -206,11 +206,15 @@ namespace nfsc::gpu::d3d12
         xe::nfsc_stats::readback_auto = std::string(mode) == "auto";
         xe::gpu::SetReadbackResolveMode(xe::nfsc_stats::readback_auto ? "none" : mode);
         log("d3d12: resolve readback %s", mode);
-        // NFSC_OCCLUSION_QUERY=fake|fast|fast-alt|strict: Xenia's occlusion query mode (default fast).
-        if (const char* zpd = std::getenv("NFSC_OCCLUSION_QUERY"); zpd && *zpd)
+        // Occlusion queries (light and glow visibility) answered from the GPU's real counts ("strict"):
+        // Xenia's "fast" answers from a cache when the count isn't back yet, which can switch a light on and
+        // off between frames. Free roam ran at the same fps with strict (59.5-59.8). NFSC_OCCLUSION_QUERY=
+        // fake|fast|fast-alt|strict chooses another.
         {
-            xe::gpu::SetZPDMode(zpd);
-            log("d3d12: occlusion queries %s", zpd);
+            const char* zpd = std::getenv("NFSC_OCCLUSION_QUERY");
+            const char* zpdMode = zpd && *zpd ? zpd : "strict";
+            xe::gpu::SetZPDMode(zpdMode);
+            log("d3d12: occlusion queries %s", zpdMode);
         }
         gMemory = std::make_unique<xe::Memory>(guest::base(), std::getenv("NFSC_GPU_PROTECTED_VIEW") ? nullptr : nfsc::HostPhysicalView());
         gProcessor = std::make_unique<xe::cpu::Processor>(gMemory.get());
