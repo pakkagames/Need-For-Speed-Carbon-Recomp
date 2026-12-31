@@ -26,6 +26,32 @@ namespace
     const wchar_t* kBranch = L"release";
     int runAndWait(std::wstring command, const fs::path& dir);
 
+    // dev\logs\launcher.log: what the launcher did (set in wWinMain).
+    fs::path gLogPath;
+    void logLine(const std::string& text)
+    {
+        if (gLogPath.empty()) return;
+        SYSTEMTIME t;
+        GetLocalTime(&t);
+        char stamp[32];
+        std::snprintf(stamp, sizeof stamp, "%02d:%02d:%02d ", t.wHour, t.wMinute, t.wSecond);
+        std::ofstream(gLogPath, std::ios::app) << stamp << text << "\n";
+    }
+    std::string narrow(const std::wstring& w)
+    {
+        std::string out;
+        int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), int(w.size()), nullptr, 0, nullptr, nullptr);
+        out.resize(size_t(n));
+        WideCharToMultiByte(CP_UTF8, 0, w.c_str(), int(w.size()), out.data(), n, nullptr, nullptr);
+        return out;
+    }
+    // NFSC_SETUP_AUTO=1 (tests): no message boxes; the answer to a question is "yes".
+    bool autoMode()
+    {
+        wchar_t v[8] = {};
+        return GetEnvironmentVariableW(L"NFSC_SETUP_AUTO", v, 8) && v[0] == L'1';
+    }
+
     // GET https://host/path; returns the body, or empty on any failure (no internet, timeouts after 8 s).
     std::string httpGet(const wchar_t* host, const std::wstring& path, const wchar_t* headers)
     {
@@ -50,6 +76,8 @@ namespace
                 if (body.size() > 4096) break;  // a version id is 40 characters
             }
         }
+        if (body.empty())
+            logLine("https://" + narrow(host) + narrow(path) + ": HTTP status " + std::to_string(status) + ", error " + std::to_string(GetLastError()));
         if (r) WinHttpCloseHandle(r);
         if (c) WinHttpCloseHandle(c);
         WinHttpCloseHandle(s);
@@ -108,7 +136,8 @@ namespace
 
     void message(const std::wstring& text, UINT icon = MB_ICONERROR)
     {
-        MessageBoxW(nullptr, text.c_str(), kTitle, MB_OK | icon);
+        logLine("message: " + narrow(text));
+        if (!autoMode()) MessageBoxW(nullptr, text.c_str(), kTitle, MB_OK | icon);
     }
 
     // Runs a command in its own console window and waits; returns its exit code (or -1).
@@ -144,6 +173,9 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
     const fs::path game = root / "nfsc-src" / "build" / "nfsc.exe";
     const fs::path versionFile = root / "nfsc-data" / "version.txt";
     std::error_code ec;
+    fs::create_directories(root / "dev" / "logs", ec);
+    gLogPath = root / "dev" / "logs" / "launcher.log";
+    logLine("launcher started in " + narrow(root.wstring()));
     fs::remove(root / "NFSC Launcher.old.exe", ec);
 
     // Is there a newer tested version? (Skipped without internet.)
@@ -154,12 +186,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
         std::getline(in, installed);
     }
     std::string latest = latestVersion();
+    logLine("built: " + std::string(built ? "yes" : "no") + ", installed version: " + (installed.empty() ? "(none)" : installed) +
+            ", newest tested version: " + (latest.empty() ? "(GitHub not reached)" : latest));
     bool install = !built;
     if (built && !latest.empty() && latest != installed)
     {
         std::wstring q = L"An update for Need for Speed Carbon is ready. Install it now?\n\nIt rebuilds the game on this PC, which takes a few "
                          L"minutes. Choose No to play this version.";
-        install = MessageBoxW(nullptr, q.c_str(), kTitle, MB_YESNO | MB_ICONQUESTION) == IDYES;
+        install = autoMode() || MessageBoxW(nullptr, q.c_str(), kTitle, MB_YESNO | MB_ICONQUESTION) == IDYES;
+        logLine(install ? "update: yes" : "update: not now");
     }
     if (install)
     {
@@ -189,6 +224,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
             L"  exit $code\n"
             L"} catch { Write-Host \"Setup stopped: $($_.Exception.Message)\" -ForegroundColor Red; Read-Host 'Press Enter to close'; exit 1 }\n";
         int code = runPowerShell(script, root);
+        logLine("setup finished with exit code " + std::to_string(code) + (fs::exists(game, ec) ? ", game built" : ", no game built"));
         if (code != 0 || !fs::exists(game, ec))
         {
             if (built && fs::exists(game, ec)) message(L"The update didn't finish; starting the version you had.", MB_ICONWARNING);
@@ -242,6 +278,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int)
     }
     std::wstring cmd = L"\"" + game.wstring() + L"\" \"" + (gameDir / "default.xex").wstring() + L"\"";
     PROCESS_INFORMATION pi{};
+    logLine("starting the game");
     if (!CreateProcessW(game.c_str(), cmd.data(), nullptr, nullptr, TRUE, 0, nullptr, root.c_str(), &si, &pi))
     {
         message(L"The game didn't start (" + std::to_wstring(GetLastError()) + L").");
