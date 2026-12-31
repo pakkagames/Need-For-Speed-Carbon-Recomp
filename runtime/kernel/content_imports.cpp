@@ -188,7 +188,9 @@ PPC_FUNC(__imp__XamContentCreateEx)
         gOpen[root] = p;
     }
     if (dispositionPtr) guest::store32(dispositionPtr, disposition);
-    if (licensePtr) guest::store32(licensePtr, 0xFFFFFFFF);
+    // No Xbox Live licences: an all-ones mask told the game every marketplace unlock pack was bought, which
+    // unlocked parts and made them free. Paid content stays paid (only real packages in DLC\ count).
+    if (licensePtr) guest::store32(licensePtr, 0);
     ctx.r3.u64 = complete(overlapped, kSuccess);
 }
 
@@ -234,7 +236,7 @@ PPC_FUNC(__imp__XamContentGetCreator)
 PPC_FUNC(__imp__XamContentGetLicenseMask)
 {
     NFSC_IMPORT_CALL(XamContentGetLicenseMask);
-    if (ctx.r3.u32) guest::store32(ctx.r3.u32, 0xFFFFFFFF);
+    if (ctx.r3.u32) guest::store32(ctx.r3.u32, 0);  // no marketplace licences (see XamContentCreateEx)
     ctx.r3.u64 = complete(ctx.r4.u32, kSuccess);
 }
 
