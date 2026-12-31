@@ -8,9 +8,12 @@ set(XENIA_GPU_SHADER_OUT ${CMAKE_CURRENT_BINARY_DIR}/shaders)
 # ---- Xenia's own shaders (.xesl / .hlsl) -> DXBC headers with FXC from the Windows SDK ----
 file(GLOB XENIA_FXC_CANDIDATES "$ENV{ProgramFiles\(x86\)}/Windows Kits/10/bin/*/x64/fxc.exe"
                                "C:/Program Files (x86)/Windows Kits/10/bin/*/x64/fxc.exe")
-list(SORT XENIA_FXC_CANDIDATES)
-list(REVERSE XENIA_FXC_CANDIDATES)
-list(GET XENIA_FXC_CANDIDATES 0 XENIA_FXC_DEFAULT)
+set(XENIA_FXC_DEFAULT "")
+if(XENIA_FXC_CANDIDATES)
+  list(SORT XENIA_FXC_CANDIDATES)
+  list(REVERSE XENIA_FXC_CANDIDATES)
+  list(GET XENIA_FXC_CANDIDATES 0 XENIA_FXC_DEFAULT)
+endif()
 set(XENIA_FXC "${XENIA_FXC_DEFAULT}" CACHE FILEPATH "fxc.exe from the Windows SDK")
 # Without fxc (a PC with no Windows SDK tools, e.g. the portable build), use the shaders compiled earlier from
 # the same sources (prebuilt-shaders.zip: Xenia's own shaders, BSD licence). XENIA_USE_PREBUILT_SHADERS=ON
