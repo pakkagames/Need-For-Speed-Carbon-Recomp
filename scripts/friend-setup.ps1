@@ -171,10 +171,13 @@ try {
         Say "You host. When you drive into free roam, the game shows a join code at the top of the screen;" Yellow
         Say "give it to your friend. If Windows asks about the firewall, allow it." Yellow
     } else {
-        $code = Ask "The join code from your friend (or the host's IP address)" "" "CODE"
-        if (-not $code) { throw "The join code is needed to join (run this again when you have it)." }
+        $code = Ask "The join code from your friend (or the host's IP address; leave empty to add it later)" "" "CODE"
         $lines += "port=40002"
-        if ($code -match '\.') {
+        if (-not $code) {
+            Say "No code yet: put code=<the code> in nfsc-data\netplay.ini when you have it, or run this setup again." Yellow
+        }
+        if (-not $code) { }
+        elseif ($code -match '\.') {
             if ($code -notmatch ':\d+$') { $code = "${code}:40001" }
             $lines += "peer=$code"
         } else {
