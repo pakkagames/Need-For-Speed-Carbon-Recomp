@@ -464,6 +464,7 @@ try {
         $games | Stop-Process -Force -ErrorAction SilentlyContinue
         Copy-Item (Join-Path $lt "dev\logs\nfsc-play.log") (Join-Path $Logs "launcher-test-play.log") -Force -ErrorAction SilentlyContinue
         Copy-Item (Join-Path $lt "dev\logs\nfsc-build.log") (Join-Path $Logs "launcher-test-build.log") -Force -ErrorAction SilentlyContinue
+        Copy-Item (Join-Path $lt "dev\logs\launcher.log") (Join-Path $Logs "launcher-test-launcher.log") -Force -ErrorAction SilentlyContinue
         Step "DONE (launcher test: $(if ($games) { 'the game ran' } else { 'the game did not run' }))"
         return
     }

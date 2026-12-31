@@ -148,7 +148,10 @@ namespace
         PROCESS_INFORMATION pi{};
         if (!CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, CREATE_NEW_CONSOLE, nullptr,
                             dir.c_str(), &si, &pi))
+        {
+            logLine("couldn't start " + narrow(command.substr(0, 60)) + "... (error " + std::to_string(GetLastError()) + ")");
             return -1;
+        }
         WaitForSingleObject(pi.hProcess, INFINITE);
         DWORD code = 1;
         GetExitCodeProcess(pi.hProcess, &code);
