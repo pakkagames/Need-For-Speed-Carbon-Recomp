@@ -653,3 +653,11 @@ Diagnostics kept: "longest import calls" per 10 s; lock waits of 200+ ms log the
 - Two more runs after restarting the watcher: placed at 3.0 s and 3.2 s. Builds run in fresh processes, so
   the slow (~120 s) runs earlier were PC state, not leftovers. Play logs now note a friend's car still
   loading after 20 s and 60 s (car+84, its +64 child and the child's words), to catch a slow case in play.
+
+## The relay server (2026-12-31)
+- Runs on the user's Oracle Cloud Always Free VM (VM.Standard.E2.1.Micro, Ubuntu 24.04) at 157.151.163.12,
+  UDP 40000, installed with tools/nfsc-relay/install.sh (systemd service nfsc-relay; security list ingress
+  rule UDP 40000). netplay.cpp uses it by default (relay= in netplay.ini picks another, relay=off disables).
+- Two-copy test through it from the user's PC (behind double NAT, router WAN 10.0.0.238): code TST-123,
+  copy 2 with direct packets dropped got everything through the relay; stand-in at once, real cars at 80 s
+  and 120 s.
