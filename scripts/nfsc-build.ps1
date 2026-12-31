@@ -433,6 +433,40 @@ try {
             if ($line -match '^\s*([A-Za-z_][A-Za-z0-9_]*)=(.*)$') { Set-Item "env:$($Matches[1])" $Matches[2].Trim() }
         }
     }
+    # NFSC_TEST_LAUNCHER=1: instead of the usual test run, try what a friend does. In dev\launcher-test (its
+    # own saves and settings; its tools are kept between tests) with a link to the disc image and only the
+    # launcher just built: run it with no questions (NFSC_SETUP_AUTO), so it downloads the release version
+    # from GitHub, builds it and starts the game; after NFSC_RUN_SECONDS the game is closed.
+    if ($env:NFSC_TEST_LAUNCHER -eq "1") {
+        $lt = Join-Path $Dev "launcher-test"
+        New-Item -ItemType Directory -Force -Path $lt | Out-Null
+        Get-ChildItem $lt -Force | Where-Object { $_.Name -ne "tools" } | Remove-Item -Recurse -Force
+        if (-not $iso) { throw "launcher test: no disc image next to the build script" }
+        New-Item -ItemType HardLink -Path (Join-Path $lt $iso.Name) -Target $iso.FullName | Out-Null
+        Copy-Item (Join-Path $Dev "NFSC Launcher.exe") $lt
+        foreach ($k in @("NFSC_GAME_DIR", "NFSC_DATA_DIR", "NFSC_PHOTO_DIR", "NFSC_ISO", "NFSC_FRAMES_DIR", "NFSC_CONTENT_DIR", "NFSC_SETTINGS_FILE", "NFSC_AUTO_INPUT", "NFSC_SHOT_TIMES")) {
+            Remove-Item "env:$k" -ErrorAction SilentlyContinue
+        }
+        $env:NFSC_SETUP_AUTO = "1"
+        Step "launcher test: running NFSC Launcher.exe in dev\launcher-test"
+        $t0 = Get-Date
+        $lp = Start-Process -FilePath (Join-Path $lt "NFSC Launcher.exe") -WorkingDirectory $lt -PassThru
+        $lp.WaitForExit()
+        $mins = [math]::Round(((Get-Date) - $t0).TotalMinutes, 1)
+        Add-Content $Log "launcher test: launcher finished after $mins minutes (exit $($lp.ExitCode))"
+        $ver = Join-Path $lt "nfsc-data\version.txt"
+        Add-Content $Log "launcher test: version.txt $(if (Test-Path $ver) { Get-Content $ver } else { '(none)' })"
+        $wait = 90
+        if ($env:NFSC_RUN_SECONDS) { $wait = [int]$env:NFSC_RUN_SECONDS }
+        Start-Sleep -Seconds $wait
+        $games = Get-Process nfsc -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$lt*" }
+        Add-Content $Log "launcher test: game running after $wait s: $(if ($games) { 'yes' } else { 'no' })"
+        $games | Stop-Process -Force -ErrorAction SilentlyContinue
+        Copy-Item (Join-Path $lt "dev\logs\nfsc-play.log") (Join-Path $Logs "launcher-test-play.log") -Force -ErrorAction SilentlyContinue
+        Copy-Item (Join-Path $lt "dev\logs\nfsc-build.log") (Join-Path $Logs "launcher-test-build.log") -Force -ErrorAction SilentlyContinue
+        Step "DONE (launcher test: $(if ($games) { 'the game ran' } else { 'the game did not run' }))"
+        return
+    }
     $runLog = Join-Path $Logs "nfsc-run.log"
     $runErr = Join-Path $Logs "nfsc-run-stderr.log"
     $p = Start-Process -FilePath (Join-Path $build "nfsc.exe") -ArgumentList "`"$Xex`"" -RedirectStandardOutput $runLog `

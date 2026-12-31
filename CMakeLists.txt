@@ -118,7 +118,7 @@ if(WIN32)
     add_executable(nfsc-launcher WIN32 runtime/launcher/launcher.cpp)
     set_target_properties(nfsc-launcher PROPERTIES OUTPUT_NAME "NFSC Launcher" MSVC_RUNTIME_LIBRARY "MultiThreaded")
     target_compile_definitions(nfsc-launcher PRIVATE UNICODE _UNICODE)
-    target_link_libraries(nfsc-launcher PRIVATE user32)
+    target_link_libraries(nfsc-launcher PRIVATE user32 winhttp)
 endif()
 
 # nfsc-relay.exe: the netplay relay server (tools/nfsc-relay; also builds on Linux with g++).
