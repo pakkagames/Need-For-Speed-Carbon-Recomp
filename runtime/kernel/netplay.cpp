@@ -1009,6 +1009,10 @@ namespace nfsc::netplay
                     std::fclose(f);
                 }
             }
+            // The project's relay server (tools/nfsc-relay), unless netplay.ini's relay= names another, or
+            // relay=off. Players meet there by a 6-letter code, whatever their routers do.
+            if (relayAt.empty()) relayAt = "157.151.163.12:40000";
+            if (relayAt == "off" || relayAt == "0") relayAt.clear();
             if (port.empty() && !code.empty()) port = "0";  // joining by code: any free port
             if (port.empty()) return false;
             WSADATA wsa;
