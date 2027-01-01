@@ -269,13 +269,20 @@ namespace nfsc::tuning
         char buf[96];
         std::string fmt(const char* f, double v) { std::snprintf(buf, sizeof buf, f, v); return buf; }
 
-        // A pair (front, rear) is one attribute; index 1 may not be addressable on its own.
+        // A pair (front, rear) is one attribute of two floats; asking for index 1 gives back index 0's address
+        // (the player's log: ride height front and rear both at 7F00F9A0), so the rear is the float after it.
+        // Only taken when it looks like the same kind of value (positive, within 4x of the front); otherwise
+        // there's no separate rear (0) and the rear setting is left alone.
         uint32_t pairAt(Lookup& l, uint32_t key, int i)
         {
             uint32_t p0 = l.at(key, 0);
             if (!p0 || i == 0) return p0;
             uint32_t p1 = l.at(key, uint32_t(i));
-            return p1 ? p1 : p0 + 4 * uint32_t(i);
+            if (p1 && p1 != p0) return p1;
+            uint32_t r = p0 + 4 * uint32_t(i);
+            float f = getf(p0), b = getf(r);
+            bool plausible = std::isfinite(b) && ((f > 0 && b > 0 && b < f * 4 && f < b * 4) || (f == 0 && b == 0));
+            return plausible ? r : 0;
         }
 
         void applyLocked(Cls cls, Lookup& l, Editor& e)
@@ -363,7 +370,10 @@ namespace nfsc::tuning
                     height(hf, sf, gValues[kHeightF]);
                     height(hr, sr, gValues[kHeightR]);
                     nfsc::log("tuning: ride height front %.2f -> %.2f (%08X), rear %.2f -> %.2f (%08X, %s)", sf,
-                              hf ? getf(hf) : 0.0f, hf, sr, hr ? getf(hr) : 0.0f, hr, at1 ? "own entry" : "next to the front");
+                              hf ? getf(hf) : 0.0f, hf, sr, hr ? getf(hr) : 0.0f, hr,
+                              !hr ? "no rear value" : at1 && at1 != hf ? "own entry" : "next to the front");
+                    if (uint32_t sp = pairAt(l, k.spring, 0), spr = pairAt(l, k.spring, 1); sp)
+                        nfsc::log("tuning: springs front %.1f (%08X), rear %.1f (%08X)", getf(sp), sp, spr ? getf(spr) : 0.0f, spr);
                 }
                 uint32_t aero = l.at(k.aero, 0), drag = l.at(k.drag, 0), bias = l.at(k.bias, 0);
                 if (aero) gStock[kDownforce] = "Stock downforce: " + fmt("%.2f", getf(aero));
