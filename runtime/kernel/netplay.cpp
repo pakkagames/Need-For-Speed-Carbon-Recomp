@@ -34,6 +34,7 @@
 #include <windows.h>
 #pragma comment(lib, "ws2_32.lib")
 #include <natupnp.h>
+#include <netfw.h>
 #include <oleauto.h>
 #pragma comment(lib, "ole32.lib")
 #pragma comment(lib, "oleaut32.lib")
@@ -588,6 +589,76 @@ namespace nfsc::netplay
             }
         }
 
+        // Whether anything has come back from the relay: nothing at all means incoming UDP doesn't reach
+        // the game (Windows Firewall or an antivirus blocking nfsc.exe), so this player sees nobody while
+        // the others can still see them.
+        std::atomic<bool> gRelayHeard{ false };
+        std::string gFirewallNote;  // what the firewall check found (gStatusLock)
+
+        // Windows Firewall rules for this exe: a block rule (made when its "allow access?" question was
+        // cancelled) stops even the answers to the game's own packets.
+        void checkFirewall()
+        {
+            wchar_t exe[MAX_PATH] = {};
+            GetModuleFileNameW(nullptr, exe, MAX_PATH);
+            HRESULT init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            INetFwPolicy2* policy = nullptr;
+            int blocks = 0, allows = 0;
+            if (SUCCEEDED(CoCreateInstance(__uuidof(NetFwPolicy2), nullptr, CLSCTX_INPROC_SERVER, __uuidof(INetFwPolicy2),
+                                           reinterpret_cast<void**>(&policy))))
+            {
+                INetFwRules* rules = nullptr;
+                IUnknown* unk = nullptr;
+                IEnumVARIANT* it = nullptr;
+                if (SUCCEEDED(policy->get_Rules(&rules)) && SUCCEEDED(rules->get__NewEnum(&unk)) &&
+                    SUCCEEDED(unk->QueryInterface(__uuidof(IEnumVARIANT), reinterpret_cast<void**>(&it))))
+                {
+                    VARIANT v;
+                    ULONG got = 0;
+                    VariantInit(&v);
+                    while (it->Next(1, &v, &got) == S_OK)
+                    {
+                        INetFwRule* rule = nullptr;
+                        if (v.vt == VT_DISPATCH && v.pdispVal &&
+                            SUCCEEDED(v.pdispVal->QueryInterface(__uuidof(INetFwRule), reinterpret_cast<void**>(&rule))))
+                        {
+                            BSTR app = nullptr;
+                            if (SUCCEEDED(rule->get_ApplicationName(&app)) && app)
+                            {
+                                wchar_t full[MAX_PATH] = {};
+                                ExpandEnvironmentStringsW(app, full, MAX_PATH);
+                                if (_wcsicmp(full, exe) == 0)
+                                {
+                                    NET_FW_ACTION action{};
+                                    NET_FW_RULE_DIRECTION dir{};
+                                    VARIANT_BOOL on = VARIANT_FALSE;
+                                    rule->get_Action(&action);
+                                    rule->get_Direction(&dir);
+                                    rule->get_Enabled(&on);
+                                    if (dir == NET_FW_RULE_DIR_IN && on)
+                                        (action == NET_FW_ACTION_BLOCK ? blocks : allows)++;
+                                }
+                                SysFreeString(app);
+                            }
+                            rule->Release();
+                        }
+                        VariantClear(&v);
+                    }
+                }
+                if (it) it->Release();
+                if (unk) unk->Release();
+                if (rules) rules->Release();
+                policy->Release();
+            }
+            if (SUCCEEDED(init)) CoUninitialize();
+            nfsc::log("netplay: Windows Firewall has %d blocking and %d allowing rule(s) for this game", blocks, allows);
+            if (blocks)
+            {
+                std::lock_guard l(gStatusLock);
+                gFirewallNote = "Windows Firewall is blocking NFS Carbon  -  allow it in Windows Security";
+            }
+        }
+
         // Adds an address to send to (caller holds gStateLock). Returns true if it was new.
         bool addPeer(const sockaddr_in& a, const char* why)
         {
@@ -621,6 +692,7 @@ namespace nfsc::netplay
                 auto now = std::chrono::steady_clock::now();
                 if (gUseRelay && sameAddr(from, gRelay))
                 {
+                    if (!gRelayHeard.exchange(true)) nfsc::log("netplay: %.1f s: the relay answers", secs());
                     if (n >= 5 && !std::memcmp(buf, "NFSL", 4))
                     {
                         // Where the relay sees us (first) and everyone else in the room: send to them directly.
@@ -1110,6 +1182,12 @@ namespace nfsc::netplay
                 std::memset(gCode, 0, sizeof gCode);
                 std::memcpy(gCode, joinCode.data(), std::min(joinCode.size(), sizeof gCode));
                 nfsc::log("netplay: meeting at the relay %s with code %s", relayAt.c_str(), joinCode.c_str());
+                std::thread(checkFirewall).detach();
+                std::thread([] {
+                    std::this_thread::sleep_for(std::chrono::seconds(15));
+                    if (!gRelayHeard) nfsc::log("netplay: nothing has come back from the relay in 15 s: incoming packets "
+                                                "don't reach the game (Windows Firewall or an antivirus?)");
+                }).detach();
                 std::thread([] {
                     uint8_t hello[4 + relay::kCodeLen];
                     std::memcpy(hello, "NFSR", 4);
@@ -1824,6 +1902,8 @@ namespace nfsc::netplay
         std::lock_guard l(gStatusLock);
         bool contact = gLastAny != std::chrono::steady_clock::time_point{};
         if (contact) return {};
+        if (!gFirewallNote.empty()) return gFirewallNote;
+        if (gUseRelay && !gRelayHeard && secs() > 20) return "No answer from the relay  -  is Windows Firewall blocking NFS Carbon?";
         if (!gJoinCode.empty()) return "Hosting  -  join code: " + gJoinCode;
         if (!gHostProblem.empty()) return gHostProblem;
         return gLearnPeer ? "Hosting  -  waiting for friends" : "Looking for the host...";
